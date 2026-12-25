@@ -33,14 +33,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up JDK
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          java-version: ${{ matrix.coherence.java }}
-          distribution: zulu
-          cache: maven
-          cache-dependency-path: tests/coherence-server/pom.xml
-
       - name: Set up Python for Poetry
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -75,11 +67,10 @@ jobs:
         run: |
           python -m pip --python "$(poetry env info --executable)" install --only-binary=:all: sentence-transformers==6.3.0
 
-      - name: Start Coherence CE
+      - name: Pull and start Coherence CE
         env:
-          COHERENCE_VERSION: ${{ matrix.coherence.version }}
-          COHERENCE_WITH_HNSW: ${{ matrix.coherence.hnsw }}
-        run: tests/scripts/start-coherence-server.sh "$COHERENCE_VERSION" true
+          COHERENCE_IMAGE: ${{ matrix.coherence.image }}
+        run: tests/scripts/start-coherence-container.sh "$COHERENCE_IMAGE" true
 
       - name: Run the example
         shell: bash
@@ -93,10 +84,7 @@ jobs:
 
       - name: Report server logs on failure
         if: failure()
-        run: |
-          for log in tests/coherence-server/target/coherence-*.log; do
-            test -f "$log" && tail -n 100 "$log"
-          done
+        run: docker logs --tail 100 coherence-ce
 
   ce-core-startup:
     needs: versions
@@ -106,15 +94,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up JDK
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          java-version: ${{ matrix.coherence.java }}
-          distribution: zulu
-          cache: maven
-          cache-dependency-path: tests/coherence-server/pom.xml
-
-      - name: Verify CE server startup without gRPC
+      - name: Pull and verify CE server startup without gRPC
         env:
-          COHERENCE_VERSION: ${{ matrix.coherence.version }}
-        run: tests/scripts/start-coherence-server.sh "$COHERENCE_VERSION" false
+          COHERENCE_IMAGE: ${{ matrix.coherence.image }}
+        run: tests/scripts/start-coherence-container.sh "$COHERENCE_IMAGE" false

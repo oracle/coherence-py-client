@@ -72,9 +72,12 @@ patch is missing a required server module.
 CE `14.1.1-0.x` has no published gRPC proxy or JSON serializer module.
 The examples workflow checks that this server starts. The Python examples,
 NameService, and full integration workflows test the five gRPC-capable lines.
-The examples and NameService workflows start the exact Maven artifacts
-directly on the runner. The full integration workflow continues to build its
-two-member fixtures locally, including the TLS cases.
+The examples and NameService workflows pull the exact selected tags from the
+public `phx.ocir.io/odx-stateservice/coherence-ce-ci` repository. Publish the
+image for each new patch when its Maven artifacts are released. If the exact
+tag is missing, the pull fails and reports which tag needs to be published.
+The full integration workflow builds its two-member fixtures locally,
+including the TLS cases.
 The four release lines with vector search include the Coherence HNSW module.
 
 ### Building and publishing CE test images
@@ -94,12 +97,10 @@ settings, organization policy must allow package creation, and a package
 administrator must make the package public for anonymous pulls. The workflow
 uses the repository token with `packages: write`.
 
-If Oracle's GHCR policy or package permissions prevent publishing, use a
-public OCIR repository such as
-`<region-key>.ocir.io/<tenancy-namespace>/coherence-ce-ci`. Set the
+For the public OCIR repository used by CI, set `COHERENCE_CE_IMAGE_REPOSITORY`
+to `phx.ocir.io/odx-stateservice/coherence-ce-ci`. Set the
 `COHERENCE_CE_OCIR_USERNAME` and `COHERENCE_CE_OCIR_AUTH_TOKEN` repository
 secrets for a principal authorized to push to that specific repository.
-CI tests can run independently of either registry.
 See [OCI Container Registry repository setup](https://docs.oracle.com/en-us/iaas/Content/Registry/Tasks/registrycreatingarepository.htm).
 
 For the full upstream images, the existing Coherence `coherence-docker`

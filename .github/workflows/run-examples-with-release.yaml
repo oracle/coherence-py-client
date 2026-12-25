@@ -27,14 +27,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Set up JDK
-        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          java-version: ${{ matrix.coherence.java }}
-          distribution: zulu
-          cache: maven
-          cache-dependency-path: tests/coherence-server/pom.xml
-
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -44,11 +36,10 @@ jobs:
         run: |
           python -m pip install --only-binary=:all: coherence-client==2.0.4 sentence-transformers==6.3.0
 
-      - name: Start Coherence CE
+      - name: Pull and start Coherence CE
         env:
-          COHERENCE_VERSION: ${{ matrix.coherence.version }}
-          COHERENCE_WITH_HNSW: ${{ matrix.coherence.hnsw }}
-        run: tests/scripts/start-coherence-server.sh "$COHERENCE_VERSION" true
+          COHERENCE_IMAGE: ${{ matrix.coherence.image }}
+        run: tests/scripts/start-coherence-container.sh "$COHERENCE_IMAGE" true
 
       - name: Run the example
         shell: bash
@@ -62,7 +53,4 @@ jobs:
 
       - name: Report server logs on failure
         if: failure()
-        run: |
-          for log in tests/coherence-server/target/coherence-*.log; do
-            test -f "$log" && tail -n 100 "$log"
-          done
+        run: docker logs --tail 100 coherence-ce
