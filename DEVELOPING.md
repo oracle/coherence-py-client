@@ -10,7 +10,7 @@ http://oss.oracle.com/licenses/upl.
 ### Pre-Requisites
 * Use `bash` shell
 * [pyenv](https://github.com/pyenv/pyenv) version 2.3.x or later
-* [poetry](https://github.com/python-poetry/poetry) version 1.5.x or later
+* [Poetry](https://github.com/python-poetry/poetry) version 2.5.3 or later, installed using Python 3.13 as in CI
 
 ### Project Structure
 * `bin` - various shell scripts
@@ -42,9 +42,21 @@ http://oss.oracle.com/licenses/upl.
 
     Use the *Existing Environment* option to use the path above
 
-**Note:** Incase one needs to re-generate the sources from .proto files, make sure steps 1-5 are done.
-Run the Makefile in the virtualenv shell:
+To regenerate the protobuf sources, install the code-generation dependencies in a supported Poetry environment.
+
+```sh
+poetry install --with codegen
+poetry run make generate-proto
 ```
-poetry shell
-make generate-proto
+
+To install the pre-commit hooks and license tooling, use Python 3.11 or later and run `poetry run make validate-setup`.
+
+The default Java integration fixtures use Coherence CE 27.01-SNAPSHOT and require JDK 21.
+
+To build the HTML documentation, use Python 3.13 or later.
+
+```sh
+poetry env use python3.13
+poetry install --only main,docs
+poetry run make docs
 ```

@@ -103,22 +103,18 @@ async def test_session_lifecycle() -> None:
 
     def conn_callback() -> None:
         COH_LOG.info("Connection active")
-        nonlocal conn_event
         conn_event.set()
 
     def disconn_callback() -> None:
         COH_LOG.info("Detected disconnect")
-        nonlocal disconn_event
         disconn_event.set()
 
     def reconn_callback() -> None:
         COH_LOG.info("Detected reconnect")
-        nonlocal reconn_event
         reconn_event.set()
 
     def close_callback() -> None:
         COH_LOG.info("Detected close")
-        nonlocal close_event
         close_event.set()
 
     session: Session = await tests.get_session()
@@ -144,10 +140,8 @@ async def test_session_lifecycle() -> None:
     assert not session.is_ready()
 
 
-@pytest.mark.skip(
-    reason="COH-28062 - Intermittent \
-                GitHub action failure ==> test_wait_for_ready - TimeoutError"
-)
+@pytest.mark.skip(reason="COH-28062 - Intermittent \
+                GitHub action failure ==> test_wait_for_ready - TimeoutError")
 @pytest.mark.asyncio
 async def test_wait_for_ready() -> None:
     session: Session = await tests.get_session(10.0)
@@ -170,7 +164,6 @@ async def test_wait_for_ready() -> None:
 
         def disc() -> None:
             COH_LOG.debug("Detected session disconnect!")
-            nonlocal disc_event
             disc_event.set()
 
         session.on(SessionLifecycleEvent.DISCONNECTED, disc)
@@ -217,12 +210,10 @@ async def test_fail_fast() -> None:
 
         def disc() -> None:
             COH_LOG.debug("Detected session disconnect!")
-            nonlocal disc_event
             disc_event.set()
 
         def reconn() -> None:
             COH_LOG.debug("Detected session reconnect!")
-            nonlocal reconn_event
             reconn_event.set()
 
         session.on(SessionLifecycleEvent.DISCONNECTED, disc)

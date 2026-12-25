@@ -359,10 +359,10 @@ class GroupAggregator(EntryAggregator[R]):
 
 
 class Timeout(IntEnum):
-    NONE: int = -1
+    NONE = -1
     """A special timeout value to indicate that this task or request can run indefinitely."""
 
-    DEFAULT: int = 0
+    DEFAULT = 0
     """A special timeout value to indicate that the corresponding service's default timeout value should be used."""
 
 

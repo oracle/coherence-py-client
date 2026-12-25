@@ -21,47 +21,52 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9.x"]
-        poetry-version: ["1.8.4"]
+        python-version: ["3.10.x"]
+        poetry-version: ["2.5.3"]
         os: [ubuntu-latest]
         coherenceVersion:
           - 25.03.2
-          - 22.06.13
-        base-image:
-          - gcr.io/distroless/java17-debian11
+          - 22.06.20
     runs-on: ${{ matrix.os }}
     steps:
       - name: Set up JDK
-        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5.2.0
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: '17'
           distribution: 'zulu'
 
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Python for Poetry
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13.x'
+
+      - name: Install Poetry
+        shell: bash
+        run: |
+          python -m venv "$RUNNER_TEMP/poetry"
+          "$RUNNER_TEMP/poetry/bin/python" -m pip install poetry==${{ matrix.poetry-version }}
+          echo "$RUNNER_TEMP/poetry/bin" >> "$GITHUB_PATH"
+
+      - name: Set up Python under test
+        id: test-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
 
       - name: Cache Maven packages
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.m2
           key: ${{ runner.os }}-m2-${{ hashFiles('**/pom.xml') }}
           restore-keys: ${{ runner.os }}-m2
 
-      - name: Install Poetry
-        shell: bash
-        run: |
-          pip install poetry==${{ matrix.poetry-version }}
-
       - name: Install Dependencies
-        run: python -m poetry install
-
-      - name: Configure Validation
-        run: python -m poetry run make validate-setup
-
-      - name: Validate Sources
-        run: python -m poetry run make validate
+        env:
+          TEST_PYTHON: ${{ steps.test-python.outputs.python-path }}
+        run: |
+          poetry env use "$TEST_PYTHON"
+          poetry install
 
       - name: Run Coherence Server
         shell: bash
@@ -82,11 +87,11 @@ jobs:
         shell: bash
         run: |
           export COHERENCE_SERVER_ADDRESS=coherence:///localhost:7574
-          python -m poetry run make test-nslookup
+          poetry run make test-nslookup
 
       - name: Archive server logs
         if: failure()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server-logs-${{matrix.python-version}}-${{ matrix.coherenceVersion }}
           path: ./tests/utils/*.txt

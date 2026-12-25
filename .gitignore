@@ -7,8 +7,10 @@
 .coverage
 .pytest_cache
 *.iml
-etc
-docs
+etc/*
+!etc/proto/
+docs/_build/
+graphify-out/
 build
 poetry.lock
 __pycache__

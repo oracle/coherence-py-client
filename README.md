@@ -8,7 +8,7 @@
 
 The Coherence Python Client allows Python applications to act as cache clients to an Oracle Coherence cluster using gRPC as the network transport.
 
-#### Features
+## Features
 * Familiar Map-like interface for manipulating cache entries including but not limited to:
     * `put`, `put_if_absent`, `put_all`, `get`, `get_all`, `remove`, `clear`, `get_or_default`, `replace`, `replace_mapping`, `size`, `is_empty`, `contains_key`, `contains_value`
 * Cluster-side querying, aggregation and filtering of map entries
@@ -19,13 +19,13 @@ The Coherence Python Client allows Python applications to act as cache clients t
     * session lifecycle events such as connected, disconnected, reconnected and closed
 * Support for storing Python objects as JSON as well as the ability to serialize to Java objects on the server for access from other Coherence language API's
 
-#### Requirements
+## Requirements
 * [Coherence CE](https://github.com/oracle/coherence) 22.06.11+ or Coherence 14.1.1.2206.11+, 14.1.2.0+ Commercial edition with a configured [gRPCProxy](https://docs.oracle.com/en/middleware/standalone/coherence/14.1.1.2206/develop-remote-clients/using-coherence-grpc-server.html).
 * Usage of module `coherence.ai` requires [Coherence CE](https://github.com/oracle/coherence) 24.09.2+
-* Python 3.9.x or later
+* Python 3.10 or later
 
 
-#### Starting a Coherence Cluster
+## Starting a Coherence Cluster
 
 Before testing the Python client, you must ensure a Coherence cluster is available.
 For local development, we recommend using the Coherence CE Docker image; it contains
@@ -105,11 +105,11 @@ If you would like to raise an issue please see [here](https://github.com/oracle/
 
 ## Contributing
 
-This project welcomes contributions from the community. Before submitting a pull request, please [review our contribution guide](./CONTRIBUTING.md)
+This project welcomes contributions from the community. Before submitting a pull request, please [review our contribution guide](https://github.com/oracle/coherence-py-client/blob/main/CONTRIBUTING.md)
 
 ## Security
 
-Please consult the [security guide](./SECURITY.md) for our responsible security vulnerability disclosure process
+Please consult the [security guide](https://github.com/oracle/coherence-py-client/blob/main/SECURITY.md) for our responsible security vulnerability disclosure process
 
 ## License
 

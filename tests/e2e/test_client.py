@@ -658,7 +658,8 @@ async def test_unary_error(test_session: Session) -> None:
     d = dict()
     d["@class"] = "com.foo.Bar"
 
-    with pytest.raises(Exception) as ex:
+    # Newer proxies hide server-side deserialization details from the client.
+    with pytest.raises(Exception, match=r"Could not deserialize|Failed to deserialize|^internal gRPC request failed$"):
         await cache.put("a", d)
 
-    assert ("Could not deserialize" in str(ex.value)) or ("Failed to deserialize" in str(ex.value))
+    assert await cache.get("a") is None

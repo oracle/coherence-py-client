@@ -540,11 +540,11 @@ class _ListenerGroupV1(_ListenerGroup[K, V, NamedCacheRequest], ABC):
         request: NamedCacheRequest
         filter_id: int
         if isinstance(self._key_or_filter, Filter):
-            (dispatcher, request, filter_id) = self._manager.request_factory.map_listener_request(
+            dispatcher, request, filter_id = self._manager.request_factory.map_listener_request(
                 True, lite, filter=self._key_or_filter, sync=sync, priming=priming
             )
         else:
-            (dispatcher, request, filter_id) = self._manager.request_factory.map_listener_request(
+            dispatcher, request, filter_id = self._manager.request_factory.map_listener_request(
                 True, lite, key=self._key_or_filter, sync=sync, priming=priming
             )
 
@@ -563,11 +563,11 @@ class _ListenerGroupV1(_ListenerGroup[K, V, NamedCacheRequest], ABC):
         request: NamedCacheRequest
         if isinstance(self._key_or_filter, MapEventFilter):
             # noinspection PyTypeChecker
-            (dispatcher, request, filter_id) = self._manager.request_factory.map_listener_request(
+            dispatcher, request, filter_id = self._manager.request_factory.map_listener_request(
                 subscribe=False, filter=self._key_or_filter, filter_id=self._filter_id
             )
         else:
-            (dispatcher, request, filter_id) = self._manager.request_factory.map_listener_request(
+            dispatcher, request, filter_id = self._manager.request_factory.map_listener_request(
                 subscribe=False, key=self._key_or_filter
             )
 

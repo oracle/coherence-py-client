@@ -32,14 +32,15 @@ override ENV_FILE            := tests/utils/.env
 MVN_VERSION ?= 1.0.0
 
 # Coherence CE version to run base tests against
-COHERENCE_VERSION ?= 22.06.11
+COHERENCE_VERSION ?= 27.01-SNAPSHOT
+COHERENCE_PROTO_REF ?= $(if $(filter %-SNAPSHOT,$(COHERENCE_VERSION)),main,$(COHERENCE_VERSION))
 COHERENCE_GROUP_ID ?= com.oracle.coherence.ce
 COHERENCE_WKA1 ?= server1
 COHERENCE_WKA2 ?= server1
 CLUSTER_PORT ?= 7574
 # Profiles to include for building
 PROFILES ?= ",jakarta,-javax"
-COHERENCE_BASE_IMAGE ?= gcr.io/distroless/java17-debian12
+COHERENCE_BASE_IMAGE ?= gcr.io/distroless/java21-debian13
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Set the location of various build tools
@@ -135,20 +136,20 @@ build-test-images: ## Build the Test images
 .PHONY: generate-proto
 generate-proto:  ## Generate Proto Files
 	mkdir -p $(PROTO_DIR) || true
-	curl -o $(PROTO_DIR)/services.proto https://raw.githubusercontent.com/oracle/coherence/$(COHERENCE_VERSION)/prj/coherence-grpc/src/main/proto/services.proto
-	curl -o $(PROTO_DIR)/messages.proto https://raw.githubusercontent.com/oracle/coherence/$(COHERENCE_VERSION)/prj/coherence-grpc/src/main/proto/messages.proto
+	curl -o $(PROTO_DIR)/services.proto https://raw.githubusercontent.com/oracle/coherence/$(COHERENCE_PROTO_REF)/prj/coherence-grpc/src/main/proto/services.proto
+	curl -o $(PROTO_DIR)/messages.proto https://raw.githubusercontent.com/oracle/coherence/$(COHERENCE_PROTO_REF)/prj/coherence-grpc/src/main/proto/messages.proto
 	python -m grpc_tools.protoc --proto_path=$(CURRDIR)/etc/proto --pyi_out=$(CURRDIR)/src/coherence --python_out=$(CURRDIR)/src/coherence --grpc_python_out=$(CURRDIR)/src/coherence $(CURRDIR)/etc/proto/messages.proto $(CURRDIR)/etc/proto/services.proto
 	sed -e 's/import messages_pb2 as messages__pb2/import coherence.messages_pb2 as messages__pb2/' \
 		< $(CURRDIR)/src/coherence/services_pb2_grpc.py > $(CURRDIR)/src/coherence/services_pb2_grpc.py.out
 	mv $(CURRDIR)/src/coherence/services_pb2_grpc.py.out $(CURRDIR)/src/coherence/services_pb2_grpc.py
 	curl -o $(PROTO_DIR)/proxy_service_v1.proto \
-			https://raw.githubusercontent.com/oracle/coherence/$(COHERENCE_VERSION)/prj/coherence-grpc/src/main/proto/proxy_service_v1.proto
+			https://raw.githubusercontent.com/oracle/coherence/$(COHERENCE_PROTO_REF)/prj/coherence-grpc/src/main/proto/proxy_service_v1.proto
 		curl -o $(PROTO_DIR)/proxy_service_messages_v1.proto \
-			https://raw.githubusercontent.com/oracle/coherence/$(COHERENCE_VERSION)/prj/coherence-grpc/src/main/proto/proxy_service_messages_v1.proto
+			https://raw.githubusercontent.com/oracle/coherence/$(COHERENCE_PROTO_REF)/prj/coherence-grpc/src/main/proto/proxy_service_messages_v1.proto
 		curl -o $(PROTO_DIR)/common_messages_v1.proto \
-			https://raw.githubusercontent.com/oracle/coherence/$(COHERENCE_VERSION)/prj/coherence-grpc/src/main/proto/common_messages_v1.proto
+			https://raw.githubusercontent.com/oracle/coherence/$(COHERENCE_PROTO_REF)/prj/coherence-grpc/src/main/proto/common_messages_v1.proto
 		curl -o $(PROTO_DIR)/cache_service_messages_v1.proto \
-			https://raw.githubusercontent.com/oracle/coherence/$(COHERENCE_VERSION)/prj/coherence-grpc/src/main/proto/cache_service_messages_v1.proto
+			https://raw.githubusercontent.com/oracle/coherence/$(COHERENCE_PROTO_REF)/prj/coherence-grpc/src/main/proto/cache_service_messages_v1.proto
 		python -m grpc_tools.protoc --proto_path=$(CURRDIR)/etc/proto --pyi_out=$(CURRDIR)/src/coherence --python_out=$(CURRDIR)/src/coherence \
 				--grpc_python_out=$(CURRDIR)/src/coherence \
 				$(CURRDIR)/etc/proto/proxy_service_v1.proto \
@@ -212,7 +213,7 @@ test-e2e:  ##
 # ----------------------------------------------------------------------------------------------------------------------
 .PHONY: validate-setup
 validate-setup:  ##
-	poetry update
+	poetry install --with tooling
 	pre-commit install
 
 # ----------------------------------------------------------------------------------------------------------------------
