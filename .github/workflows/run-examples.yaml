@@ -65,7 +65,7 @@ jobs:
 
       - name: Run unit tests
         if: matrix.coherenceVersion == '25.03.2'
-        run: poetry run pytest -W error tests/unit
+        run: poetry run pytest tests/unit
 
       - name: Install Coherence Python Client
         shell: bash

@@ -174,21 +174,21 @@ generate-proto:  ## Generate Proto Files
 # ----------------------------------------------------------------------------------------------------------------------
 .PHONY: test
 test:  ##
-	pytest -W error --cov src/coherence --cov-report=term --cov-report=html $(UNIT_TESTS) $(E2E_TESTS)
+	pytest --cov src/coherence --cov-report=term --cov-report=html $(UNIT_TESTS) $(E2E_TESTS)
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Run tests with code coverage
 # ----------------------------------------------------------------------------------------------------------------------
 .PHONY: test-with-ai
 test-with-ai:  ##
-	pytest -W error --cov src/coherence --cov-report=term --cov-report=html $(UNIT_TESTS) $(E2E_TESTS) $(AI_TESTS)
+	pytest --cov src/coherence --cov-report=term --cov-report=html $(UNIT_TESTS) $(E2E_TESTS) $(AI_TESTS)
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Run nslookup tests with code coverage
 # ----------------------------------------------------------------------------------------------------------------------
 .PHONY: test-nslookup
 test-nslookup:  ##
-	pytest -W error \
+	pytest \
 		--deselect tests/e2e/test_session.py::test_basics \
 		--deselect tests/e2e/test_session.py::test_session_lifecycle \
 		--deselect tests/e2e/test_session.py::test_fail_fast \
@@ -199,14 +199,14 @@ test-nslookup:  ##
 # ----------------------------------------------------------------------------------------------------------------------
 .PHONY: test-unit
 test-unit:  ##
-	pytest -W error --cov src/coherence --cov-report=term --cov-report=html $(UNIT_TESTS)
+	pytest --cov src/coherence --cov-report=term --cov-report=html $(UNIT_TESTS)
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Run e2e tests with code coverage
 # ----------------------------------------------------------------------------------------------------------------------
 .PHONY: test-e2e
 test-e2e:  ##
-	pytest -W error --cov src/coherence --cov-report=term --cov-report=html $(E2E_TESTS)
+	pytest --cov src/coherence --cov-report=term --cov-report=html $(E2E_TESTS)
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Run standards validation across project

@@ -66,6 +66,11 @@ myst-parser = { version = "~5.2.1", python = ">=3.13" }
 [tool.pytest.ini_options]
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["src"]
+filterwarnings = [
+    "error",
+    # pymitter 1.1.3 still uses the deprecated asyncio helper when dispatching listeners.
+    "ignore:^'asyncio\\.iscoroutinefunction' is deprecated:DeprecationWarning:^pymitter$",
+]
 
 [tool.isort]
 multi_line_output = 3
