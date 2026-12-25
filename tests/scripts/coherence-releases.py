@@ -9,7 +9,7 @@ from urllib.request import urlopen
 from xml.etree import ElementTree
 
 MAVEN = "https://repo.maven.apache.org/maven2/com/oracle/coherence/ce"
-IMAGE_REPOSITORY = "phx.ocir.io/odx-stateservice/coherence-ce-ci"
+IMAGE_REPOSITORY = "phx.ocir.io/odx-stateservice/coherence-ce"
 LINES = (
     ("14.1.1-0", r"14\.1\.1-0-(\d+)", "17", "javax", False, False),
     ("15.1.1-0", r"15\.1\.1-0-(\d+)", "17", "jakarta", True, True),

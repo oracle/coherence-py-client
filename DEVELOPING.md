@@ -73,9 +73,9 @@ CE `14.1.1-0.x` has no published gRPC proxy or JSON serializer module.
 The examples workflow checks that this server starts. The Python examples,
 NameService, and full integration workflows test the five gRPC-capable lines.
 The examples and NameService workflows pull the exact selected tags from the
-public `phx.ocir.io/odx-stateservice/coherence-ce-ci` repository. Publish the
-image for each new patch when its Maven artifacts are released. If the exact
-tag is missing, the pull fails and reports which tag needs to be published.
+official public `phx.ocir.io/odx-stateservice/coherence-ce` repository. The
+upstream release workflow publishes the images. If the exact tag is missing,
+the pull fails and reports which tag needs to be published.
 The full integration workflow builds its two-member fixtures locally,
 including the TLS cases.
 The four release lines with vector search include the Coherence HNSW module.
@@ -97,17 +97,14 @@ settings, organization policy must allow package creation, and a package
 administrator must make the package public for anonymous pulls. The workflow
 uses the repository token with `packages: write`.
 
-For the public OCIR repository used by CI, set `COHERENCE_CE_IMAGE_REPOSITORY`
-to `phx.ocir.io/odx-stateservice/coherence-ce-ci`. Set the
+To publish the minimal test images to OCIR, set `COHERENCE_CE_IMAGE_REPOSITORY`
+to a dedicated package such as `phx.ocir.io/odx-stateservice/coherence-ce-ci`. Set the
 `COHERENCE_CE_OCIR_USERNAME` and `COHERENCE_CE_OCIR_AUTH_TOKEN` repository
 secrets for a principal authorized to push to that specific repository.
 See [OCI Container Registry repository setup](https://docs.oracle.com/en-us/iaas/Content/Registry/Tasks/registrycreatingarepository.htm).
 
 For the full upstream images, the existing Coherence `coherence-docker`
 module builds and pushes them using the `docker` and `docker-push` Maven
-profiles. Run the official recipe from the release checkout with
-`-Ddocker.registry=ghcr.io/oracle` and authorize the upstream publishing
-repository on the existing `coherence-ce` package. Inspect the original
-push error before changing organization policy or replacing credentials.
-See the [upstream build instructions](https://github.com/oracle/coherence/tree/main/prj/coherence-docker)
-and [GitHub package access controls](https://docs.github.com/en/packages/learn-github-packages/configuring-a-packages-access-control-and-visibility).
+profiles. The official images are published to
+`phx.ocir.io/odx-stateservice/coherence-ce` by the upstream workflow.
+See the [upstream build instructions](https://github.com/oracle/coherence/tree/main/prj/coherence-docker).
