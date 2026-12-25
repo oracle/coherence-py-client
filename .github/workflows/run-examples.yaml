@@ -25,9 +25,12 @@ jobs:
         coherence-image:
           - ghcr.io/oracle/coherence-ce
         coherenceVersion:
-          - 22.06.20
+          - 22.06.13
           - 25.03.2
     runs-on: ${{ matrix.os }}
+    env:
+      POETRY_INSTALLER_ONLY_BINARY: ":all:"
+
     steps:
       - name: Get Docker Images
         shell: bash
@@ -44,7 +47,7 @@ jobs:
         shell: bash
         run: |
           python -m venv "$RUNNER_TEMP/poetry"
-          "$RUNNER_TEMP/poetry/bin/python" -m pip install poetry==${{ matrix.poetry-version }}
+          "$RUNNER_TEMP/poetry/bin/python" -m pip install --only-binary=:all: poetry==${{ matrix.poetry-version }}
           echo "$RUNNER_TEMP/poetry/bin" >> "$GITHUB_PATH"
 
       - name: Set up Python under test
@@ -63,7 +66,7 @@ jobs:
       - name: Install Coherence Python Client
         shell: bash
         run: |
-          poetry run python -m pip install sentence-transformers    # required for vector_search example
+          python -m pip --python "$(poetry env info --executable)" install --only-binary=:all: sentence-transformers==6.3.0
 
       - name: Start the Server using image
         shell: bash

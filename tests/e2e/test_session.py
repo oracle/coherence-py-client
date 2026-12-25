@@ -233,11 +233,9 @@ async def test_fail_fast() -> None:
         # issuing RPC
         COH_LOG.debug("Inserting second set of values; expecting error")
         for i in range(count):
-            try:
+            with pytest.raises(Exception) as exc:
                 await cache.put(str(i), str(i))
-                pytest.fail("No exception thrown by RPC")
-            except Exception as e:
-                print("Caught error: " + str(e))
+            print("Caught error: " + str(exc.value))
 
         COH_LOG.debug("Waiting for session reconnect ...")
         try:

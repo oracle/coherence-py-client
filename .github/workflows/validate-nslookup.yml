@@ -28,6 +28,9 @@ jobs:
           - 25.03.2
           - 22.06.20
     runs-on: ${{ matrix.os }}
+    env:
+      POETRY_INSTALLER_ONLY_BINARY: ":all:"
+
     steps:
       - name: Set up JDK
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -45,7 +48,7 @@ jobs:
         shell: bash
         run: |
           python -m venv "$RUNNER_TEMP/poetry"
-          "$RUNNER_TEMP/poetry/bin/python" -m pip install poetry==${{ matrix.poetry-version }}
+          "$RUNNER_TEMP/poetry/bin/python" -m pip install --only-binary=:all: poetry==${{ matrix.poetry-version }}
           echo "$RUNNER_TEMP/poetry/bin" >> "$GITHUB_PATH"
 
       - name: Set up Python under test
@@ -74,7 +77,7 @@ jobs:
           export COHERENCE_VERSION=${{ matrix.coherenceVersion }}
           COHCTL_VERSION=1.10.9
           COHCTL_SHA256=4220326b15e1ac78c21e2e1cd5d34a79e8a6ee1b4d20a231fe9d6ef9f2b8033d
-          curl -sL -o /tmp/cohctl "https://github.com/oracle/coherence-cli/releases/download/${COHCTL_VERSION}/cohctl-${COHCTL_VERSION}-linux-amd64"
+          curl -fsSL --proto '=https' --proto-redir '=https' -o /tmp/cohctl "https://github.com/oracle/coherence-cli/releases/download/${COHCTL_VERSION}/cohctl-${COHCTL_VERSION}-linux-amd64"
           echo "${COHCTL_SHA256}  /tmp/cohctl" | sha256sum -c -
           chmod u+x /tmp/cohctl
           sudo mv /tmp/cohctl /usr/local/bin/cohctl

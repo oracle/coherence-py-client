@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 jobs:
-  run-examples-with-latest-release:
+  run-examples-with-released-client:
     strategy:
       fail-fast: false
       matrix:
@@ -21,7 +21,7 @@ jobs:
         coherence-image:
           - ghcr.io/oracle/coherence-ce
         coherenceVersion:
-          - 22.06.20
+          - 22.06.13
           - 25.03.2
     runs-on: ${{ matrix.os }}
     steps:
@@ -38,9 +38,7 @@ jobs:
       - name: Install Coherence Python Client
         shell: bash
         run: |
-          python -m pip install --upgrade pip
-          pip install coherence-client
-          pip install sentence-transformers    # required for vector_search example
+          python -m pip install --only-binary=:all: coherence-client==2.0.4 sentence-transformers==6.3.0
 
       - name: Start the Server using image
         shell: bash

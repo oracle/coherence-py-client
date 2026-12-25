@@ -44,6 +44,9 @@ jobs:
             base-image: gcr.io/distroless/java17-debian12
 
     runs-on: ${{ matrix.os }}
+    env:
+      POETRY_INSTALLER_ONLY_BINARY: ":all:"
+
     steps:
       - name: Get Docker Images
         shell: bash
@@ -67,7 +70,7 @@ jobs:
         shell: bash
         run: |
           python -m venv "$RUNNER_TEMP/poetry"
-          "$RUNNER_TEMP/poetry/bin/python" -m pip install poetry==${{ matrix.poetry-version }}
+          "$RUNNER_TEMP/poetry/bin/python" -m pip install --only-binary=:all: poetry==${{ matrix.poetry-version }}
           echo "$RUNNER_TEMP/poetry/bin" >> "$GITHUB_PATH"
 
       - name: Set up Python under test
