@@ -12,26 +12,29 @@ permissions:
   contents: read
 
 jobs:
+  versions:
+    uses: ./.github/workflows/coherence-releases.yml
+
   run-examples-with-released-client:
+    needs: versions
     strategy:
       fail-fast: false
       matrix:
         # The published client pins NumPy 2.0.2, which only provides wheels through Python 3.12.
         python-version: ["3.11.x", "3.12.x"]
         os: [ubuntu-latest]
-        coherence-image:
-          - ghcr.io/oracle/coherence-ce
-        coherenceVersion:
-          - 22.06.13
-          - 25.03.2
+        coherence: ${{ fromJSON(needs.versions.outputs.grpc) }}
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Get Docker Images
-        shell: bash
-        run: |
-          docker pull ${{ matrix.coherence-image }}:${{ matrix.coherenceVersion }}
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: ${{ matrix.coherence.java }}
+          distribution: zulu
+          cache: maven
+          cache-dependency-path: tests/coherence-server/pom.xml
+
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
@@ -41,11 +44,10 @@ jobs:
         run: |
           python -m pip install --only-binary=:all: coherence-client==2.0.4 sentence-transformers==6.3.0
 
-      - name: Start the Server using image
-        shell: bash
-        run: |
-          docker run -d -p 1408:1408 ${{ matrix.coherence-image }}:${{ matrix.coherenceVersion }}
-          sleep 20
+      - name: Start Coherence CE
+        env:
+          COHERENCE_VERSION: ${{ matrix.coherence.version }}
+        run: tests/scripts/start-coherence-server.sh "$COHERENCE_VERSION" true
 
       - name: Run the example
         shell: bash
@@ -55,4 +57,11 @@ jobs:
             echo "Run example ${file}"
             COHERENCE_CLIENT_REQUEST_TIMEOUT=180.0 python3 $file
             echo "==== Done running example ${file} ======"
+          done
+
+      - name: Report server logs on failure
+        if: failure()
+        run: |
+          for log in tests/coherence-server/target/coherence-*.log; do
+            test -f "$log" && tail -n 100 "$log"
           done

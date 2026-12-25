@@ -17,3 +17,5 @@ __pycache__
 tests/java/coherence-python-test/target
 tests/utils/certs
 tests/utils/.env
+
+/tests/coherence-server/target/

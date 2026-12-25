@@ -15,29 +15,32 @@ permissions:
   contents: read
 
 jobs:
+  versions:
+    uses: ./.github/workflows/coherence-releases.yml
+
   run-examples:
+    needs: versions
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11.x", "3.12.x", "3.13.x", "3.14.x", "3.15.x"]
         poetry-version: ["2.5.3"]
         os: [ubuntu-latest]
-        coherence-image:
-          - ghcr.io/oracle/coherence-ce
-        coherenceVersion:
-          - 22.06.13
-          - 25.03.2
+        coherence: ${{ fromJSON(needs.versions.outputs.grpc) }}
     runs-on: ${{ matrix.os }}
     env:
       POETRY_INSTALLER_ONLY_BINARY: ":all:"
 
     steps:
-      - name: Get Docker Images
-        shell: bash
-        run: |
-          docker pull ${{ matrix.coherence-image }}:${{ matrix.coherenceVersion }}
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: ${{ matrix.coherence.java }}
+          distribution: zulu
+          cache: maven
+          cache-dependency-path: tests/coherence-server/pom.xml
+
       - name: Set up Python for Poetry
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -64,7 +67,7 @@ jobs:
           poetry install
 
       - name: Run unit tests
-        if: matrix.coherenceVersion == '25.03.2'
+        if: matrix.coherence.line == '26.10'
         run: poetry run pytest tests/unit
 
       - name: Install Coherence Python Client
@@ -72,11 +75,10 @@ jobs:
         run: |
           python -m pip --python "$(poetry env info --executable)" install --only-binary=:all: sentence-transformers==6.3.0
 
-      - name: Start the Server using image
-        shell: bash
-        run: |
-          docker run -d -p 1408:1408 ${{ matrix.coherence-image }}:${{ matrix.coherenceVersion }}
-          sleep 20
+      - name: Start Coherence CE
+        env:
+          COHERENCE_VERSION: ${{ matrix.coherence.version }}
+        run: tests/scripts/start-coherence-server.sh "$COHERENCE_VERSION" true
 
       - name: Run the example
         shell: bash
@@ -87,3 +89,31 @@ jobs:
             COHERENCE_CLIENT_REQUEST_TIMEOUT=180.0 poetry run python3 $file
             echo "==== Done running example ${file} ======"
           done
+
+      - name: Report server logs on failure
+        if: failure()
+        run: |
+          for log in tests/coherence-server/target/coherence-*.log; do
+            test -f "$log" && tail -n 100 "$log"
+          done
+
+  ce-core-startup:
+    needs: versions
+    strategy:
+      matrix:
+        coherence: ${{ fromJSON(needs.versions.outputs.core) }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: ${{ matrix.coherence.java }}
+          distribution: zulu
+          cache: maven
+          cache-dependency-path: tests/coherence-server/pom.xml
+
+      - name: Verify CE server startup without gRPC
+        env:
+          COHERENCE_VERSION: ${{ matrix.coherence.version }}
+        run: tests/scripts/start-coherence-server.sh "$COHERENCE_VERSION" false

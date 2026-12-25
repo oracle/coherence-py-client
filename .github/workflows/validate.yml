@@ -17,47 +17,35 @@ permissions:
   contents: read
 
 jobs:
+  versions:
+    uses: ./.github/workflows/coherence-releases.yml
+
   ci:
+    needs: versions
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.11.x", "3.12.x", "3.13.x", "3.14.x", "3.15.x"]
         poetry-version: ["2.5.3"]
         os: [ubuntu-latest]
-        coherenceVersion:
-          - 27.01-SNAPSHOT
-          - 22.06.20
-        profile:
-          - ",-jakarta,javax"
-          - ",jakarta,-javax"
-        exclude:
-          - coherenceVersion: 27.01-SNAPSHOT
-            profile: ",-jakarta,javax"
-          - coherenceVersion: 22.06.20
-            profile: ",jakarta,-javax"
-        include:
-          - coherenceVersion: 27.01-SNAPSHOT
-            java-version: '21'
-            base-image: gcr.io/distroless/java21-debian13
-          - coherenceVersion: 22.06.20
-            java-version: '17'
-            base-image: gcr.io/distroless/java17-debian12
-
+        coherence: ${{ fromJSON(needs.versions.outputs.grpc) }}
     runs-on: ${{ matrix.os }}
     env:
       POETRY_INSTALLER_ONLY_BINARY: ":all:"
 
     steps:
       - name: Get Docker Images
+        env:
+          COHERENCE_BASE_IMAGE: ${{ matrix.coherence.base }}
         shell: bash
         run: |
-          docker pull ${{ matrix.base-image }}
+          docker pull "$COHERENCE_BASE_IMAGE"
           uname -a
 
       - name: Set up JDK
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
-          java-version: ${{ matrix.java-version }}
+          java-version: ${{ matrix.coherence.java }}
           distribution: 'zulu'
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -102,16 +90,17 @@ jobs:
         run: poetry run make validate
 
       - name: Run test
+        env:
+          COHERENCE_VERSION: ${{ matrix.coherence.version }}
+          COHERENCE_BASE_IMAGE: ${{ matrix.coherence.base }}
+          COHERENCE_PROFILE: ${{ matrix.coherence.profile }}
         shell: bash
         run: |
-          poetry run ./tests/scripts/run-tests.sh \
-                  ${{ matrix.coherenceVersion }} \
-                  ${{ matrix.base-image }} \
-                  ${{ matrix.profile }}
+          poetry run ./tests/scripts/run-tests.sh "$COHERENCE_VERSION" "$COHERENCE_BASE_IMAGE" "$COHERENCE_PROFILE"
       - name: Archive server logs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: server-logs-${{matrix.python-version}}-${{ matrix.coherenceVersion }}
+          name: server-logs-${{matrix.python-version}}-${{ matrix.coherence.version }}
           path: ./tests/utils/*.txt
           retention-days: 10

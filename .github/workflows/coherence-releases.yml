@@ -1,0 +1,34 @@
+# Copyright (c) 2026, Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+name: Resolve Coherence CE releases
+
+on:
+  workflow_call:
+    outputs:
+      all:
+        value: ${{ jobs.resolve.outputs.all }}
+      grpc:
+        value: ${{ jobs.resolve.outputs.grpc }}
+      core:
+        value: ${{ jobs.resolve.outputs.core }}
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      all: ${{ steps.versions.outputs.all }}
+      grpc: ${{ steps.versions.outputs.grpc }}
+      core: ${{ steps.versions.outputs.core }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Resolve the latest patch per supported line
+        id: versions
+        run: |
+          set -o pipefail
+          python3 tests/scripts/coherence-releases.py |
+            jq -r 'to_entries[] | "\(.key)=\(.value | tojson)"' >> "$GITHUB_OUTPUT"

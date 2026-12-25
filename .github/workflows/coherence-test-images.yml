@@ -1,0 +1,109 @@
+# Copyright (c) 2026, Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+name: Build Coherence CE test images
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Push the smoke-tested images to the configured OCI package
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    uses: ./.github/workflows/coherence-releases.yml
+
+  images:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: versions
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        coherence: ${{ fromJSON(needs.versions.outputs.all) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          java-version: ${{ matrix.coherence.java }}
+          distribution: zulu
+          cache: maven
+          cache-dependency-path: tests/coherence-server/pom.xml
+
+      - name: Build the CE test image
+        env:
+          COHERENCE_VERSION: ${{ matrix.coherence.version }}
+          WITH_GRPC: ${{ matrix.coherence.grpc }}
+          BASE_IMAGE: ${{ matrix.coherence.base }}
+          SOURCE_REPOSITORY: ${{ github.repository }}
+        run: |
+          tests/scripts/start-coherence-server.sh "$COHERENCE_VERSION" "$WITH_GRPC" --prepare-only
+          docker build --platform linux/amd64 \
+            --build-arg "BASE_IMAGE=$BASE_IMAGE" \
+            --label "org.opencontainers.image.source=https://github.com/$SOURCE_REPOSITORY" \
+            --label "org.opencontainers.image.version=$COHERENCE_VERSION" \
+            --tag "coherence-ce-ci:$COHERENCE_VERSION" \
+            --file tests/coherence-server/Dockerfile \
+            "tests/coherence-server/target/$COHERENCE_VERSION"
+
+      - name: Smoke-test the image
+        env:
+          COHERENCE_VERSION: ${{ matrix.coherence.version }}
+          WITH_GRPC: ${{ matrix.coherence.grpc }}
+        run: |
+          docker run -d --name coherence-ce-ci \
+            -p 127.0.0.1:30000:30000 -p 127.0.0.1:1408:1408 \
+            "coherence-ce-ci:$COHERENCE_VERSION"
+          trap 'docker logs coherence-ce-ci; docker rm -f coherence-ce-ci' EXIT
+          for ((attempt = 0; attempt < 90; attempt++)); do
+            if status=$(curl --silent --max-time 2 --output /dev/null --write-out '%{http_code}' \
+                http://127.0.0.1:30000/management/coherence/cluster) &&
+                [[ "$status" == 200 || "$status" == 401 ]]; then
+              if [[ "$WITH_GRPC" == false ]] || (: </dev/tcp/127.0.0.1/1408) 2>/dev/null; then
+                exit 0
+              fi
+            fi
+            sleep 1
+          done
+          exit 1
+
+      - name: Publish the verified image
+        if: inputs.publish
+        env:
+          COHERENCE_VERSION: ${{ matrix.coherence.version }}
+          IMAGE_REPOSITORY: ${{ vars.COHERENCE_CE_IMAGE_REPOSITORY }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+          OCIR_USER: ${{ secrets.COHERENCE_CE_OCIR_USERNAME }}
+          OCIR_TOKEN: ${{ secrets.COHERENCE_CE_OCIR_AUTH_TOKEN }}
+        run: |
+          if [[ ! "$IMAGE_REPOSITORY" =~ ^[a-z0-9.-]+/[a-z0-9._-]+/[a-z0-9._/-]+$ ]]; then
+            echo "Set COHERENCE_CE_IMAGE_REPOSITORY to a complete OCI repository path." >&2
+            exit 1
+          fi
+          registry=${IMAGE_REPOSITORY%%/*}
+          case "$registry" in
+            ghcr.io)
+              printf '%s' "$GHCR_TOKEN" | docker login "$registry" -u "$GHCR_USER" --password-stdin
+              ;;
+            *.ocir.io)
+              printf '%s' "$OCIR_TOKEN" | docker login "$registry" -u "$OCIR_USER" --password-stdin
+              ;;
+            *)
+              echo "Set COHERENCE_CE_IMAGE_REPOSITORY to a GHCR or OCIR repository." >&2
+              exit 1
+              ;;
+          esac
+          image="$IMAGE_REPOSITORY:$COHERENCE_VERSION"
+          docker tag "coherence-ce-ci:$COHERENCE_VERSION" "$image"
+          docker push "$image"
