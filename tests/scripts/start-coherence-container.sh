@@ -9,7 +9,11 @@ grpc=${2:?gRPC capability required}
 
 # Keep the address advertised by NameService directly reachable from the Linux runner.
 docker run --pull always --detach --network host --name coherence-ce \
-    -e COHERENCE_LOCALHOST=127.0.0.1 "$image"
+    -e COHERENCE_CLUSTER=coherence-python-ci \
+    -e COHERENCE_LOCALHOST=127.0.0.1 \
+    -e COHERENCE_WKA=127.0.0.1 \
+    -e COHERENCE_MANAGEMENT=all \
+    -e COHERENCE_GRPC_SERVER_ADDRESS=127.0.0.1 "$image"
 
 for ((attempt = 0; attempt < 90; attempt++)); do
     if [[ "$(docker inspect -f '{{.State.Running}}' coherence-ce)" != true ]]; then
