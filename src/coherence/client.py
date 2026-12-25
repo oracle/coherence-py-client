@@ -15,6 +15,7 @@ import traceback
 import uuid
 from asyncio import Condition, Event, Task
 from contextlib import asynccontextmanager
+from inspect import iscoroutinefunction
 from typing import (
     Any,
     AsyncIterator,
@@ -166,7 +167,7 @@ def _pre_call_cache(func):
 
         return await func(self, *args, **kwargs)
 
-    if asyncio.iscoroutinefunction(func):
+    if iscoroutinefunction(func):
         return inner_async
     return inner
 
@@ -185,7 +186,7 @@ def _pre_call_session(func):
 
         return await func(self, *args, **kwargs)
 
-    if asyncio.iscoroutinefunction(func):
+    if iscoroutinefunction(func):
         return inner_async
     return inner
 

@@ -16,7 +16,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10.x", "3.11.x", "3.12.x", "3.13.x"]
+        # The published client pins NumPy 2.0.2, which only provides wheels through Python 3.12.
+        python-version: ["3.11.x", "3.12.x"]
         os: [ubuntu-latest]
         coherence-image:
           - ghcr.io/oracle/coherence-ce
