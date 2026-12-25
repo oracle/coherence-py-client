@@ -75,6 +75,7 @@ NameService, and full integration workflows test the five gRPC-capable lines.
 The examples and NameService workflows start the exact Maven artifacts
 directly on the runner. The full integration workflow continues to build its
 two-member fixtures locally, including the TLS cases.
+The four release lines with vector search include the Coherence HNSW module.
 
 ### Building and publishing CE test images
 

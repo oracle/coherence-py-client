@@ -18,6 +18,9 @@ fi
 if [[ "$version" == *-SNAPSHOT ]]; then
     maven_args+=(-U)
 fi
+if [[ "${COHERENCE_WITH_HNSW:-false}" == true ]]; then
+    maven_args+=(-Phnsw)
+fi
 
 mkdir -p "$target_dir"
 mvn -f "$server_dir/pom.xml" "${maven_args[@]}" \

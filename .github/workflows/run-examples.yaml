@@ -78,6 +78,7 @@ jobs:
       - name: Start Coherence CE
         env:
           COHERENCE_VERSION: ${{ matrix.coherence.version }}
+          COHERENCE_WITH_HNSW: ${{ matrix.coherence.hnsw }}
         run: tests/scripts/start-coherence-server.sh "$COHERENCE_VERSION" true
 
       - name: Run the example

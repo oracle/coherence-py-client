@@ -10,11 +10,11 @@ from xml.etree import ElementTree
 
 MAVEN = "https://repo.maven.apache.org/maven2/com/oracle/coherence/ce"
 LINES = (
-    ("14.1.1-0", r"14\.1\.1-0-(\d+)", "17", "javax", False),
-    ("15.1.1-0", r"15\.1\.1-0-(\d+)", "17", "jakarta", True),
-    ("14.1.2-0", r"14\.1\.2-0-(\d+)", "17", "javax", True),
-    ("26.1.0-0", r"26\.1\.0-0-(\d+)", "21", "jakarta", True),
-    ("26.10", r"26\.10(?:\.(\d+))?", "21", "jakarta", True),
+    ("14.1.1-0", r"14\.1\.1-0-(\d+)", "17", "javax", False, False),
+    ("15.1.1-0", r"15\.1\.1-0-(\d+)", "17", "jakarta", True, True),
+    ("14.1.2-0", r"14\.1\.2-0-(\d+)", "17", "javax", True, False),
+    ("26.1.0-0", r"26\.1\.0-0-(\d+)", "21", "jakarta", True, True),
+    ("26.10", r"26\.10(?:\.(\d+))?", "21", "jakarta", True, True),
 )
 
 
@@ -24,13 +24,17 @@ def published_versions(artifact):
     return {element.text for element in metadata.findall("./versioning/versions/version")}
 
 
-def release(line, version, java, profile, grpc):
+def release(line, version, java, profile, grpc, hnsw):
+    fixture_profiles = ",jakarta,-javax" if profile == "jakarta" else ",-jakarta,javax"
+    if hnsw:
+        fixture_profiles += ",hnsw"
     return {
         "line": line,
         "version": version,
         "java": java,
-        "profile": ",jakarta,-javax" if profile == "jakarta" else ",-jakarta,javax",
+        "profile": fixture_profiles,
         "grpc": grpc,
+        "hnsw": hnsw,
         "base": f"gcr.io/distroless/java{java}-debian{'13' if java == '21' else '12'}",
     }
 
@@ -40,8 +44,9 @@ def main():
     management = published_versions("coherence-management")
     grpc_proxy = published_versions("coherence-grpc-proxy")
     json_serializer = published_versions("coherence-json")
+    hnsw_index = published_versions("coherence-hnsw")
     releases = []
-    for line, pattern, java, profile, grpc in LINES:
+    for line, pattern, java, profile, grpc, hnsw in LINES:
         matches = [match for version in core if (match := re.fullmatch(pattern, version))]
         if not matches:
             raise SystemExit(f"No published Coherence CE release found for {line}")
@@ -49,12 +54,14 @@ def main():
         required = {"coherence-management": management}
         if grpc:
             required.update({"coherence-grpc-proxy": grpc_proxy, "coherence-json": json_serializer})
+        if hnsw:
+            required["coherence-hnsw"] = hnsw_index
         missing = [artifact for artifact, versions in required.items() if version not in versions]
         if missing:
             raise SystemExit(f"{version} matrix artifacts are missing: {', '.join(missing)}")
-        releases.append(release(line, version, java, profile, grpc))
+        releases.append(release(line, version, java, profile, grpc, hnsw))
 
-    releases.append(release("27.01", "27.01-SNAPSHOT", "21", "jakarta", True))
+    releases.append(release("27.01", "27.01-SNAPSHOT", "21", "jakarta", True, True))
     print(
         json.dumps(
             {

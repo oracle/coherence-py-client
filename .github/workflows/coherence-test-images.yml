@@ -43,6 +43,7 @@ jobs:
       - name: Build the CE test image
         env:
           COHERENCE_VERSION: ${{ matrix.coherence.version }}
+          COHERENCE_WITH_HNSW: ${{ matrix.coherence.hnsw }}
           WITH_GRPC: ${{ matrix.coherence.grpc }}
           BASE_IMAGE: ${{ matrix.coherence.base }}
           SOURCE_REPOSITORY: ${{ github.repository }}

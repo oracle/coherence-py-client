@@ -29,6 +29,16 @@
   </dependencies>
   <profiles>
     <profile>
+      <id>hnsw</id>
+      <dependencies>
+        <dependency>
+          <groupId>com.oracle.coherence.ce</groupId>
+          <artifactId>coherence-hnsw</artifactId>
+          <version>${coherence.version}</version>
+        </dependency>
+      </dependencies>
+    </profile>
+    <profile>
       <id>grpc</id>
       <dependencies>
         <dependency>
