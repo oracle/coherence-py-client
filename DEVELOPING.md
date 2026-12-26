@@ -10,7 +10,7 @@ http://oss.oracle.com/licenses/upl.
 ### Pre-Requisites
 * Use `bash` shell
 * [pyenv](https://github.com/pyenv/pyenv) version 2.3.x or later
-* [poetry](https://github.com/python-poetry/poetry) version 1.5.x or later
+* [Poetry](https://github.com/python-poetry/poetry) version 2.5.3 or later, installed using Python 3.13 as in CI
 
 ### Project Structure
 * `bin` - various shell scripts
@@ -42,9 +42,69 @@ http://oss.oracle.com/licenses/upl.
 
     Use the *Existing Environment* option to use the path above
 
-**Note:** Incase one needs to re-generate the sources from .proto files, make sure steps 1-5 are done.
-Run the Makefile in the virtualenv shell:
+To regenerate the protobuf sources, install the code-generation dependencies in a supported Poetry environment.
+
+```sh
+poetry install --with codegen
+poetry run make generate-proto
 ```
-poetry shell
-make generate-proto
+
+To install the pre-commit hooks and license tooling, use Python 3.11 or later and run `poetry run make validate-setup`.
+
+The default Java integration fixtures use Coherence CE 27.01-SNAPSHOT and require JDK 21.
+
+To build the HTML documentation, use Python 3.13 or later.
+
+```sh
+poetry env use python3.13
+poetry install --only main,docs
+poetry run make docs
 ```
+
+### Coherence CE release coverage
+
+CI resolves the latest Maven Central patch in the CE lines
+`14.1.1-0.x`, `15.1.1-0.x`, `14.1.2-0.x`, `26.1.0-0.x`, and `26.10`,
+plus `27.01-SNAPSHOT`. Run `python3 tests/scripts/coherence-releases.py`
+to see the exact versions selected today. The resolver fails if the latest
+patch is missing a required server module.
+
+CE `14.1.1-0.x` has no published gRPC proxy or JSON serializer module.
+The examples workflow checks that this server starts. The Python examples,
+NameService, and full integration workflows test the five gRPC-capable lines.
+The examples and NameService workflows pull the exact selected tags from the
+official public `phx.ocir.io/odx-stateservice/coherence-ce` repository. The
+upstream release workflow publishes the images. If the exact tag is missing,
+the pull fails and reports which tag needs to be published.
+The full integration workflow builds its two-member fixtures locally,
+including the TLS cases.
+The four release lines with vector search include the Coherence HNSW module.
+
+### Building and publishing CE test images
+
+The **Build Coherence CE test images** workflow assembles Linux amd64 test
+images from the same Maven artifacts, using Distroless Java 17 or 21 bases.
+Run it on the default branch with `publish` off to build and smoke-test all
+six lines. Each successful build checks the management endpoint and, where
+present, the gRPC listener. The workflow builds minimal CE test-server images.
+
+For publication, configure `COHERENCE_CE_IMAGE_REPOSITORY` as a complete
+OCI repository path, then dispatch with `publish` enabled. Use a dedicated
+test package such as `ghcr.io/oracle/coherence-ce-ci` so the test image
+layout does not replace the upstream CE package. The publishing repository
+needs write access under the GHCR package's **Manage Actions access**
+settings, organization policy must allow package creation, and a package
+administrator must make the package public for anonymous pulls. The workflow
+uses the repository token with `packages: write`.
+
+To publish the minimal test images to OCIR, set `COHERENCE_CE_IMAGE_REPOSITORY`
+to a dedicated package such as `phx.ocir.io/odx-stateservice/coherence-ce-ci`. Set the
+`COHERENCE_CE_OCIR_USERNAME` and `COHERENCE_CE_OCIR_AUTH_TOKEN` repository
+secrets for a principal authorized to push to that specific repository.
+See [OCI Container Registry repository setup](https://docs.oracle.com/en-us/iaas/Content/Registry/Tasks/registrycreatingarepository.htm).
+
+For the full upstream images, the existing Coherence `coherence-docker`
+module builds and pushes them using the `docker` and `docker-push` Maven
+profiles. The official images are published to
+`phx.ocir.io/odx-stateservice/coherence-ce` by the upstream workflow.
+See the [upstream build instructions](https://github.com/oracle/coherence/tree/main/prj/coherence-docker).

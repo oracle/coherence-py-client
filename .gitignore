@@ -7,11 +7,15 @@
 .coverage
 .pytest_cache
 *.iml
-etc
-docs
+etc/*
+!etc/proto/
+docs/_build/
+graphify-out/
 build
 poetry.lock
 __pycache__
 tests/java/coherence-python-test/target
 tests/utils/certs
 tests/utils/.env
+
+/tests/coherence-server/target/

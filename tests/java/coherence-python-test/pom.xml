@@ -38,6 +38,16 @@
 
   <profiles>
     <profile>
+      <id>hnsw</id>
+      <dependencies>
+        <dependency>
+          <groupId>${coherence.group.id}</groupId>
+          <artifactId>coherence-hnsw</artifactId>
+          <version>${coherence.version}</version>
+        </dependency>
+      </dependencies>
+    </profile>
+    <profile>
       <id>jakarta</id>
       <activation>
         <activeByDefault>false</activeByDefault>
