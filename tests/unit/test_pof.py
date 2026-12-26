@@ -69,6 +69,21 @@ def test_key_identity_and_exact_long() -> None:
     assert pof.decode(pof.encode(key)) == key
 
 
+@pytest.mark.parametrize("width", [pof.Float32, pof.Float64])
+def test_floating_key_identity(width: type[pof.Float32] | type[pof.Float64]) -> None:
+    keys = {width(0.0): "positive", width(-0.0): "negative", width(float("nan")): "nan"}
+    assert len(keys) == 3
+    assert pof.decode(pof.encode(keys)) == keys
+    assert keys[width(float("nan"))] == "nan"
+
+
+def test_float32_uses_wire_precision_for_map_keys() -> None:
+    first, second = pof.Float32(16777216.0), pof.Float32(16777217.0)
+    assert first == second
+    assert second.value == 16777216.0
+    assert pof.decode(pof.encode({first: False, second: True})) == {first: True}
+
+
 def test_packed_signed_boundaries() -> None:
     for bits, wrapper in ((16, pof.Int16), (32, pof.Int32), (64, pof.Int64)):
         for shift in range(6, bits, 7):

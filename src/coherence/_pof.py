@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import math
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import ClassVar
 
 _MARKER = b"\x15"
 _MAX_BYTES = 16 * 1024 * 1024
@@ -67,13 +68,32 @@ class Int64:
 
 
 @dataclass(frozen=True, slots=True)
-class Float32:
-    value: float
+class _Float:
+    # Java boxed floats compare at their declared precision, distinguish the
+    # signs of zero and treat NaN as equal to NaN. Use the same identity in maps.
+    _format: ClassVar[str]
+    value: float = field(compare=False)
+    _wire: bytes = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if type(self.value) is not float:
+            raise PofError("Expected a floating-point value")
+        try:
+            wire = struct.pack(self._format, math.nan if math.isnan(self.value) else self.value)
+        except OverflowError as error:
+            raise PofError("Float out of range") from error
+        object.__setattr__(self, "_wire", wire)
+        object.__setattr__(self, "value", struct.unpack(self._format, wire)[0])
 
 
-@dataclass(frozen=True, slots=True)
-class Float64:
-    value: float
+class Float32(_Float):
+    __slots__ = ()
+    _format = ">f"
+
+
+class Float64(_Float):
+    __slots__ = ()
+    _format = ">d"
 
 
 @dataclass(frozen=True, slots=True)
@@ -180,14 +200,8 @@ class _Writer(_Budget):
             self.packed(_INT64)
             self.packed(value.value, 64)
         elif isinstance(value, (Float32, Float64)):
-            if type(value.value) is not float:
-                raise PofError("Expected a floating-point value")
-            single = isinstance(value, Float32)
-            self.packed(_FLOAT32 if single else _FLOAT64)
-            try:
-                self.append(struct.pack(">f" if single else ">d", value.value))
-            except OverflowError as error:
-                raise PofError("Float out of range") from error
+            self.packed(_FLOAT32 if isinstance(value, Float32) else _FLOAT64)
+            self.append(value._wire)
         elif isinstance(value, Octet):
             if type(value.value) is not int or not 0 <= value.value <= 255:
                 raise PofError("Expected unsigned octet")

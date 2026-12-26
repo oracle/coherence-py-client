@@ -69,6 +69,9 @@ async def run(host: str, port: int, cache_name: str, op: str) -> None:
                     pof.Int32(1): "a\0🌍",
                     pof.Int64(1): pof.Int64(2**53 + 1),
                     True: False,
+                    pof.Float32(0.0): "positive",
+                    pof.Float32(-0.0): "negative",
+                    pof.Float64(-0.0): "double",
                     "binary": pof.Binary(b"\x00\x01"),
                     "bytes": b"\x00\x01",
                 }
