@@ -1,5 +1,5 @@
 ..
-   Copyright (c) 2022, 2024, Oracle and/or its affiliates.
+   Copyright (c) 2022, 2026, Oracle and/or its affiliates.
    Licensed under the Universal Permissive License v 1.0 as shown at
    https://oss.oracle.com/licenses/upl.
 
@@ -15,12 +15,14 @@ deserialization of data on the server, but this does not have to be the case. If
 serializer for the server-side caches, it must be able to deserialize the client's requests, so there must be
 a serializer configured on the server to match that used by the client.
 
-.. note::
-  Currently, the Coherence Python client only supports JSON serialization
+JSON is the default. See :ref:`native-pof` for the experimental POF subset.
 
 A `Session` is constructed using an `Options` instance, or a generic object with the same keys and values.
 
-The currently supported arguments foe `Options` are:
+Session options include the following.
+
+    - `ser_format` - the serialization format, either ``json`` (default) or ``pof``.
+    - `scope` - the server cache factory scope. The default is the empty string.
     - `address` - the address of the Coherence gRPC proxy.  This defaults to `localhost:1408`.
     - `request_timeout_seconds` - the gRPC request timeout in seconds.  This defaults to `30.0`.
     - `channel_options` - per-request gRPC channel options.

@@ -1,12 +1,72 @@
 ..
-   Copyright (c) 2022, 2023, Oracle and/or its affiliates.
+   Copyright (c) 2022, 2026, Oracle and/or its affiliates.
    Licensed under the Universal Permissive License v 1.0 as shown at
    https://oss.oracle.com/licenses/upl.
 
 Serialization
 =============
 
-The Coherence Python Client uses JSON as the serialization format.  Out of the box, it's possible
+The Python client uses JSON by default. To use Portable Object Format (POF),
+select it when creating the session. The session uses the same format and
+scope when opening caches and reconnecting. Both formats use the external
+serializer marker ``0x15``, so the marker alone cannot identify the format.
+
+.. _native-pof:
+
+Native POF (experimental)
+-------------------------
+
+Use a proxy configured for ``pof``. For application types, agree on type IDs,
+versions, field indexes and field types with every reader before writing data.
+The following example uses an explicit Java Long. The wire types in
+``coherence._pof`` are internal and may change.
+
+.. code-block:: python
+
+    from coherence import Options, Session, _pof
+
+    async def example():
+        session = await Session.create(Options(ser_format="pof"))
+        try:
+            cache = await session.get_cache("balances")
+            balance = _pof.Int64(9007199254740993)
+            await cache.put("Ada", balance)
+            assert await cache.get("Ada") == balance
+        finally:
+            await session.close()
+
+Supported wire values
+~~~~~~~~~~~~~~~~~~~~~
+
+* ``None``, booleans, Unicode strings, Python ``bytes`` for Java byte arrays,
+  ``Binary`` for Java Binary and ``Octet`` for unsigned bytes.
+* Signed ``Int16``, ``Int32`` and ``Int64``, plus IEEE 754 ``Float32`` and
+  ``Float64``. Float32 rounds to binary32. Use these wrappers for numbers,
+  including keys and nested values. Bare Python integers and floats are
+  rejected because the Java width would be ambiguous.
+* ``Int32Array``, lists and dictionaries with hashable keys. Use scalar keys
+  for interoperability. Map iteration order affects the encoded bytes.
+* Indexed ``UserType`` records with a type ID, a version and strictly increasing
+  property indexes. Records remain data. The client does not load application
+  classes. For example, the Java interoperability fixture uses
+  ``_pof.UserType(10002, 2, ((0, "Ada"), (1, _pof.Int64(42)), (2, "EUR")))``.
+* Compact constants for small integers, booleans, empty strings and
+  collections, NaN and infinities retain their compact representation.
+
+The codec limits each raw root to 16 MiB, 100,000 values and 64 levels below
+the root. A missing entry and a serialized null can both return ``None``.
+Use ``contains_key`` to check for an entry when the distinction matters.
+
+The live tests cover single and bulk puts and gets, including previous values.
+The codec does not support decimal or temporal forms, object references,
+sparse arrays, application class registration or evolvable schema upgrades.
+Query filters, processors, aggregators and filter-based near caches require
+additional POF support. Use JSON for those operations.
+
+JSON interoperability
+---------------------
+
+Out of the box, it's possible
 to store any Python object in Coherence, however, these objects will only be understood by other Python clients.
 This is fine if you're only using Python to access the cluster, but if the cluster will be accessed by other language
 clients, such as Javascript or Go, it's best to use Java classes, known to Coherence server, representing the data model. The
