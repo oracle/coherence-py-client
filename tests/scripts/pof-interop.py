@@ -26,6 +26,7 @@ from coherence.serialization import proxy
 from tests.pof_controls import verify_controls
 from tests.pof_listeners import view_events
 from tests.pof_types import Key, NewAccount, new_context, register_key
+from tests.repair_queries import repair_queries
 from tests.unit.pof_manifest import load_manifest
 
 
@@ -417,12 +418,14 @@ def run(fixtures: Path, classpath: Path) -> None:
                             for service in ("pof", "java"):
                                 runner.run(query_controls(session, service))
                                 runner.run(listener_controls(session, service))
-                            writer = runner.run(connect(port, version, wire))
-                            try:
-                                for service in ("pof", "java"):
+                        writer = runner.run(connect(port, version, wire))
+                        try:
+                            for service in ("pof", "java"):
+                                runner.run(repair_queries(session, writer, service))
+                                if wire == "pof":
                                     runner.run(view_events(session, writer, service))
-                            finally:
-                                runner.run(writer.close())
+                        finally:
+                            runner.run(writer.close())
                     finally:
                         runner.run(session.close())
 
