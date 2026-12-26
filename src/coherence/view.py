@@ -130,11 +130,10 @@ class CacheView(Generic[K, V]):
         """Detach this view and leave the source cache and other listeners open."""
         self._stop(None)
         if self._worker is not None:
-            try:
-                await asyncio.shield(self._worker)
-            except asyncio.CancelledError:
-                if not self._worker.cancelled():
-                    raise
+            # Cancelling a closer must not interrupt the worker's unsubscribe requests.
+            await asyncio.wait([self._worker])
+            if not self._worker.cancelled():
+                self._worker.result()
         self._status = ViewStatus.CLOSED
         self._error = None
 
@@ -215,6 +214,7 @@ class CacheView(Generic[K, V]):
                     self._image = updated
         except asyncio.CancelledError:
             self._stop(ConnectionError("View worker cancelled"))
+            raise
         except Exception as error:
             self._stop(error)
         finally:

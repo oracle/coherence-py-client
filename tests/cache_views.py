@@ -69,7 +69,8 @@ async def cache_views(session: Session, writer: Session, service: str) -> None:
     ):
         first = await cache.view(predicate)
     assert queries == [None, {"a", "b"}, {"a", "b"}]
-    assert first.status == ViewStatus.READY and seen.empty()
+    assert first.status == ViewStatus.READY
+    assert seen.empty()
     reference = {e.key: e.value async for e in await cache.entries(filter=predicate)}
     assert {e.key: e.value for e in await first.snapshot()} == reference == {"a": number(18), "outside": number(99)}
     async with await cache.view(predicate) as sibling:
@@ -81,5 +82,7 @@ async def cache_views(session: Session, writer: Session, service: str) -> None:
             while await sibling.get("a") != number(19):
                 await asyncio.sleep(0.01)
     assert await cache.get("a") == number(19)
-    assert not manager._gap_handlers and not manager._filter_map and not manager._filter_id_listener_group_map
+    assert not manager._gap_handlers
+    assert not manager._filter_map
+    assert not manager._filter_id_listener_group_map
     print(f"verified view barriers and shared lifetimes on v{session._protocol_version} {session.format} to {service}")

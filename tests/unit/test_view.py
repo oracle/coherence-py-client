@@ -35,7 +35,8 @@ class Source:
     async def subscribe(self) -> None:
         for lite, mask in [(True, 0x14), (False, 0x29)]:
             request = await self.events.next()
-            assert request.subscribe and request.lite == lite
+            assert request.subscribe
+            assert request.lite == lite
             assert self.manager._filter_id_listener_group_map[request.filterId].target.mask == mask
             assert not self.rows.sent.is_set()
             self.ids.append(request.filterId)
@@ -53,16 +54,20 @@ class Source:
     async def unsubscribe(self) -> None:
         for expected in reversed(self.ids):
             request = await self.events.next()
-            assert not request.subscribe and request.filterId == expected
+            assert not request.subscribe
+            assert request.filterId == expected
             self.events.respond(request)
 
     def check_idle(self) -> None:
         self.events.check_idle()
         assert not self.rows.observers
-        assert not self.manager._filter_id_listener_group_map and not self.manager._filter_map
+        assert not self.manager._filter_id_listener_group_map
+        assert not self.manager._filter_map
         assert not self.manager._emitter.listeners(MapLifecycleEvent.TRUNCATED.value)
-        assert not self.manager._gap_handlers and not self.manager._worker
-        assert not self.manager._callbacks and not self.manager._recovery
+        assert not self.manager._gap_handlers
+        assert not self.manager._worker
+        assert not self.manager._callbacks
+        assert not self.manager._recovery
 
 
 @pytest_asyncio.fixture(params=[0, 1], ids=["v0", "v1"])
@@ -88,9 +93,12 @@ async def test_snapshot_is_independent_and_preserves_python_equal_keys(source: S
     view = await opening
     await view.wait_ready()
     assert view.status == ViewStatus.READY
-    assert await view.contains_key("null") and await view.get("null") is None
-    assert not await view.contains_key("absent") and await view.get("absent") is None
-    assert await view.get(True) is False and type(await view.get(1)) is int
+    assert await view.contains_key("null")
+    assert await view.get("null") is None
+    assert not await view.contains_key("absent")
+    assert await view.get("absent") is None
+    assert await view.get(True) is False
+    assert type(await view.get(1)) is int
     snapshot = await view.snapshot()
     assert len(snapshot) == await view.size() == 4
     next(entry.value for entry in snapshot if entry.key == "list").clear()
@@ -102,7 +110,9 @@ async def test_snapshot_is_independent_and_preserves_python_equal_keys(source: S
     closing = asyncio.gather(view.close(), view.close())
     await source.unsubscribe()
     await closing
-    assert view.status == ViewStatus.CLOSED and view._worker is not None and view._worker.done()
+    assert view.status == ViewStatus.CLOSED
+    assert view._worker is not None
+    assert view._worker.cancelled()
     with pytest.raises(RuntimeError, match="closed"):
         await view.get(True)
 
@@ -183,7 +193,8 @@ async def test_dirty_again_while_repairing_and_gap_during_live_recheck(source: S
     with pytest.raises(ConnectionError):
         await view.snapshot()
     await view.close()
-    assert view._worker is not None and view._worker.done()
+    assert view._worker is not None
+    assert view._worker.cancelled()
 
 
 async def test_dirty_capacity_is_bounded_across_an_inflight_batch(source: Source) -> None:
@@ -259,13 +270,15 @@ async def test_close_forgets_both_groups_even_when_unsubscribe_fails(source: Sou
     view = await opening
     closing = asyncio.create_task(view.close())
     request = await source.events.next()
-    assert request.filterId == source.ids[1] and not request.subscribe
+    assert request.filterId == source.ids[1]
+    assert not request.subscribe
     if reject:
         source.events.respond(request, fail=True)
     else:
         source.manager._disconnect()
     await asyncio.wait_for(closing, 1)
-    assert view.status == ViewStatus.CLOSED and not source.manager._ready.is_set()
+    assert view.status == ViewStatus.CLOSED
+    assert not source.manager._ready.is_set()
     assert not source.manager._filter_map
     source.manager._disconnect()
 
@@ -279,7 +292,8 @@ async def test_invalid_event_key_fails_only_the_view(source: Source) -> None:
     view = await opening
     await source.manager._deliver(MapEventResponse(id=1, key=b"", filterIds=[source.ids[1]]))
     await source.unsubscribe()
-    assert view.status == ViewStatus.FAILED and source.manager._ready.is_set()
+    assert view.status == ViewStatus.FAILED
+    assert source.manager._ready.is_set()
     with pytest.raises(ValueError):
         await view.wait_ready()
     await view.close()
@@ -307,8 +321,29 @@ async def test_chunked_repair_preserves_redirtied_keys_across_requests(source: S
     source.row("0", 3)
     source.rows.finish()
     view = await opening
-    assert await view.size() == 2 and await view.get("0") == 3 and await view.get("256") == 2
+    assert await view.size() == 2
+    assert await view.get("0") == 3
+    assert await view.get("256") == 2
     assert len(source.rows.filters) == 4
     closing = asyncio.create_task(view.close())
     await source.unsubscribe()
     await closing
+
+
+async def test_cancelling_close_keeps_cleanup_alive_and_propagates_cancellation(source: Source) -> None:
+    opening = source.open()
+    await source.subscribe()
+    source.rows.finish()
+    view = await opening
+    closing = asyncio.create_task(view.close())
+    upsert = await source.events.next()
+    assert not upsert.subscribe
+    assert upsert.filterId == source.ids.pop()
+    closing.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await closing
+    source.events.respond(upsert)
+    await source.unsubscribe()
+    await view.close()
+    assert view._worker is not None
+    assert view._worker.cancelled()
