@@ -131,9 +131,7 @@ class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
         binary_key_value = BinaryKeyAndValue()
         if not response.message.Unpack(binary_key_value):
             raise ValueError("Expected BinaryKeyAndValue for entry")
-        return MapEntry(
-            self.serializer.deserialize_key(binary_key_value.key), self._serializer.deserialize(binary_key_value.value)
-        )
+        return MapEntry._from_wire(self.serializer, binary_key_value.key, binary_key_value.value)
 
 
 class ValueTransformer(ResponseTransformer[V]):

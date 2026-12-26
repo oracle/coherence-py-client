@@ -165,6 +165,36 @@ When updating the live fixture pin, review the upstream code and update
 `TCK_REVISION` in `.github/workflows/validate.yml` and the link above.
 The live harness must carry the same S1 manifest as the offline tests.
 
+### Filtered repair queries
+
+The internal `coherence._repair.RepairQuery` is the backing query for a
+values view. It snapshots a deterministic value predicate and derives
+the 0x14 lite removal and 0x29 full upsert filters. The view owner will
+install the listeners in that order and check the generation before applying
+a completed result. The public view API and lifecycle belong to #323 and #324.
+
+`read()` stages every match from the backing `entries(filter=...)` stream.
+`read(keys)` returns only matches among those changed keys. Results map
+serialized key identities to entries, so a present null, false or zero is
+different from a missing row. A successful omission means the key is
+outside the view. A filtered response cannot tell whether the key was
+deleted, expired or stopped matching. A later point read could race another
+write. The caller must keep changes arriving during a query for another pass.
+
+Use `InKeySetFilter` only around the original query, never as an event
+filter. The verified restricted keys are strings, booleans, JSON signed
+32-bit integers, and POF Integer and Long. Other encodable keys trigger a
+fresh server scan with the original predicate, narrowed locally by key
+identity. Server errors, malformed rows, overflow, deadlines and cancellation
+discard the staged result. They never trigger a retry or imply removals.
+Closing a v0 iterator cancels that RPC. On v1 it retires the individual
+observer and leaves the shared stream open.
+
+Run `python -m pytest tests/unit/test_repair.py` for controlled interruption
+and failure cases. The fixture command above runs the same repair against
+an independent writer on both protocols, with JSON and POF clients and
+both storage formats. It compares the result with a fresh filtered scan.
+
 ### Building and publishing CE test images
 
 The **Build Coherence CE test images** workflow assembles Linux amd64 test

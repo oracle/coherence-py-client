@@ -1,0 +1,168 @@
+# Copyright (c) 2026, Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+"""Backing queries for continuous views. No local reads or publication of partial results."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Iterable
+from copy import deepcopy
+from typing import Generic, TypeVar
+
+from . import _TIMEOUT_CONTEXT_VAR, _pof
+from . import filter as f
+from .client import NamedMap
+from .entry import MapEntry
+from .extractor import ChainedExtractor, IdentityExtractor, UniversalExtractor
+from .serialization import Serializer
+
+K = TypeVar("K")
+V = TypeVar("V")
+
+_REMOVE = f.MapEventFilter.DELETED | f.MapEventFilter.UPDATED_LEFT
+_UPSERT = f.MapEventFilter.INSERTED | f.MapEventFilter.UPDATED_ENTERED | f.MapEventFilter.UPDATED_WITHIN
+
+
+def _validate(node: f.Filter, ancestors: tuple[int, ...] = ()) -> None:
+    """Only deterministic value predicates can be shared by a query and both event filters."""
+    if id(node) in ancestors:
+        raise ValueError("Cyclic view predicate")
+    if type(node) in (f.AlwaysFilter, f.NeverFilter):
+        return
+    if type(node) is f.NotFilter:
+        _validate(node.filter, ancestors + (id(node),))
+    elif isinstance(node, f.ArrayFilter) and type(node) in (
+        f.AllFilter,
+        f.AnyFilter,
+        f.AndFilter,
+        f.OrFilter,
+        f.XorFilter,
+        f.BetweenFilter,
+    ):
+        for part in node.filters:
+            _validate(part, ancestors + (id(node),))
+    elif isinstance(node, f.ComparisonFilter) and type(node) in (
+        f.EqualsFilter,
+        f.NotEqualsFilter,
+        f.IsNoneFilter,
+        f.IsNotNoneFilter,
+        f.InFilter,
+        f.LessFilter,
+        f.LessEqualsFilter,
+        f.GreaterFilter,
+        f.GreaterEqualsFilter,
+    ):
+        extractor = node.extractor
+        parts = extractor.extractors if type(extractor) is ChainedExtractor else [extractor]
+        for item in parts:
+            if type(item) is IdentityExtractor:
+                continue
+            if type(item) is not UniversalExtractor or item.params or "(" in item.name:
+                raise ValueError(f"Unsupported view extractor: {type(item).__name__}")
+    else:
+        raise ValueError(f"Unsupported view predicate: {type(node).__name__}")
+
+
+class RepairQuery(Generic[K, V]):
+    """Read an entire view or the matches among dirty keys using the same server predicate.
+
+    The owner applies the completed result only if its view generation is still current.
+    An omitted key is absent from the view, whether it expired, was deleted or left the predicate.
+    """
+
+    def __init__(
+        self, cache: NamedMap[K, V], predicate: f.Filter, *, max_entries: int = 10_000, max_dirty_keys: int = 1_000
+    ) -> None:
+        if max_entries < 1 or max_dirty_keys < 1:
+            raise ValueError("View capacity must be positive")
+        self._cache = cache
+        self._serializer: Serializer = cache.session._serializer
+        self._max_entries = max_entries
+        self._max_dirty_keys = max_dirty_keys
+        self._predicate = deepcopy(predicate)
+        _validate(self._predicate)
+        self._encoded = self._serializer.serialize_control(self._predicate, query=True)
+
+    @property
+    def remove_filter(self) -> f.MapEventFilter[K, V]:
+        """Subscribe first, lite."""
+        return f.MapEventFilter(_REMOVE, deepcopy(self._predicate))
+
+    @property
+    def upsert_filter(self) -> f.MapEventFilter[K, V]:
+        """Subscribe second, with full values."""
+        return f.MapEventFilter(_UPSERT, deepcopy(self._predicate))
+
+    def _identity(self, key: K) -> bytes:
+        if key is None:
+            raise ValueError("Missing view key")
+        return self._serializer.serialize_key(key)
+
+    def _restrictable(self, key: K) -> bool:
+        # Only use nested key conversions verified against the backing services.
+        # A legal cache key need not have the same type inside a Java collection.
+        if type(key) in (str, bool):
+            return True
+        if self._serializer.format == "pof":
+            return type(key) in (_pof.Int32, _pof.Int64)
+        return type(key) is int and -(2**31) <= key < 2**31
+
+    async def read(self, keys: Iterable[K] | None = None) -> dict[bytes, MapEntry[K, V]]:
+        """Stage matches by serialized key. None requests a full scan, an empty batch does no I/O."""
+        timeout = _TIMEOUT_CONTEXT_VAR.get(self._cache.session.options.request_timeout_seconds)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        async with asyncio.timeout_at(deadline):
+            predicate = self._predicate
+            if self._serializer.serialize_control(predicate, query=True) != self._encoded:
+                raise ValueError("View predicate encoding changed")
+            requested: dict[bytes, K] | None = None
+            restricted = False
+            if keys is not None:
+                requested = {}
+                for index, key in enumerate(keys, 1):
+                    if index % 64 == 0:
+                        await asyncio.sleep(0)
+                    requested[self._identity(key)] = key
+                    if len(requested) > self._max_dirty_keys:
+                        raise BufferError("Dirty key limit exceeded")
+                if not requested:
+                    return {}
+                if all(self._restrictable(k) for k in requested.values()):
+                    predicate = f.Filters.for_keys(predicate, requested.values())
+                    restricted = True
+
+            if loop.time() >= deadline:
+                raise TimeoutError
+            stream = await self._cache.entries(filter=predicate)
+            matches: dict[bytes, MapEntry[K, V]] = {}
+            try:
+                count = 0
+                async for entry in stream:
+                    count += 1
+                    if count % 64 == 0:
+                        # Buffered results may never suspend. Give cancellation a chance even during a rescan.
+                        await asyncio.sleep(0)
+                    frame = self._identity(entry.key)
+                    # A server JSON string can spell the same code point as UTF-8 or a surrogate pair.
+                    json_string = self._serializer.format == "json" and type(entry.key) is str
+                    if not entry._key_bytes or (entry._key_bytes != frame and not json_string):
+                        raise ValueError("Incomplete entry or non-reproducible view key")
+                    if requested is not None and frame not in requested:
+                        if restricted:
+                            raise ValueError("Unexpected key in restricted query")
+                        continue  # Full scan fallback, keep only this dirty batch.
+                    if frame in matches:
+                        raise ValueError("Duplicate view key")
+                    if len(matches) >= self._max_entries:
+                        raise BufferError("View entry limit exceeded")
+                    matches[frame] = entry
+            finally:
+                close = getattr(stream, "aclose", None)
+                if close is not None:
+                    await close()
+            if loop.time() >= deadline:
+                raise TimeoutError
+            return matches

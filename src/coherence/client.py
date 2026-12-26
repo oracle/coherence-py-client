@@ -2429,6 +2429,11 @@ class _Stream(abc.ABC, AsyncIterator[T]):
     def __anext__(self) -> Awaitable[T]:
         return self._next_producer(self._serializer, self._stream)
 
+    async def aclose(self) -> None:
+        """Cancel only this v0 RPC when a consumer exits before EOF."""
+        if not self._stream.done():
+            self._stream.cancel()
+
 
 # noinspection PyProtectedMember
 class _PagedStream(abc.ABC, AsyncIterator[T]):
@@ -2542,7 +2547,7 @@ def _entry_deserializer(serializer: Serializer, item: Any) -> MapEntry[Any, Any]
     :param item: the entry
     :return: the deserialized entry
     """
-    return MapEntry(serializer.deserialize_key(item.key), serializer.deserialize(item.value))
+    return MapEntry._from_wire(serializer, item.key, item.value)
 
 
 async def _scalar_producer(serializer: Serializer, stream: grpc.Channel.unary_stream) -> T:
