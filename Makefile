@@ -92,6 +92,9 @@ E2E_TESTS := tests/e2e/test_session.py \
 # ----------------------------------------------------------------------------------------------------------------------
 AI_TESTS := tests/e2e/test_ai.py
 
+# The stock NameService image has no configured interop scope.
+POF_TESTS := tests/e2e/test_pof_interop.py
+
 # ----------------------------------------------------------------------------------------------------------------------
 # Clean-up all of the build artifacts
 # ----------------------------------------------------------------------------------------------------------------------
@@ -174,14 +177,14 @@ generate-proto:  ## Generate Proto Files
 # ----------------------------------------------------------------------------------------------------------------------
 .PHONY: test
 test:  ##
-	pytest --cov src/coherence --cov-report=term --cov-report=html $(UNIT_TESTS) $(E2E_TESTS)
+	pytest -rs --cov src/coherence --cov-report=term --cov-report=html $(UNIT_TESTS) $(E2E_TESTS) $(POF_TESTS)
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Run tests with code coverage
 # ----------------------------------------------------------------------------------------------------------------------
 .PHONY: test-with-ai
 test-with-ai:  ##
-	pytest --cov src/coherence --cov-report=term --cov-report=html $(UNIT_TESTS) $(E2E_TESTS) $(AI_TESTS)
+	pytest -rs --cov src/coherence --cov-report=term --cov-report=html $(UNIT_TESTS) $(E2E_TESTS) $(POF_TESTS) $(AI_TESTS)
 
 # ----------------------------------------------------------------------------------------------------------------------
 # Run nslookup tests with code coverage

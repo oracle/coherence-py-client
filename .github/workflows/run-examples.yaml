@@ -58,7 +58,7 @@ jobs:
           poetry env use "$TEST_PYTHON"
           poetry install
 
-      - name: Run unit tests
+      - name: Run unit tests including the offline POF pack
         if: matrix.coherence.line == '26.10'
         run: poetry run pytest tests/unit
 
@@ -97,4 +97,6 @@ jobs:
       - name: Pull and verify CE server startup without gRPC
         env:
           COHERENCE_IMAGE: ${{ matrix.coherence.image }}
-        run: tests/scripts/start-coherence-container.sh "$COHERENCE_IMAGE" false
+        run: |
+          echo "CE $COHERENCE_IMAGE startup only. Skipping clients and fixtures because this line lacks the gRPC and JSON modules." | tee -a "$GITHUB_STEP_SUMMARY"
+          tests/scripts/start-coherence-container.sh "$COHERENCE_IMAGE" false

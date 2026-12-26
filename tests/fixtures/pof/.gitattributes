@@ -1,0 +1,2 @@
+# The S1 digest covers the original bytes, including newlines.
+manifest.json text eol=lf
