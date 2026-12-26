@@ -2602,8 +2602,10 @@ class StreamHandler:
             await self._events_manager._named_map._ensure_cache()
             await self._events_manager._reconnect()
 
-        session.on(SessionLifecycleEvent.DISCONNECTED, on_disconnect)
-        session.on(SessionLifecycleEvent.RECONNECTED, on_reconnect)
+        self._on_disconnect = on_disconnect
+        self._on_reconnect = on_reconnect
+        session.on(SessionLifecycleEvent.DISCONNECTED, self._on_disconnect)
+        session.on(SessionLifecycleEvent.RECONNECTED, self._on_reconnect)
 
     def _log_message(self, message: Any, send: bool = True) -> None:
         debug: str = self._debug
@@ -2624,6 +2626,11 @@ class StreamHandler:
 
     # noinspection PyUnresolvedReferences
     async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._session._emitter.off(SessionLifecycleEvent.DISCONNECTED.value, self._on_disconnect)
+        self._session._emitter.off(SessionLifecycleEvent.RECONNECTED.value, self._on_reconnect)
         tasks: Set[Task[Any]] = set(self._background_tasks)
         for task in tasks:
             task.cancel()
@@ -2633,16 +2640,18 @@ class StreamHandler:
             self._stream.cancel()
             self._stream = None
 
-        self._closed = True
-
     async def _ensure_stream(self) -> StreamStreamMultiCallable:
         if self._stream is None:
             async with self._ensure_lock:
+                if self._closed:
+                    raise ConnectionError("Cache stream closed")
                 if self._stream is None:
                     stream = self._proxy_stub.subChannel()
 
                     try:
                         await _initialize_subchannel(self._session, stream)
+                        if self._closed:
+                            raise ConnectionError("Cache stream closed")
                     except BaseException:
                         stream.cancel()
                         raise

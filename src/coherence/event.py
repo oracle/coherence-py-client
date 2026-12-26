@@ -762,8 +762,6 @@ class _MapEventsManager(Generic[K, V], ABC):
         self._background_tasks = set()
         self._stream_waiter = Event()
 
-        session.on(SessionLifecycleEvent.DISCONNECTED, self._close)
-
     @abstractmethod
     def _close(self) -> None:
         pass
@@ -905,6 +903,7 @@ class _MapEventsManagerV0(_MapEventsManager[K, V]):
         self._client = client
         self._request_factory = RequestFactory(self._map_name, session.scope, serializer)
 
+        session.on(SessionLifecycleEvent.DISCONNECTED, self._close)
         # noinspection PyTypeChecker
         session.on(SessionLifecycleEvent.RECONNECTED, self._reconnect)
 

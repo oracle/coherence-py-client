@@ -10,12 +10,12 @@ import grpc
 import pytest
 from google.protobuf.wrappers_pb2 import BytesValue
 
-from coherence import Options, Session
+from coherence import CacheOptions, NearCacheOptions, Options, Session
 from coherence import _pof as pof
 from coherence.cache_service_messages_v1_pb2 import MapEventMessage, NamedCacheResponse
-from coherence.client import StreamHandler, _Handshake, _initialize_subchannel
+from coherence.client import OperationNotSupportedError, StreamHandler, _Handshake, _initialize_subchannel
 from coherence.common_messages_v1_pb2 import OptionalValue
-from coherence.event import MapEvent
+from coherence.event import MapEvent, SessionLifecycleEvent
 from coherence.proxy_service_messages_v1_pb2 import InitResponse, ProxyRequest, ProxyResponse
 from coherence.serialization import JSONSerializer, PofSerializer, SerializerRegistry
 from coherence.util import RequestFactory, RequestFactoryV1
@@ -198,6 +198,52 @@ async def test_invalid_pof_response_only_fails_its_request() -> None:
         assert not handler._observers
     finally:
         await handler.close()
+
+
+@pytest.mark.asyncio
+async def test_failed_cache_is_not_reopened_on_reconnect() -> None:
+    rejected = ProxyResponse(id=2)
+    rejected.error.message = "unknown scope"
+    with (
+        patch("coherence.client.grpc.aio.insecure_channel") as channel,
+        patch("coherence.client.ProxyServiceStub") as stub,
+        patch("coherence.client.watch_channel_state", new_callable=AsyncMock),
+    ):
+        channel.return_value.close = AsyncMock()
+        stub.return_value.subChannel.side_effect = lambda: wire(rejected)
+        session = Session(Options(ser_format="pof", scope="missing"))
+        session._handshake._protocol_version = 1
+        try:
+            with pytest.raises(OperationNotSupportedError, match="POF near caches"):
+                await session.get_cache("orders", CacheOptions(near_cache_options=NearCacheOptions(high_units=5)))
+            stub.return_value.subChannel.assert_not_called()
+            for _ in range(2):
+                with pytest.raises(RuntimeError, match="unknown scope"):
+                    await session.get_cache("orders")
+            assert not session._caches
+            for event in (SessionLifecycleEvent.DISCONNECTED, SessionLifecycleEvent.RECONNECTED):
+                assert not session._emitter.listeners(event.value)
+        finally:
+            await session.close()
+
+
+@pytest.mark.asyncio
+async def test_close_during_init_cannot_start_a_reader() -> None:
+    session = MagicMock(format="pof", scope="", options=Options())
+    handler = StreamHandler(session, MagicMock(), MagicMock())
+    stream = wire(ProxyResponse(id=2, init=InitResponse(protocolVersion=1)))
+    handler._proxy_stub = MagicMock()
+    handler._proxy_stub.subChannel.return_value = stream
+
+    async def close_while_opening(request: ProxyRequest) -> None:
+        await handler.close()
+
+    stream.write.side_effect = close_while_opening
+    with pytest.raises(ConnectionError, match="closed"):
+        await handler.stream
+    stream.cancel.assert_called_once()
+    assert handler._stream is None
+    assert not handler._background_tasks
 
 
 @pytest.mark.asyncio
