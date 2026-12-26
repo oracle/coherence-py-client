@@ -1,7 +1,8 @@
-# Copyright (c) 2022, 2023, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
+import re
 from typing import Any
 
 import pytest
@@ -193,8 +194,21 @@ async def test_method_invocation(cache: NamedCache[str, Any]) -> None:
     k = "k1"
     v = {"id": 123, "my_str": "123", "ival": 123, "fval": 12.3, "iarr": [1, 2, 3], "group:": 1}
     await cache.put(k, v)
-    p: EntryProcessor[str] = Processors.invoke_accessor("get", "ival")  # Non-mutating form
-    r: str = await cache.invoke(k, p)
+    p: EntryProcessor[Any] = Processors.invoke_accessor("get", "ival")
+    remove: EntryProcessor[Any] = Processors.invoke_mutator("remove", "ival")
+
+    # These CE lines reject MethodInvocationProcessor at the proxy's JSON filter.
+    # The client sees only a sanitized error. Verify successful processing on the
+    # same channel and check that even a rejected mutator leaves the entry intact.
+    if re.match(r"^(?:26\.1\.0|26\.10|27\.01)(?:\.|$)", cache.session._proxy_version):
+        for processor in (p, remove):
+            with pytest.raises(Exception, match=r"^internal gRPC request failed$"):
+                await cache.invoke(k, processor)
+            assert await cache.get(k) == v
+        assert await cache.invoke(k, Processors.extract("ival")) == 123
+        return
+
+    r = await cache.invoke(k, p)
     assert r == 123
 
     p = Processors.invoke_accessor("size")  # Non-mutating form
@@ -205,9 +219,8 @@ async def test_method_invocation(cache: NamedCache[str, Any]) -> None:
     r = await cache.invoke(k, p)
     assert r is False
 
-    p = Processors.invoke_mutator("remove", "ival")  # Mutating form
-    r = await cache.invoke(k, p)
-    assert r == 123
+    assert await cache.invoke(k, remove) == 123
+    assert "ival" not in await cache.get(k)
 
 
 # noinspection PyShadowingNames

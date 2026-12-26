@@ -47,11 +47,17 @@ optional = true
 [tool.poetry.group.codegen.dependencies]
 grpcio-tools = "1.86.1"
 
-[tool.poetry.group.tooling]
+[tool.poetry.group.validation]
 optional = true
 
-[tool.poetry.group.tooling.dependencies]
+[tool.poetry.group.validation.dependencies]
 pre-commit = "~4.7.0"
+
+[tool.poetry.group.tooling]
+optional = true
+include-groups = ["validation"]
+
+[tool.poetry.group.tooling.dependencies]
 third-party-license-file-generator = "~2025.12.31.post2"
 
 [tool.poetry.group.docs]
