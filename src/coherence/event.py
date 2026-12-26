@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2024, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -174,7 +174,7 @@ class MapEvent(Generic[K, V]):
         Return the new value for the entry generating the event.
         :return: the new value, if any, for the entry generating the event
         """
-        if self._new_value is None and self._new_value_bytes is not None:
+        if self._new_value is None and self._new_value_bytes:
             self._new_value = self._serializer.deserialize(self._new_value_bytes)
 
         return self._new_value
@@ -185,7 +185,7 @@ class MapEvent(Generic[K, V]):
         Return the old value for the entry generating the event.
         :return:the old value, if any, for the entry generating the event
         """
-        if self._old_value is None and self._old_value_bytes is not None:
+        if self._old_value is None and self._old_value_bytes:
             self._old_value = self._serializer.deserialize(self._old_value_bytes)
 
         return self._old_value
@@ -793,6 +793,8 @@ class _MapEventsManager(Generic[K, V], ABC):
         :param lite:      `True` if the event should only include the key, or `False`
                           if the event should include old and new values as well as the key
         """
+        if self._serializer.format == "pof":
+            self._serializer.serialize(key)  # Reject invalid keys before installing any local routes.
         group: Optional[_ListenerGroup[K, V, Any]] = self._key_map.get(key, None)
 
         if group is None:
@@ -823,6 +825,8 @@ class _MapEventsManager(Generic[K, V], ABC):
           if the event should include old and new values as well as the key
         """
         filter_local: Filter = filter if filter is not None else self._DEFAULT_FILTER
+        if self._serializer.format == "pof":
+            self._serializer.serialize(filter_local)
         group: Optional[_ListenerGroup[K, V, Any]] = self._filter_map.get(filter_local, None)
 
         if group is None:

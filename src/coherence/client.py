@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2025, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -97,6 +97,21 @@ async def request_timeout(seconds: float):  # type: ignore
         _TIMEOUT_CONTEXT_VAR.reset(request_timeout)
 
 
+async def _initialize_subchannel(session: Session, stream: Any) -> ProxyResponse:
+    """Use the session's negotiated settings for probing, opening and reconnecting."""
+    request = RequestFactoryV1.init_sub_channel(scope=session.scope, serialization_format=session.format)
+    async with asyncio.timeout(session.options.request_timeout_seconds):
+        await stream.write(request)
+        response = await stream.read()
+    if response is grpc.aio.EOF:
+        raise ConnectionError("Proxy closed the stream before initialization")
+    if response.HasField("error"):
+        raise RuntimeError(f"Proxy rejected initialization for format {session.format!r}: {response.error.message}")
+    if response.id != request.id or not response.HasField("init") or response.init.protocolVersion != 1:
+        raise RuntimeError("Invalid CacheService v1 initialization response")
+    return response
+
+
 # noinspection PyUnresolvedReferences,PyProtectedMember
 class _Handshake:
     def __init__(self, session: Session):
@@ -111,9 +126,7 @@ class _Handshake:
         stub: ProxyServiceStub = ProxyServiceStub(self._channel)
         stream: StreamStreamMultiCallable = stub.subChannel()
         try:
-            await stream.write(RequestFactoryV1.init_sub_channel())
-            response = await asyncio.wait_for(stream.read(), self._session.options.request_timeout_seconds)
-            stream.cancel()  # cancel the stream; no longer needed
+            response = await _initialize_subchannel(self._session, stream)
             self._proxy_version = response.init.version
             self._protocol_version = response.init.protocolVersion
             self._proxy_member_id = response.init.proxyMemberId
@@ -123,7 +136,7 @@ class _Handshake:
                 # Check for StatusCode INTERNAL as work around for
                 # grpc issue https://github.com/grpc/grpc/issues/36066
                 error_code == grpc.StatusCode.UNIMPLEMENTED.value[0]
-                or error_code == grpc.StatusCode.INTERNAL.value[0]
+                or (error_code == grpc.StatusCode.INTERNAL.value[0] and self._session.format == "json")
             ):
                 return
             else:
@@ -780,13 +793,13 @@ class NamedCacheClient(NamedCache[K, V]):
     async def put(self, key: K, value: V, ttl: Optional[int] = None) -> Optional[V]:
         p = self._request_factory.put_request(key, value, ttl if ttl is not None else self._default_expiry)
         v = await self._client_stub.put(p)
-        return self._request_factory.serializer.deserialize(v.value)
+        return self._request_factory.serializer.deserialize(v.value) if v.value else None
 
     @_pre_call_cache
     async def put_if_absent(self, key: K, value: V, ttl: Optional[int] = None) -> Optional[V]:
         p = self._request_factory.put_if_absent_request(key, value, ttl if ttl is not None else self._default_expiry)
         v = await self._client_stub.putIfAbsent(p)
-        return self._request_factory.serializer.deserialize(v.value)
+        return self._request_factory.serializer.deserialize(v.value) if v.value else None
 
     @_pre_call_cache
     async def put_all(self, map: dict[K, V], ttl: Optional[int] = 0) -> None:
@@ -820,50 +833,50 @@ class NamedCacheClient(NamedCache[K, V]):
     async def remove(self, key: K) -> Optional[V]:
         r = self._request_factory.remove_request(key)
         v = await self._client_stub.remove(r)
-        return self._request_factory.serializer.deserialize(v.value)
+        return self._request_factory.serializer.deserialize(v.value) if v.value else None
 
     @_pre_call_cache
     async def remove_mapping(self, key: K, value: V) -> bool:
         r = self._request_factory.remove_mapping_request(key, value)
         v = await self._client_stub.removeMapping(r)
-        return self._request_factory.serializer.deserialize(v.value)
+        return v.value
 
     @_pre_call_cache
     async def replace(self, key: K, value: V) -> Optional[V]:
         r = self._request_factory.replace_request(key, value)
         v = await self._client_stub.replace(r)
-        return self._request_factory.serializer.deserialize(v.value)
+        return self._request_factory.serializer.deserialize(v.value) if v.value else None
 
     @_pre_call_cache
     async def replace_mapping(self, key: K, old_value: V, new_value: V) -> bool:
         r = self._request_factory.replace_mapping_request(key, old_value, new_value)
         v = await self._client_stub.replaceMapping(r)
-        return self._request_factory.serializer.deserialize(v.value)
+        return v.value
 
     @_pre_call_cache
     async def contains_key(self, key: K) -> bool:
         r = self._request_factory.contains_key_request(key)
         v = await self._client_stub.containsKey(r)
-        return self._request_factory.serializer.deserialize(v.value)
+        return v.value
 
     @_pre_call_cache
     async def contains_value(self, value: V) -> bool:
         r = self._request_factory.contains_value_request(value)
         v = await self._client_stub.containsValue(r)
-        return self._request_factory.serializer.deserialize(v.value)
+        return v.value
 
     @_pre_call_cache
     async def is_empty(self) -> bool:
         r = self._request_factory.is_empty_request()
         v = await self._client_stub.isEmpty(r)
-        return self._request_factory.serializer.deserialize(v.value)
+        return v.value
 
     @_pre_call_cache
     async def is_ready(self) -> bool:
         try:
             r = self._request_factory.is_ready_request()
             v = await self._client_stub.isReady(r)
-            return self._request_factory.serializer.deserialize(v.value)
+            return v.value
         except grpc.aio._call.AioRpcError as e:
             if e.code() == grpc.StatusCode.UNIMPLEMENTED:
                 raise OperationNotSupportedError(
@@ -876,7 +889,7 @@ class NamedCacheClient(NamedCache[K, V]):
     async def size(self) -> int:
         r = self._request_factory.size_request()
         v = await self._client_stub.size(r)
-        return self._request_factory.serializer.deserialize(v.value)
+        return v.value
 
     @_pre_call_cache
     async def invoke(self, key: K, processor: EntryProcessor[R]) -> Optional[R]:
@@ -1681,7 +1694,7 @@ class Options:
           See also :class:`coherence.client.Options.ENV_READY_TIMEOUT`
         :param session_disconnect_seconds: Defines the maximum time, in `seconds`, that a session may remain in
           a disconnected state without successfully reconnecting.
-        :param ser_format: The serialization format.  Currently, this is always `json`
+        :param ser_format: The serialization format. Defaults to `json`. Select `pof` for native typed POF values.
         :param channel_options: The `gRPC` `ChannelOptions`. See
             https://grpc.github.io/grpc/python/glossary.html#term-channel_arguments and
             https://github.com/grpc/grpc/blob/master/include/grpc/impl/grpc_types.h
@@ -1755,8 +1768,7 @@ class Options:
     @property
     def format(self) -> str:
         """
-        The serialization format used by this session.  This library currently supports JSON serialization only,
-        thus this always returns 'json'.
+        The session serialization format, either ``json`` (default) or ``pof``.
 
         :return: the serialization format used by this session.
         """
@@ -1902,6 +1914,8 @@ class Session:
         else:
             self._session_options = Options()
 
+        self._serializer = SerializerRegistry.serializer(self._session_options.format)
+        self._scope = self._session_options.scope
         self._ready_timeout_seconds: float = self._session_options.ready_timeout_seconds
         self._ready_enabled: bool = self._ready_timeout_seconds > 0
 
@@ -1960,7 +1974,11 @@ class Session:
         await session_options._resolve_ns_address()
         session: Session = Session(session_options)
         await session._set_ready(False)
-        await session._handshake.handshake()
+        try:
+            await session._handshake.handshake()
+        except BaseException:
+            await session.close()
+            raise
         if session._protocol_version > 0:
             COH_LOG.info(
                 f"Session(id={session.session_id}, connected to [{session._session_options.address}]"
@@ -2019,7 +2037,7 @@ class Session:
         :return: the scope name used to link this `Session` with to the corresponding `ConfigurableCacheFactory` on the
           server.
         """
-        return self._session_options.scope
+        return self._scope
 
     @property
     def format(self) -> str:
@@ -2028,7 +2046,7 @@ class Session:
 
         :return: the default serialization format used by the `Session`
         """
-        return self._session_options.format
+        return self._serializer.format
 
     @property
     def options(self) -> Options:
@@ -2081,7 +2099,9 @@ class Session:
 
         :return: Returns a :func:`coherence.client.NamedCache` for the specified cache name.
         """
-        serializer = SerializerRegistry.serializer(self._session_options.format)
+        serializer = self._serializer
+        if self.format == "pof" and cache_options is not None and cache_options.near_cache_options is not None:
+            raise OperationNotSupportedError("POF near caches require filter listener support")
 
         async with self._lock:
             c = self._caches.get(name)
@@ -2092,8 +2112,12 @@ class Session:
                     await c._events_manager._ensure_stream()
                 else:
                     c = NamedCacheClientV1(name, self, serializer, cache_options)
-                    await c._ensure_cache()
-                    await c._post_create()
+                    try:
+                        await c._ensure_cache()
+                        await c._post_create()
+                    except BaseException:
+                        await c.release()
+                        raise
 
                 self._setup_event_handlers(c)
                 self._caches.update({name: c})
@@ -2169,9 +2193,10 @@ class Session:
         if not self._closed:
             self._closed = True
             self._emitter.emit(SessionLifecycleEvent.CLOSED.value)
-            for task in self._tasks:
+            tasks = self._tasks.difference({asyncio.current_task()})
+            for task in tasks:
                 task.cancel()
-                await task
+            await asyncio.gather(*tasks, return_exceptions=True)
             self._tasks.clear()
 
             caches_copy: dict[str, NamedCache[Any, Any]] = self._caches.copy()
@@ -2567,10 +2592,6 @@ class StreamHandler:
         self._ensure_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
 
-        task = asyncio.create_task(self.handle_response())
-        task.add_done_callback(self._background_tasks.discard)
-        self._background_tasks.add(task)
-
         def on_disconnect() -> None:
             self._connected.clear()
             self._stream = None
@@ -2606,7 +2627,7 @@ class StreamHandler:
         tasks: Set[Task[Any]] = set(self._background_tasks)
         for task in tasks:
             task.cancel()
-            await task
+        await asyncio.gather(*tasks, return_exceptions=True)
 
         if self._stream is not None:
             self._stream.cancel()
@@ -2621,13 +2642,18 @@ class StreamHandler:
                     stream = self._proxy_stub.subChannel()
 
                     try:
-                        await stream.write(self._request_factory.init_sub_channel())
-                    except grpc.aio._call.AioRpcError as e:
-                        print(e)
-
-                    await stream.read()
-                    self._stream = stream  # we don't care about the result, only that it completes
+                        await _initialize_subchannel(self._session, stream)
+                    except BaseException:
+                        stream.cancel()
+                        raise
+                    self._stream = stream
                     self._connected.set()
+                    # Do not start a second handshake from the response reader if
+                    # cache initialization fails. Reuse the reader on reconnect.
+                    if not self._background_tasks:
+                        task = asyncio.create_task(self.handle_response())
+                        self._background_tasks.add(task)
+                        task.add_done_callback(self._background_tasks.discard)
 
         return self._stream
 
@@ -2665,8 +2691,13 @@ class StreamHandler:
                         observer = self._observers.get(response_id, None)
                         if observer is not None:
                             named_cache_response = NamedCacheResponse()
-                            response.message.Unpack(named_cache_response)
-                            observer._next(named_cache_response)
+                            try:
+                                if not response.message.Unpack(named_cache_response):
+                                    raise ValueError("Invalid named cache response")
+                                observer._next(named_cache_response)
+                            except Exception as error:
+                                self.deregister_observer(observer)
+                                observer._err(error)
                             continue
                     elif response.HasField("init"):
                         self.result_available.set()

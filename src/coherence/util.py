@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2025 Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026 Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -128,7 +128,8 @@ class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
         from coherence import MapEntry
 
         binary_key_value = BinaryKeyAndValue()
-        response.message.Unpack(binary_key_value)
+        if not response.message.Unpack(binary_key_value):
+            raise ValueError("Expected BinaryKeyAndValue for entry")
         return MapEntry(
             self.serializer.deserialize(binary_key_value.key), self._serializer.deserialize(binary_key_value.value)
         )
@@ -140,7 +141,8 @@ class ValueTransformer(ResponseTransformer[V]):
 
     def transform(self, response: NamedCacheResponse) -> V:
         binary_key_value = BinaryKeyAndValue()
-        response.message.Unpack(binary_key_value)
+        if not response.message.Unpack(binary_key_value):
+            raise ValueError("Expected BinaryKeyAndValue for entry value")
         return self.serializer.deserialize(binary_key_value.value)
 
 
@@ -150,7 +152,8 @@ class OptionalValueTransformer(ResponseTransformer[Optional[T]]):
 
     def transform(self, response: NamedCacheResponse) -> Optional[T]:
         optional_value = OptionalValue()
-        response.message.Unpack(optional_value)
+        if not response.message.Unpack(optional_value):
+            raise ValueError("Expected OptionalValue for get")
         if optional_value.present:
             return self.serializer.deserialize(optional_value.value)
         else:
@@ -183,7 +186,10 @@ class BytesValueTransformer(ResponseTransformer[Optional[T]]):
 
     def transform(self, response: NamedCacheResponse) -> Optional[T]:
         bytes_value = BytesValue()
-        response.message.Unpack(bytes_value)
+        if not response.message.Unpack(bytes_value):
+            raise ValueError("Expected BytesValue for binary result")
+        if not bytes_value.value:
+            return None
         result: T = self.serializer.deserialize(bytes_value.value)
         return result
 
@@ -873,7 +879,7 @@ class RequestFactoryV1:
         )
 
         return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(request), OptionalValueTransformer(self._serializer)
+            self.request_timeout, self.create_proxy_request(request), BytesValueTransformer(self._serializer)
         )
 
     def get_request(self, key: K) -> UnaryDispatcher[Optional[V]]:
