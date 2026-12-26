@@ -24,7 +24,12 @@ V = TypeVar("V")
 @pytest_asyncio.fixture(params=[0, 1], ids=["v0", "v1"])
 async def test_session(request: pytest.FixtureRequest) -> AsyncIterator[Session]:
     options = session_options()
-    session = await Session.create(options) if request.param else Session(options)
+    if request.param:
+        session = await Session.create(options)
+    else:
+        # The direct v0 constructor bypasses both negotiation and NameService discovery.
+        await options._resolve_ns_address()
+        session = Session(options)
     try:
         assert session._protocol_version == request.param
         yield session
