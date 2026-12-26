@@ -7,9 +7,12 @@ from __future__ import annotations
 import asyncio
 import logging
 from abc import ABC, abstractmethod
+from collections import deque
+from contextvars import Context
 from dataclasses import dataclass, field
 from enum import Enum, unique
-from typing import Callable, Generic, Optional, TypeVar, cast
+from inspect import isawaitable
+from typing import Awaitable, Callable, Generic, Optional, TypeVar, cast
 
 # noinspection PyPackageRequirements
 import grpc
@@ -222,12 +225,18 @@ class MapEvent(Generic[K, V]):
             raise RuntimeError("Unhandled MapEventType [" + str(_id) + "]")
 
 
-MapListenerCallback = Callable[[MapEvent[K, V]], None]
+MapListenerCallback = Callable[[MapEvent[K, V]], Awaitable[None] | None]
 """A type alias for MapEventListener callback functions."""
 
 
 class MapListener(Generic[K, V]):
-    """A listener interface for receiving MapEvents."""
+    """Receive map events in arrival order on a per-cache asyncio worker.
+
+    Callbacks may await cache operations. Synchronous registration requests server-side
+    ordering where supported. The reader does not wait for user callbacks to complete.
+    Keep callbacks nonblocking. A stream interruption or overflow of the 1024 pending
+    events discards queued callbacks and restores subscriptions without replaying events.
+    """
 
     _emitter: EventEmitter
     """The internal emitter used to emit events."""
@@ -300,6 +309,10 @@ class MapListener(Generic[K, V]):
         return self._priming
 
 
+class _InternalListener(MapListener[K, V]):
+    """Ordered client state updates only. Never issue an RPC from this callback."""
+
+
 @dataclass
 class _ListenerGroup(Generic[K, V]):
     """One wire registration shared by subscribers with the same key or encoded filter."""
@@ -318,6 +331,7 @@ class _ListenerGroup(Generic[K, V]):
 
 
 class _MapEventsManager(Generic[K, V], ABC):
+    _MAX_PENDING_EVENTS = 1024
     _DEFAULT_FILTER: MapEventFilter[K, V] = MapEventFilter.from_filter(Filters.always())
 
     def __init__(
@@ -338,29 +352,120 @@ class _MapEventsManager(Generic[K, V], ABC):
         self._changes = asyncio.Lock()
         self._closed = False
         self._generation = 0
+        self._ready = asyncio.Event()
+        self._ready.set()
+        self._paused = False
+        self._recovery: asyncio.Task[None] | None = None
+        self._callbacks: deque[tuple[MapEvent[K, V], list[MapListener[K, V]]]] = deque()
+        self._worker: asyncio.Task[None] | None = None
 
     @abstractmethod
     async def _send(self, group: _ListenerGroup[K, V], subscribe: bool) -> None:
         """Return only after the server acknowledges this request."""
 
-    def _disconnect(self) -> None:
+    @abstractmethod
+    def _retire_transport(self) -> None:
+        """Detach the old reader before waking requests waiting for acknowledgements."""
+
+    @abstractmethod
+    async def _restore_transport(self) -> None:
+        """Open a fresh stream and restore the cache identity before replay."""
+
+    def _timeout(self) -> float:
+        from . import _TIMEOUT_CONTEXT_VAR
+
+        return _TIMEOUT_CONTEXT_VAR.get(self._session.options.request_timeout_seconds)
+
+    async def _wait_ready(self) -> None:
+        if not self._ready.is_set():
+            async with asyncio.timeout(self._timeout()):
+                while not self._ready.is_set():
+                    await self._ready.wait()
+        if self._closed:
+            raise ConnectionError("Listener manager closed")
+
+    def _invalidate(self) -> None:
         self._generation += 1
+        self._ready.clear()
+        self._callbacks.clear()
+        if self._worker is not None and self._worker is not asyncio.current_task():
+            self._worker.cancel()
+        self._worker = None
+        self._retire_transport()
+
+    def _disconnect(self) -> None:
+        if self._paused:
+            return
+        self._paused = True
+        if self._recovery is not None:
+            self._recovery.cancel()
+            self._recovery = None
+        self._invalidate()
+
+    def _lost(self) -> None:
+        """A stream can fail while the channel is still READY."""
+        if self._closed or self._paused:
+            return
+        self._invalidate()
+        self._start_recovery(0.05)
 
     def _close(self) -> None:
         if self._closed:
             return
         self._closed = True
         self._disconnect()
+        self._ready.set()  # wake waiters to report closure
         self._key_map.clear()
         self._filter_map.clear()
         self._filter_id_listener_group_map.clear()
 
+    def _start_recovery(self, delay: float) -> None:
+        if self._recovery is None:
+            # Do not inherit a short, caller-specific timeout for future subscriptions.
+            self._recovery = asyncio.create_task(self._recover(delay), context=Context())
+
     async def _reconnect(self) -> None:
-        async with self._changes:
-            if self._closed:
-                return
-            for group in (*self._key_map.values(), *self._filter_map.values()):
-                await self._send(group, True)
+        if self._closed or self._ready.is_set():
+            return
+        self._paused = False
+        self._start_recovery(0)
+        # Bound the channel watcher's wait. Other caches must still see state changes.
+        try:
+            await self._wait_ready()
+        except (TimeoutError, ConnectionError):
+            if not self._closed:
+                _LOG.warning("Subscription recovery still pending for %s", self._map_name)
+
+    async def _recover(self, delay: float) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        try:
+            while not self._paused and not self._closed:
+                if delay:
+                    await asyncio.sleep(delay)
+                async with self._changes:
+                    generation = self._generation
+                    try:
+                        async with asyncio.timeout(self._timeout()):
+                            await self._restore_transport()
+                            for group in (*self._key_map.values(), *self._filter_map.values()):
+                                if generation != self._generation:
+                                    break
+                                await self._send(group, True)
+                            if generation == self._generation:
+                                self._ready.set()
+                                return
+                    except (Exception, asyncio.CancelledError) as error:
+                        if isinstance(error, asyncio.CancelledError) and task.cancelling():
+                            raise
+                        _LOG.warning("Failed to restore subscriptions for %s: %s", self._map_name, error)
+                        if generation == self._generation:
+                            # The new stream may already own some of the subscriptions.
+                            self._invalidate()
+                delay = min(5.0, max(0.05, 2 * delay))
+        finally:
+            if self._recovery is asyncio.current_task():
+                self._recovery = None
 
     def _key_identity(self, key: K) -> object:
         return self._serializer.serialize_key(key) if self._serializer.format == "pof" else key
@@ -374,13 +479,50 @@ class _MapEventsManager(Generic[K, V], ABC):
         groups = [self._filter_id_listener_group_map.get(i) for i in dict.fromkeys(message.filterIds)]
         if self._key_map:
             groups.append(self._group_for_event(event))
+        generation = self._generation
+        users: list[MapListener[K, V]] = []
         for group in groups:
             if group is not None:
                 for listener in tuple(group.listeners):
-                    try:
+                    if isinstance(listener, _InternalListener):
                         await listener._emitter.emit_async(event.type.value, event)
-                    except Exception:
-                        _LOG.exception("Map listener callback failed for %s", self._map_name)
+                    else:
+                        users.append(listener)
+        if not users or generation != self._generation:
+            return
+        if len(self._callbacks) >= self._MAX_PENDING_EVENTS:
+            # Waiting for space here would block responses needed by the consumer.
+            _LOG.error("Listener queue overflow for %s, restarting stream", self._map_name)
+            self._lost()
+            return
+        self._callbacks.append((event, users))
+        if self._worker is None:
+            self._worker = asyncio.create_task(self._dispatch_callbacks(generation))
+
+    async def _dispatch_callbacks(self, generation: int) -> None:
+        task = asyncio.current_task()
+        assert task is not None
+        try:
+            # Stage priming events from a replacement stream until every route is acknowledged.
+            if not self._ready.is_set():
+                await self._ready.wait()
+            while self._callbacks and self._generation == generation:
+                event, listeners = self._callbacks.popleft()
+                for listener in listeners:
+                    for callback in listener._emitter.listeners(event.type.value):
+                        if self._generation != generation:
+                            return
+                        try:
+                            result = callback(event)
+                            if isawaitable(result):
+                                await result
+                        except (Exception, asyncio.CancelledError) as error:
+                            if isinstance(error, asyncio.CancelledError) and task.cancelling():
+                                raise
+                            _LOG.exception("Map listener callback failed for %s", self._map_name)
+        finally:
+            if self._worker is asyncio.current_task():
+                self._worker = None
 
     @classmethod
     def _normalize(cls, predicate: Optional[Filter]) -> MapEventFilter[K, V]:
@@ -405,10 +547,11 @@ class _MapEventsManager(Generic[K, V], ABC):
         await self._change(listener, self._normalize(filter), None)
 
     async def _change(self, listener: MapListener[K, V], target: K | MapEventFilter[K, V], lite: bool | None) -> None:
+        await self._wait_ready()
         # Only a single mutation may be outstanding. Event delivery never needs this lock.
         async with self._changes:
-            if self._closed:
-                raise ConnectionError("Listener manager closed")
+            if self._closed or not self._ready.is_set():
+                raise ConnectionError("Listener stream closed")
             is_filter = isinstance(target, MapEventFilter)
             identity = self._serializer.serialize_control(target) if is_filter else self._key_identity(cast(K, target))
             groups = self._filter_map if is_filter else self._key_map
@@ -485,6 +628,14 @@ class _MapEventsManagerV1(_MapEventsManager[K, V]):
         super().__init__(named_map, session, serializer, emitter)
         self.request_factory = request_factory
 
+    def _retire_transport(self) -> None:
+        handler = self._named_map._stream_handler
+        if not (self._closed and handler._destroying):
+            handler._retire()
+
+    async def _restore_transport(self) -> None:
+        await self._named_map._ensure_cache()
+
     async def _send(self, group: _ListenerGroup[K, V], subscribe: bool) -> None:
         lite, sync, priming = group.options
         dispatcher, _, _ = self.request_factory.map_listener_request(
@@ -522,8 +673,7 @@ class _MapEventsManagerV0(_MapEventsManager[K, V]):
         session.on(SessionLifecycleEvent.DISCONNECTED, self._disconnect)
         session.on(SessionLifecycleEvent.RECONNECTED, self._reconnect)
 
-    def _disconnect(self) -> None:
-        super()._disconnect()
+    def _retire_transport(self) -> None:
         if self._event_stream is not None:
             self._event_stream.cancel()
             self._event_stream = None
@@ -545,15 +695,8 @@ class _MapEventsManagerV0(_MapEventsManager[K, V]):
             self._session._emitter.off(SessionLifecycleEvent.RECONNECTED.value, self._reconnect)
             super()._close()
 
-    async def _reconnect(self) -> None:
-        if not self._closed:
-            await self._ensure_stream()
-            await super()._reconnect()
-
-    def _timeout(self) -> float:
-        from . import _TIMEOUT_CONTEXT_VAR
-
-        return _TIMEOUT_CONTEXT_VAR.get(self._session.options.request_timeout_seconds)
+    async def _restore_transport(self) -> None:
+        await self._ensure_stream()
 
     async def _ensure_stream(self) -> grpc.aio.StreamStreamCall:
         async with self._stream_lock:
@@ -571,7 +714,8 @@ class _MapEventsManagerV0(_MapEventsManager[K, V]):
                             raise ConnectionError("Event stream closed during initialization")
                         self._validate(request, response)
                 except BaseException:
-                    self._disconnect()
+                    if self._event_stream is stream:
+                        self._retire_transport()
                     raise
                 self._reader = asyncio.create_task(self._handle_response(stream))
             return self._event_stream
@@ -634,6 +778,7 @@ class _MapEventsManagerV0(_MapEventsManager[K, V]):
                         await self._deliver(response.event)
                     except Exception:
                         _LOG.exception("Invalid map event for %s", self._map_name)
+                        return
                 elif response.HasField("destroyed") and response.destroyed.cache == self._map_name:
                     self._emitter.emit(MapLifecycleEvent.DESTROYED.value, self._map_name)
                 elif response.HasField("truncated") and response.truncated.cache == self._map_name:
@@ -649,4 +794,4 @@ class _MapEventsManagerV0(_MapEventsManager[K, V]):
             _LOG.warning("Event stream closed for %s: %s", self._map_name, error)
         finally:
             if stream is self._event_stream:
-                self._disconnect()
+                self._lost()

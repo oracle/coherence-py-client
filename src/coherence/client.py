@@ -11,7 +11,6 @@ import os
 import sys
 import textwrap
 import time
-import traceback
 import uuid
 from asyncio import Condition, Event, Task
 from contextlib import asynccontextmanager
@@ -49,6 +48,7 @@ from .event import (
     MapLifecycleEvent,
     MapListener,
     SessionLifecycleEvent,
+    _InternalListener,
     _MapEventsManagerV0,
     _MapEventsManagerV1,
 )
@@ -177,6 +177,8 @@ def _pre_call_cache(func):
 
         # noinspection PyProtectedMember
         await self._session._wait_for_ready()
+        if isinstance(self, NamedCacheClientV1):
+            await self._events_manager._wait_ready()
 
         return await func(self, *args, **kwargs)
 
@@ -1099,11 +1101,13 @@ class NamedCacheClientV1(NamedCache[K, V]):
                         val: Optional[V] = event.new
                         if val is not None:
                             await near.put(event.key, val)
+                        else:
+                            await near.remove(event.key)
                 elif event.type == MapEventType.ENTRY_DELETED:
                     # processing a remove
                     await near.remove(event.key)
 
-            self._near_cache_listener = MapListener(synchronous=True).on_any(callback)  # type: ignore
+            self._near_cache_listener = _InternalListener(synchronous=True).on_any(callback)  # type: ignore
             await self.add_map_listener(self._near_cache_listener)
 
     def _setup_event_handlers(self) -> None:
@@ -1188,6 +1192,9 @@ class NamedCacheClientV1(NamedCache[K, V]):
 
         self.cache_id = dispatcher.result()
         self._request_factory.cache_id = self.cache_id
+        if self._near_cache is not None:
+            async with self._near_cache_lock:
+                await self._near_cache.clear()
 
     @_pre_call_cache
     async def get(self, key: K) -> Optional[V]:
@@ -1342,8 +1349,16 @@ class NamedCacheClientV1(NamedCache[K, V]):
 
     async def destroy(self) -> None:
         if not self._stream_handler._closed:
+            await self._events_manager._wait_ready()
             dispatcher: Dispatcher = self._request_factory.destroy_request()
-            await dispatcher.dispatch(self._stream_handler)
+            # A Destroyed event may precede the server's completion of our own destroy.
+            self._stream_handler._destroying = True
+            try:
+                await dispatcher.dispatch(self._stream_handler)
+            finally:
+                self._stream_handler._destroying = False
+                if self.destroyed:
+                    await self._stream_handler.close()
             # Now do everything that is done for release
             self._internal_emitter.once(MapLifecycleEvent.RELEASED.value)
             self._internal_emitter.emit(MapLifecycleEvent.RELEASED.value, self.name)
@@ -2631,32 +2646,35 @@ class StreamHandler:
         self.result_available.clear()
         self._background_tasks: Set[Task[Any]] = set()
         self._closed: bool = False
-        self._connected = Event()
-        self._connected.clear()
         self._ensure_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
         self._write_task: Optional[Task[None]] = None
 
-        def on_disconnect() -> None:
-            self._connected.clear()
-            self._events_manager._disconnect()
-            for observer in list(self._observers.values()):
-                observer._err(ConnectionError("Cache stream disconnected"))
-            self._observers.clear()
-            if self._stream is not None:
-                self._stream.cancel()
-                self._stream = None
-
-        async def on_reconnect() -> None:
-            self._connected.set()
-            # noinspection PyUnresolvedReferences
-            await self._events_manager._named_map._ensure_cache()
-            await self._events_manager._reconnect()
-
-        self._on_disconnect = on_disconnect
-        self._on_reconnect = on_reconnect
+        self._destroying = False
+        self._on_disconnect = events_manager._disconnect
+        self._on_reconnect = events_manager._reconnect
         session.on(SessionLifecycleEvent.DISCONNECTED, self._on_disconnect)
         session.on(SessionLifecycleEvent.RECONNECTED, self._on_reconnect)
+
+    def _detach(self) -> None:
+        self._session._emitter.off(SessionLifecycleEvent.DISCONNECTED.value, self._on_disconnect)
+        self._session._emitter.off(SessionLifecycleEvent.RECONNECTED.value, self._on_reconnect)
+
+    def _retire(self) -> None:
+        if self._events_manager._closed and not self._closed:
+            self._closed = True
+            self._detach()
+        for task in self._background_tasks:
+            if task is not asyncio.current_task():
+                task.cancel()
+        if self._stream is not None:
+            self._stream.cancel()
+            self._stream = None
+        if self._write_task is not None:
+            self._write_task.cancel()
+        for observer in list(self._observers.values()):
+            observer._err(ConnectionError("Cache stream closed"))
+        self._observers.clear()
 
     def _log_message(self, message: Any, send: bool = True) -> None:
         debug: str = self._debug
@@ -2680,8 +2698,7 @@ class StreamHandler:
         if self._closed:
             return
         self._closed = True
-        self._session._emitter.off(SessionLifecycleEvent.DISCONNECTED.value, self._on_disconnect)
-        self._session._emitter.off(SessionLifecycleEvent.RECONNECTED.value, self._on_reconnect)
+        self._detach()
         for observer in list(self._observers.values()):
             observer._err(ConnectionError("Cache stream closed"))
         self._observers.clear()
@@ -2703,17 +2720,17 @@ class StreamHandler:
                 if self._closed:
                     raise ConnectionError("Cache stream closed")
                 if self._stream is None:
+                    generation = self._events_manager._generation
                     stream = self._proxy_stub.subChannel()
 
                     try:
                         await _initialize_subchannel(self._session, stream)
-                        if self._closed:
+                        if self._closed or generation != self._events_manager._generation:
                             raise ConnectionError("Cache stream closed")
                     except BaseException:
                         stream.cancel()
                         raise
                     self._stream = stream
-                    self._connected.set()
                     # A reader belongs to exactly one stream. An old reader may
                     # still be unwinding when the replacement handshake finishes.
                     task = asyncio.create_task(self.handle_response(stream))
@@ -2724,10 +2741,13 @@ class StreamHandler:
 
     # noinspection PyUnresolvedReferences
     async def send_proxy_request(self, proxy_request: ProxyRequest) -> None:
+        if proxy_request.id not in self._observers:
+            # A terminal response or retirement already woke this observer.
+            return
         stream: StreamStreamMultiCallable = await self.stream
 
         async def write() -> None:
-            if self._closed:
+            if self._closed or stream is not self._stream:
                 raise ConnectionError("Cache stream closed")
             self._log_message(proxy_request)
             await stream.write(proxy_request)
@@ -2748,6 +2768,10 @@ class StreamHandler:
     def register_observer(self, observer: ResponseObserver) -> None:
         if self._closed:
             raise ConnectionError("Cache stream closed")
+        manager = self._events_manager
+        if isinstance(manager, _MapEventsManagerV1) and not manager._ready.is_set():
+            if asyncio.current_task() is not manager._recovery:
+                raise ConnectionError("Cache stream recovering")
         assert observer.id not in self._observers
 
         self._observers[observer.id] = observer
@@ -2763,7 +2787,7 @@ class StreamHandler:
                 if self._closed or stream is not self._stream:
                     return
                 if response is grpc.aio.EOF:
-                    self._on_disconnect()
+                    self._events_manager._lost()
                     return
                 response_id = response.id
 
@@ -2800,7 +2824,7 @@ class StreamHandler:
             except (asyncio.CancelledError, grpc.aio.AioRpcError) as error:
                 if not self._closed and stream is self._stream:
                     COH_LOG.warning("Cache stream interrupted: %s", error)
-                    self._on_disconnect()
+                    self._events_manager._lost()
                 return
 
     # noinspection PyUnresolvedReferences
@@ -2812,7 +2836,8 @@ class StreamHandler:
             if response_type == ResponseType.Message:
                 return
             elif response_type == ResponseType.MapEvent:
-                # Handle MapEvent Response
+                if named_cache_response.cacheId != self._request_factory.cache_id:
+                    return
                 event_response = MapEventMessage()
                 named_cache_response.message.Unpack(event_response)
 
@@ -2823,8 +2848,8 @@ class StreamHandler:
                 try:
                     await self._events_manager._deliver(event_response)
                 except Exception as e:
-                    traceback.print_exc()
-                    COH_LOG.warning("Unhandled Event Message: " + str(e))
+                    COH_LOG.warning("Unhandled Event Message: %s", e)
+                    self._events_manager._lost()
             elif response_type == ResponseType.Destroyed:
                 if self._events_manager._named_map.cache_id == named_cache_response.cacheId:
                     self._events_manager._emitter.emit(

@@ -1,5 +1,5 @@
 ..
-   Copyright (c) 2022, 2023, Oracle and/or its affiliates.
+   Copyright (c) 2022, 2026, Oracle and/or its affiliates.
    Licensed under the Universal Permissive License v 1.0 as shown at
    https://oss.oracle.com/licenses/upl.
 
@@ -33,3 +33,20 @@ The following example demonstrates using lifecycle and map events.
   length is greater than 1 and only for updated and removed events.  For this
   section, only updated and deleted events will be printed once the loop progresses
   enough to insert values larger than "9"
+
+Delivery and recovery
+---------------------
+
+Map callbacks run in order on one asyncio worker per cache. An async callback
+can await a cache operation, including removing its own registration. Keep
+callbacks nonblocking so the event loop can service other requests. A callback
+exception is logged and other listeners continue. On servers that support it,
+``MapListener(synchronous=True)`` requests synchronous server delivery. A write
+can complete before the Python callback finishes.
+
+If the event stream ends or the session reconnects, the client restores
+acknowledged subscriptions on a fresh stream. It discards pending callbacks
+from the old stream and clears near-cache entries before allowing reads.
+The worker can queue up to 1,024 events. If that queue fills, the client logs
+the overflow and restarts the stream. Events missed during a gap cannot be
+replayed. Recheck the backing cache before relying on state derived from events.
