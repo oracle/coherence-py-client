@@ -410,7 +410,7 @@ class _MapEventsManager(Generic[K, V], ABC):
             if self._closed:
                 raise ConnectionError("Listener manager closed")
             is_filter = isinstance(target, MapEventFilter)
-            identity = self._serializer.serialize(target) if is_filter else self._key_identity(cast(K, target))
+            identity = self._serializer.serialize_control(target) if is_filter else self._key_identity(cast(K, target))
             groups = self._filter_map if is_filter else self._key_map
             group = groups.get(identity)
             if group is None:

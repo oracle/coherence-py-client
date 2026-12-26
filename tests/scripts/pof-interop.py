@@ -8,6 +8,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -16,10 +17,12 @@ from unittest.mock import patch
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 
-from coherence import Options, Session
+from coherence import Aggregators, Extractors, Filters, Options, Processors, Session
 from coherence import _pof as pof
+from coherence.comparator import SafeComparator
 from coherence.event import MapEvent, MapListener
 from coherence.serialization import proxy
+from tests.pof_controls import verify_controls
 from tests.pof_types import Key, NewAccount, new_context, register_key
 from tests.unit.pof_manifest import load_manifest
 
@@ -230,6 +233,75 @@ async def key_events(session: Session, storage: Any, proxy_member: Any) -> None:
     print(f"verified typed key listener registration, payloads and removal on v{session._protocol_version}")
 
 
+async def query_controls(session: Session, service: str) -> None:
+    cache = await session.get_cache(f"{service}-{uuid4().hex}")
+    identity = Extractors.identity()
+    predicate = Filters.greater(identity, pof.Int32(10))
+    bounded = Filters.all([predicate, Filters.less(identity, pof.Int32(20))])
+    order = SafeComparator()
+    values = {"a": pof.Int32(18), "b": pof.Int32(7), "c": pof.Int32(12), "d": pof.Int32(25)}
+    await cache.put_all(values)
+    await cache.add_index(identity, ordered=True, comparator=order)
+    try:
+        # On v1 the matching-format binary proxy can return unordered rows.
+        # Exercise both wire requests on each service and assert order on the object path.
+        result = [v async for v in await cache.values(bounded, order)]
+        rows = [(e.key, e.value) async for e in await cache.entries(bounded, order)]
+        assert len(result) == len(rows) == 2
+        assert set(result) == {values["a"], values["c"]}
+        assert dict(rows) == {"a": values["a"], "c": values["c"]}
+        if service == "java" or not session._protocol_version:
+            assert result == [values["c"], values["a"]]
+            assert rows == [("c", values["c"]), ("a", values["a"])]
+        assert await cache.aggregate(Aggregators.count(), filter=bounded) == pof.Int32(2)
+        assert await cache.invoke("a", Processors.extract()) == values["a"]
+        restricted = Filters.for_keys(bounded, ["a", "b", "absent"])
+        assert [(e.key, e.value) async for e in await cache.entries(restricted)] == [("a", values["a"])]
+        assert [k async for k in await cache.keys(Filters.for_keys(predicate, []))] == []
+        selected = Filters.equals(identity, values["c"])
+        assert [k async for k in await cache.keys(selected)] == ["c"]
+    finally:
+        await cache.remove_index(identity)
+
+    await cache.clear()
+    await cache.put_all({"a": account(43), "b": account(42)})
+    balance = Extractors.extract("balance")
+    assert await cache.invoke("a", Processors.extract(balance)) == pof.Int64(43)
+    rich = Filters.greater(balance, pof.Int64(41))
+    if service == "java" and session._protocol_version == 1:
+        order = SafeComparator("balance")
+        assert [v async for v in await cache.values(rich, order)] == [account(42), account(43)]
+    results = await cache.invoke_all(Processors.extract(balance), filter=rich)
+    assert {e.key: e.value async for e in results} == {"a": pof.Int64(43), "b": pof.Int64(42)}
+    print(f"verified query and index controls, invoke and count on v{session._protocol_version} {service}")
+
+
+async def listener_controls(session: Session, service: str) -> None:
+    cache = await session.get_cache(f"{service}-{uuid4().hex}")
+    events: asyncio.Queue[tuple[str, MapEvent[Any, Any]]] = asyncio.Queue()
+    public = MapListener().on_any(lambda e: events.put_nowait(("default", e)))
+    key = MapListener().on_any(lambda e: events.put_nowait(("key", e)))
+    filtered = MapListener().on_any(lambda e: events.put_nowait(("filter", e)))
+    await cache.add_map_listener(public)
+    await cache.add_map_listener(key, "a")
+    await cache.add_map_listener(filtered, Filters.greater(Extractors.identity(), pof.Int32(10)))
+    await cache.put("a", pof.Int32(11))
+    labels = []
+    for _ in range(3):
+        label, event = await asyncio.wait_for(events.get(), 5)
+        assert event.key == "a" and event.old is None and event.new == pof.Int32(11)
+        labels.append(label)
+    assert sorted(labels) == ["default", "filter", "key"]
+    await cache.remove_map_listener(filtered, Filters.greater(Extractors.identity(), pof.Int32(10)))
+    await cache.remove_map_listener(public)
+    await cache.put("a", pof.Int32(12))
+    label, event = await asyncio.wait_for(events.get(), 5)
+    assert label == "key" and event.old == pof.Int32(11) and event.new == pof.Int32(12)
+    await cache.remove_map_listener(key, "a")
+    assert events.empty()
+    print(f"verified default, key and filtered listeners on v{session._protocol_version} {service}")
+
+
 async def connect(port: str, version: int, wire: str) -> Session:
     context = new_context() if wire == "pof" else None
     if context is not None:
@@ -261,8 +333,12 @@ def run(fixtures: Path, classpath: Path) -> None:
         extra = [
             s2.MAIN / "java/grpc/client/interop/PortableFixtures.java",
             Path("tests/fixtures/pof/TypedMember.java"),
+            Path("tests/fixtures/pof/ControlFixtures.java"),
         ]
         cp = s2.compile_fixture(deps, temp, extra)
+        verify_controls(
+            subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ControlFixtures"], text=True, timeout=60)
+        )
         # Add S1's CompositeKey to the temporary S2 mapping. Retain the instrumented Account.
         config = Path(temp) / "grpc/client/interop/conversion/pof-config.xml"
         mapping = ET.parse(config)
@@ -290,6 +366,9 @@ def run(fixtures: Path, classpath: Path) -> None:
                         if wire == "pof":
                             runner.run(exchange(session, storage, proxy_member))
                             runner.run(key_events(session, storage, proxy_member))
+                            for service in ("pof", "java"):
+                                runner.run(query_controls(session, service))
+                                runner.run(listener_controls(session, service))
                     finally:
                         runner.run(session.close())
 

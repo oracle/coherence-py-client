@@ -129,6 +129,16 @@ after unsubscribing and with a standalone lite listener. Compare
 `update-with-event`, `update-unsubscribed` and `update-lite` for the same key
 type and protocol. Matching bytes alone do not establish pass-through.
 
+POF controls use the same S1 pin. The split-member test also compiles
+`tests/fixtures/pof/ControlFixtures.java` against the selected CE version.
+It encodes and decodes 44 controls with Java's built-in registrations and
+compares their framed bytes with `tests/pof_controls.py`. The first 31 cases
+are shared with the JavaScript client. The complete line-oriented UTF-8 output
+has SHA-256 `5c47e24004e43becf5e939018888e98d4de5cf07ca5077c0f5da436244115be9`
+on the five gRPC releases tested for #329. To generate it separately, run
+`java -cp "$CLASSPATH" tests/fixtures/pof/ControlFixtures.java` with the
+Coherence CE classpath for the release.
+
 S3 exercises filtered events and explicit recovery via the generated Python
 gRPC stubs. To reproduce, use a checkout of that commit,
 Maven and the JDK selected for the release. For example, with JDK 21 and CE 26.10 run

@@ -57,6 +57,28 @@ class Serializer(ABC):
     def deserialize(self, value: bytes) -> T:  # type: ignore
         """documentation"""
 
+    def serialize_control(self, control: object, *, query: bool = False) -> bytes:
+        """Serialize a server operation separately from application values."""
+        from .filter import ArrayFilter, InKeySetFilter, MapEventFilter, NotFilter
+
+        # Key restrictions are valid only at the root of a backing-map query.
+        pending = [control]
+        seen: set[int] = set()
+        while pending:
+            item = pending.pop()
+            if id(item) in seen:
+                continue
+            seen.add(id(item))
+            if isinstance(item, InKeySetFilter):
+                if not query or item is not control:
+                    raise ValueError("InKeySetFilter is query-only")
+                pending.append(item.filter)
+            elif isinstance(item, (MapEventFilter, NotFilter)):
+                pending.append(item.filter)
+            elif isinstance(item, ArrayFilter):
+                pending.extend(item.filters)
+        return self.serialize(control)
+
     def serialize_key(self, key: object) -> bytes:
         """Encode one cache key for an RPC."""
         return self.serialize(key)
@@ -140,6 +162,11 @@ class PofSerializer(Serializer):
 
     def deserialize(self, value: bytes) -> T:  # type: ignore
         return cast(T, self._context._decode(value) if self._context is not None else _pof.decode(value))
+
+    def serialize_control(self, control: object, *, query: bool = False) -> bytes:
+        from ._pof_controls import encode_control
+
+        return encode_control(control, self._context, query=query)
 
     def serialize_key(self, key: object) -> bytes:
         self._check_key(key)
