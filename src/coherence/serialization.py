@@ -15,6 +15,7 @@ from typing import Any, Callable, Dict, Final, Optional, Type, TypeVar, cast
 import jsonpickle
 
 from . import _pof
+from .pof import PofContext
 
 T = TypeVar("T", covariant=True)
 
@@ -118,14 +119,15 @@ class PofSerializer(Serializer):
 
     SER_FORMAT = "pof"
 
-    def __init__(self) -> None:
+    def __init__(self, context: PofContext | None = None) -> None:
         super().__init__(self.SER_FORMAT)
+        self._context = context._snapshot() if context is not None else None
 
     def serialize(self, obj: object) -> bytes:
-        return _pof.encode(obj)
+        return self._context._encode(obj) if self._context is not None else _pof.encode(obj)
 
     def deserialize(self, value: bytes) -> T:  # type: ignore
-        return cast(T, _pof.decode(value))
+        return cast(T, self._context._decode(value) if self._context is not None else _pof.decode(value))
 
 
 class SerializerRegistry:
@@ -145,7 +147,11 @@ class SerializerRegistry:
         return MappingProxyType({name: factory() for name, factory in self._factories.items()})
 
     @staticmethod
-    def serializer(ser_format: str) -> Serializer:
+    def serializer(ser_format: str, pof_context: PofContext | None = None) -> Serializer:
+        if pof_context is not None:
+            if ser_format != PofSerializer.SER_FORMAT or not isinstance(pof_context, PofContext):
+                raise ValueError("pof_context requires a PofContext and ser_format='pof'")
+            return PofSerializer(pof_context)
         factory = SerializerRegistry._factories.get(ser_format)
         if factory is None:
             raise ValueError("No serializer registered for format: " + ser_format)

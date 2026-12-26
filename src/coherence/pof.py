@@ -1,0 +1,313 @@
+# Copyright (c) 2026 Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+"""Explicit classic PortableObject bindings. Only application-supplied callbacks construct objects."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, is_dataclass, replace
+from typing import Any, Callable, Self, TypeVar, cast
+
+from . import _pof
+from ._pof import PofError as PofError
+from ._pof import UnsupportedType as UnsupportedType
+
+T = TypeVar("T")
+_Schema = tuple[tuple[int, type[Any], bool], ...]
+_NATIVE = (
+    type(None),
+    bool,
+    str,
+    bytes,
+    list,
+    dict,
+    _pof.Int16,
+    _pof.Int32,
+    _pof.Int64,
+    _pof.Float32,
+    _pof.Float64,
+    _pof.Octet,
+    _pof.Binary,
+    _pof.Int32Array,
+    _pof.Compact,
+)
+
+
+def _number(name: str, value: int, minimum: int = 0, maximum: int = 0x7FFFFFFF) -> None:
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise PofError(f"{name} must be an integer in [{minimum}, {maximum}]")
+
+
+@dataclass(frozen=True)
+class _Registration:
+    type_id: int
+    cls: type[Any]
+    version: int
+    read: Callable[[PofReader], Any]
+    write: Callable[[PofWriter, Any], None]
+
+
+@dataclass(frozen=True)
+class _State:
+    registration: _Registration
+    version: int
+    schema: _Schema
+    remainder: bytes
+
+
+class Evolvable:
+    """Opt in to retaining the incoming version and unread properties on the instance.
+
+    The slot is separate from declared fields, including on frozen or slotted dataclasses.
+    Edit the decoded instance or use with_changes() for dataclasses.
+    """
+
+    __slots__ = ("_pof_state",)
+    _pof_state: _State
+
+    @property
+    def data_version(self) -> int:
+        """Version received from the wire, or zero on a newly constructed object."""
+        state = getattr(self, "_pof_state", None)
+        return state.version if state is not None else 0
+
+    def with_changes(self, **changes: Any) -> Self:
+        """Replace dataclass fields while carrying the original wire metadata forward."""
+        if not is_dataclass(self):
+            raise TypeError("with_changes requires a dataclass")
+        updated = replace(self, **changes)
+        if hasattr(self, "_pof_state"):
+            object.__setattr__(updated, "_pof_state", self._pof_state)
+        return updated
+
+
+class _Properties:
+    def __init__(self) -> None:
+        self._schema: list[tuple[int, type[Any], bool]] = []
+        self._last = -1
+
+    def _claim(self, index: int, kind: type[Any], boxed: bool = False) -> None:
+        _number("Property index", index, maximum=_pof._MAX_INDEX)
+        if not isinstance(kind, type):
+            raise PofError("Expected a property class")
+        if len(self._schema) >= _pof._MAX_VALUES:
+            raise _pof.LimitError("POF property limit exceeded")
+        if index <= self._last:
+            raise PofError("Property indexes must be strictly increasing")
+        self._schema.append((index, kind, boxed))
+        self._last = index
+
+
+class PofReader(_Properties):
+    """Read properties once in ascending index order. Missing primitives default to zero or false."""
+
+    def __init__(self, version: int, fields: dict[int, tuple[object, int]]):
+        super().__init__()
+        self.version = version
+        self._fields = fields
+
+    def _read(self, index: int, kind: type[Any], default: object, boxed: bool = False) -> Any:
+        self._claim(index, kind, boxed)
+        field = self._fields.pop(index, None)
+        if field is None:
+            return default
+        value = field[0]
+        if isinstance(value, _pof.Compact) and kind is not _pof.Compact:
+            value = value.value
+            if not boxed and kind is _pof.Int64 and isinstance(value, _pof.Int32):
+                value = _pof.Int64(value.value)
+        if value is None and default is None:
+            return None
+        if type(value) is not kind:
+            raise PofError(f"Property {index} expected {kind.__name__}, got {type(value).__name__}")
+        return value
+
+    def read_string(self, index: int) -> str | None:
+        return self._read(index, str, None)
+
+    def read_int32(self, index: int) -> int:
+        return self._read(index, _pof.Int32, _pof.Int32(0)).value
+
+    def read_int64(self, index: int) -> int:
+        return self._read(index, _pof.Int64, _pof.Int64(0)).value
+
+    def read_boolean(self, index: int) -> bool:
+        return self._read(index, bool, False)
+
+    def read_object(self, index: int, cls: type[T]) -> T | None:
+        """Read an explicitly typed object, defaulting to None when absent."""
+        return cast(T | None, self._read(index, cls, None, boxed=True))
+
+
+class PofWriter(_Properties):
+    """Write classic indexed properties using the Java POF primitive encodings."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._fields: list[tuple[int, object]] = []
+
+    def write_string(self, index: int, value: str | None) -> None:
+        self._claim(index, str)
+        if value is not None and type(value) is not str:
+            raise PofError(f"Expected string at property {index}")
+        if not self._fields or value is not None:
+            self._fields.append((index, value))
+
+    def _integer(self, index: int, value: int, kind: type[_pof.Int32] | type[_pof.Int64]) -> None:
+        self._claim(index, kind)
+        if type(value) is not int:
+            raise PofError(f"Expected integer at property {index}")
+        # Java writes the first property explicitly. Later primitive properties
+        # omit defaults and may use a compact constant with no width on the wire.
+        if not self._fields or not -1 <= value <= 22:
+            self._fields.append((index, kind(value)))
+        elif value:
+            self._fields.append((index, _pof.Compact(_pof.Int32(value))))
+
+    def write_int32(self, index: int, value: int) -> None:
+        self._integer(index, value, _pof.Int32)
+
+    def write_int64(self, index: int, value: int) -> None:
+        self._integer(index, value, _pof.Int64)
+
+    def write_boolean(self, index: int, value: bool) -> None:
+        self._claim(index, bool)
+        if type(value) is not bool:
+            raise PofError(f"Expected boolean at property {index}")
+        if not self._fields:
+            self._fields.append((index, value))
+        elif value:
+            self._fields.append((index, _pof.Compact(value)))
+
+    def write_object(self, index: int, value: T | None, cls: type[T]) -> None:
+        """Write a boxed or registered value without primitive default elision."""
+        self._claim(index, cls, boxed=True)
+        if value is not None and type(value) is not cls:
+            raise PofError(f"Property {index} expected {cls.__name__}")
+        self._fields.append((index, value))
+
+
+class PofContext:
+    """Build explicit class mappings. Each POF serializer takes its own snapshot."""
+
+    def __init__(self) -> None:
+        self._by_id: dict[int, _Registration] = {}
+        self._by_class: dict[type[Any], _Registration] = {}
+
+    def register(
+        self,
+        type_id: int,
+        cls: type[T],
+        *,
+        version: int = 0,
+        read: Callable[[PofReader], T],
+        write: Callable[[PofWriter, T], None],
+    ) -> PofContext:
+        """Register one exact class. IDs 0 through 999 are reserved for Coherence."""
+        _number("Application type ID", type_id, 1000)
+        _number("Implementation version", version)
+        if not isinstance(cls, type) or cls.__module__ in ("builtins", _pof.__name__):
+            raise PofError("Expected an application class")
+        if not callable(read) or not callable(write):
+            raise PofError("Expected reader and writer callbacks")
+        if type_id in self._by_id or cls in self._by_class:
+            raise PofError(f"Duplicate POF type ID or class: {type_id}, {cls.__name__}")
+        item = _Registration(type_id, cls, version, read, write)
+        self._by_id[type_id] = self._by_class[cls] = item
+        return self
+
+    def _snapshot(self) -> PofContext:
+        context = PofContext()
+        context._by_id = self._by_id.copy()
+        context._by_class = self._by_class.copy()
+        return context
+
+    def _encode(self, value: object) -> bytes:
+        writer = _ObjectWriter(self)
+        writer.write(value)
+        return _pof._MARKER + bytes(writer.data)
+
+    def _decode(self, data: bytes) -> object:
+        return _ObjectReader(self, data).root()
+
+
+class _ObjectReader(_pof._Reader):
+    def __init__(self, context: PofContext, data: bytes):
+        super().__init__(data, framed=True)
+        self._context = context
+
+    def read_record(self, type_id: int, version: int, depth: int) -> object:
+        item = self._context._by_id.get(type_id)
+        if item is None:
+            raise UnsupportedType(f"Unregistered POF type ID {type_id}")
+        fields = {}
+        for index, value, start in self.properties(depth):
+            nested = self._context._by_class.get(type(value))
+            if nested is not None and index == nested.type_id:
+                raise UnsupportedType("Nested Java @PortableType layouts are unsupported")
+            fields[index] = (value, start)
+
+        reader = PofReader(version, fields)
+        result = item.read(reader)
+        if type(result) is not item.cls:
+            raise PofError(f"Reader for {type_id} must return {item.cls.__name__}")
+        # Only an append-only suffix is safe to pass through a classic POF writer.
+        remainder = b""
+        if fields:
+            first = next(iter(fields))
+            if first <= reader._last:
+                raise PofError(f"Reader skipped property {first} before a known property")
+            remainder = self.data[fields[first][1] : self.pos]
+        if isinstance(result, Evolvable):
+            if hasattr(result, "_pof_state"):
+                raise PofError("Reader must return a fresh Evolvable instance")
+            state = _State(item, version, tuple(reader._schema), remainder)
+            object.__setattr__(result, "_pof_state", state)
+        elif fields or version > item.version:
+            raise PofError(f"{item.cls.__name__} must be Evolvable to preserve future data")
+        return result
+
+
+class _ObjectWriter(_pof._Writer):
+    def __init__(self, context: PofContext):
+        super().__init__()
+        self._context = context
+
+    def write(self, value: object, depth: int = 0) -> None:
+        item = self._context._by_class.get(type(value))
+        if item is None:
+            if isinstance(value, _pof.UserType):
+                raise UnsupportedType("Raw records cannot bypass POF class registration")
+            if type(value) not in _NATIVE:
+                raise UnsupportedType(f"Unregistered POF class {type(value).__name__}")
+            super().write(value, depth)
+            return
+        self.consume(depth)
+        state: _State | None = getattr(value, "_pof_state", None) if isinstance(value, Evolvable) else None
+        if state is not None and state.registration is not item:
+            raise PofError("Cannot move an evolvable object to a different registration")
+        writer = PofWriter()
+        item.write(writer, value)
+        if state is not None and tuple(writer._schema) != state.schema:
+            raise PofError("Writing different property indexes or types would lose data")
+        self.packed(item.type_id)
+        self.packed(max(item.version, state.version) if state else item.version)
+        for index, field in writer._fields:
+            nested = self._context._by_class.get(type(field))
+            if nested is not None and index == nested.type_id:
+                raise UnsupportedType("Nested Java @PortableType layouts are unsupported")
+            self.packed(index)
+            self.write(field, depth + 1)
+        if state is None or not state.remainder:
+            self.packed(-1)
+        else:
+            # The retained bytes include the terminator. Charge the original
+            # properties against the new parent depth and remaining value budget.
+            tail = _pof._Reader(state.remainder, framed=False)
+            tail.remaining = self.remaining
+            for index, _, _ in tail.properties(depth):
+                if index <= writer._last:
+                    raise PofError("Cannot overwrite retained properties")
+            self.remaining = tail.remaining
+            self.append(state.remainder)

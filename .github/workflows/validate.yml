@@ -33,7 +33,7 @@ jobs:
     env:
       POETRY_INSTALLER_ONLY_BINARY: ":all:"
       COHERENCE_VERSION: ${{ matrix.coherence.version }}
-      TCK_REVISION: 257cdae4091accfa5fea88c1cdc71dae63ef1612
+      TCK_REVISION: a2163b9e3d960a980196788d77a8d71c0c643625
       RUN_LIVE_FIXTURES: ${{ matrix.python-version == '3.13.x' }}
 
     steps:
@@ -84,7 +84,7 @@ jobs:
         env:
           HAS_HNSW: ${{ matrix.coherence.hnsw }}
         run: |
-          poetry run python -m pytest -q tests/unit/test_pof_s1.py
+          poetry run python -m pytest -q tests/unit/test_pof_s1.py tests/unit/test_pof_context.py
           manifest=tests/fixtures/pof/manifest.json
           {
             echo "### Configured CE $COHERENCE_VERSION on $(java -version 2>&1 | head -1)"

@@ -47,8 +47,8 @@ Supported wire values
 * ``Int32Array``, lists and dictionaries with hashable keys. Use scalar keys
   for interoperability. Map iteration order affects the encoded bytes.
 * Indexed ``UserType`` records with a type ID, a version and strictly increasing
-  property indexes. Records remain data. The client does not load application
-  classes. For example, the Java interoperability fixture uses
+  property indexes. Without a context, records remain data. The client never
+  imports a class named in the payload. For example, the Java interoperability fixture uses
   ``_pof.UserType(10002, 2, ((0, "Ada"), (1, _pof.Int64(42)), (2, "EUR")))``.
 * Compact constants for small integers, booleans, empty strings and
   collections, NaN and infinities retain their compact representation.
@@ -59,9 +59,85 @@ Use ``contains_key`` to check for an entry when the distinction matters.
 
 The live tests cover single and bulk puts and gets, including previous values.
 The codec does not support decimal or temporal forms, object references,
-sparse arrays, application class registration or evolvable schema upgrades.
+sparse arrays or Java's nested ``@PortableType`` inheritance layout.
 Query filters, processors, aggregators and filter-based near caches require
 additional POF support. Use JSON for those operations.
+
+Registering portable classes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``coherence.pof.PofContext`` to bind classic Java ``PortableObject`` types
+to ordinary classes or dataclasses. A session takes a snapshot of the
+registrations when it starts. Two sessions can use different mappings for
+the same type ID. A context requires ``ser_format="pof"``.
+
+This example edits version 1 of the shared Account schema. A Java version 2
+writer adds a currency at index 2. The client can change the balance without
+understanding the currency.
+
+.. code-block:: python
+
+    from dataclasses import dataclass
+    from coherence import Options, Session
+    from coherence.pof import Evolvable, PofContext, PofReader, PofWriter
+
+    @dataclass(frozen=True, slots=True)
+    class Account(Evolvable):
+        owner: str | None
+        balance: int
+
+    def read_account(reader: PofReader) -> Account:
+        return Account(reader.read_string(0), reader.read_int64(1))
+
+    def write_account(writer: PofWriter, value: Account) -> None:
+        writer.write_string(0, value.owner)
+        writer.write_int64(1, value.balance)
+
+    context = PofContext().register(
+        10002, Account, version=1, read=read_account, write=write_account
+    )
+
+    async def edit_account():
+        options = Options(ser_format="pof", pof_context=context)
+        session = await Session.create(options)
+        try:
+            cache = await session.get_cache("accounts")
+            account = await cache.get("a")
+            if account is not None:
+                await cache.put("a", account.with_changes(balance=43))
+        finally:
+            await session.close()
+
+For offline use, ``coherence.serialization.PofSerializer(context)`` takes
+the same snapshot. Assign each exact application class a unique type ID
+from 1000 through 2147483647. Versions default to zero. The reader must
+return a fresh instance of the registered class. A context rejects unregistered
+types and raw ``UserType`` values, including nested records.
+
+Read and write the same indexes and types in strictly increasing order,
+from 0 through 2147483646. Declaration order has no effect. The paired
+``read_`` and ``write_`` methods support the following property types.
+
+* ``int32`` and ``int64`` use Python integers and default to zero.
+* ``boolean`` defaults to ``False``. ``string`` defaults to ``None``.
+* ``read_object(index, cls)`` and ``write_object(index, value, cls)`` handle
+  boxed values and registered objects. Missing or null objects read as
+  ``None``. Use the exact class, including the width wrapper for boxed numbers.
+
+Schema evolution
+~~~~~~~~~~~~~~~~
+
+Add new properties after existing ones. A reader can inspect ``reader.version``.
+An ``Evolvable`` instance stores its ``data_version`` and the original bytes
+of unread trailing properties outside the application fields. Writing uses
+the greater of the incoming and registered version. All fields, even unread
+ones, must use supported wire types and registered nested mappings.
+
+Edit the instance in place or call ``with_changes`` on a dataclass. Creating a
+new instance, using ``dataclasses.replace`` directly or making a generic copy
+can lose the retained data. Write back through the same registration. The
+client raises ``PofError`` for skipped intermediate properties, incompatible
+edits or future data on a class without ``Evolvable``.
 
 JSON interoperability
 ---------------------

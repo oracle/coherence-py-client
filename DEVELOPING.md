@@ -85,12 +85,15 @@ The four release lines with vector search include the Coherence HNSW module.
 Run the offline checks without Java, Docker or a network connection after installing dependencies.
 
 ```sh
-poetry run python -m pytest -q tests/unit/test_pof_s1.py
+poetry run python -m pytest -q tests/unit/test_pof_s1.py tests/unit/test_pof_context.py
 ```
 
 `tests/fixtures/pof/manifest.json` is a verbatim copy of
-[Java S1 1.0.0](https://github.com/oracle/coherence/blob/89656f317bf7121324f815edb1d4494afb2fc365/prj/test/functional/grpc-client-tck/fixtures/pof/manifest.json).
-The tests verify SHA-256 before loading the 49 examples and five invalid inputs.
+[Java S1 1.1.0](https://github.com/oracle/coherence/blob/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck/fixtures/pof/manifest.json).
+The tests verify the full SHA-256 before loading 49 wire examples, five invalid
+inputs and seven classic portable property cases. The registered class tests
+also use the same Account evolution and composite key examples.
+See [oracle/coherence#225](https://github.com/oracle/coherence/issues/225) for the Java property vectors.
 Set `COHERENCE_POF_MANIFEST` to verify an additional copy against the same pin.
 To update, review the upstream schema and vectors, replace the file without
 reformatting it, and update the digest, revision, counts and permalink together.
@@ -100,7 +103,7 @@ The same cache name is used in two scopes to detect accidental fallback to
 the default scope. The stock OCIR images do not require this configuration.
 
 On Python 3.13 each gRPC-capable CE version also runs the pinned
-[Java S2 and S3 fixtures](https://github.com/oracle/coherence/tree/257cdae4091accfa5fea88c1cdc71dae63ef1612/prj/test/functional/grpc-client-tck/fixtures/live)
+[Java S2 and S3 fixtures](https://github.com/oracle/coherence/tree/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck/fixtures/live)
 with separate proxy and storage members. S2 measures Python Account conversion
 on POF and Java storage. S3 exercises filtered events and explicit recovery via
 the generated Python gRPC stubs. To reproduce, use a checkout of that commit,

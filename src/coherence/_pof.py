@@ -15,9 +15,10 @@ from __future__ import annotations
 import math
 import struct
 from dataclasses import dataclass, field
-from typing import ClassVar
+from typing import ClassVar, Iterator
 
 _MARKER = b"\x15"
+_MAX_INDEX = 0x7FFFFFFE  # Java reserves Integer.MAX_VALUE for the end of a record.
 _MAX_BYTES = 16 * 1024 * 1024
 _MAX_VALUES = 100_000
 _MAX_DEPTH = 64
@@ -247,7 +248,7 @@ class _Writer(_Budget):
             self.packed(value.version)
             previous = -1
             for index, item in value.properties:
-                if index <= previous:
+                if index > _MAX_INDEX or index <= previous:
                     raise PofError("Property indexes must be nonnegative and strictly increasing")
                 self.packed(index)
                 self.write(item, depth + 1)
@@ -382,14 +383,7 @@ class _Reader(_Budget):
                 if self.framed and depth == 0 and tag == _MARKER[0]:
                     raise FramingError("Duplicate external serializer marker")
                 raise PofError("Negative user type version")
-            fields: list[tuple[int, object]] = []
-            while True:
-                index = self.packed()
-                if index == -1:
-                    return UserType(tag, version, tuple(fields))
-                if index < 0 or (fields and index <= fields[-1][0]):
-                    raise PofError("Property indexes must be nonnegative and strictly increasing")
-                fields.append((index, self.read(depth + 1)))
+            return self.read_record(tag, version, depth)
         if _TWENTY_TWO <= tag <= _MINUS_ONE:
             return Compact(Int32(_ZERO - tag))
         if tag in (_FALSE, _TRUE):
@@ -401,6 +395,23 @@ class _Reader(_Budget):
         if tag in (_POS_INFINITY, _NEG_INFINITY, _NAN):
             return Compact(Float64({_POS_INFINITY: math.inf, _NEG_INFINITY: -math.inf, _NAN: math.nan}[tag]))
         raise UnsupportedType(f"Unsupported POF type {tag}")
+
+    def read_record(self, type_id: int, version: int, depth: int) -> object:
+        fields = tuple((index, value) for index, value, _ in self.properties(depth))
+        return UserType(type_id, version, fields)
+
+    def properties(self, depth: int) -> Iterator[tuple[int, object, int]]:
+        """Yield validated properties with byte offsets for retaining an unread suffix."""
+        previous = -1
+        while True:
+            start = self.pos
+            index = self.packed()
+            if index == -1:
+                return
+            if index > _MAX_INDEX or index <= previous:
+                raise PofError("Property indexes must be nonnegative and strictly increasing")
+            yield index, self.read(depth + 1), start
+            previous = index
 
 
 def encode_raw(value: object) -> bytes:
