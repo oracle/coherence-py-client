@@ -351,6 +351,41 @@ async def listener_controls(session: Session, service: str) -> None:
     print(f"verified default, key and filtered listeners on v{session._protocol_version} {service}")
 
 
+async def subscription_recovery(session: Session, writer: Session, service: str) -> None:
+    name = f"{service}-{uuid4().hex}"
+    cache: Any = await session.get_cache(name)
+    peer = await writer.get_cache(name)
+    manager = cache._events_manager
+    seen: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+
+    async def read_back(event: MapEvent[str, str]) -> None:
+        seen.put_nowait(("key", await cache.get(event.key)))
+
+    key = MapListener(synchronous=True).on_any(read_back)
+    filtered = MapListener().on_any(lambda e: seen.put_nowait(("filter", e.new)))
+    await cache.add_map_listener(key, "a", lite=True)
+    await cache.add_map_listener(filtered)
+    async with asyncio.timeout(20):
+        for index in range(4):
+            if index:
+                generation = manager._generation
+                stream = cache._stream_handler._stream if session._protocol_version else manager._event_stream
+                stream.cancel()  # Leave both channels and the independent writer connected.
+                while manager._generation == generation:
+                    await asyncio.sleep(0.01)
+                await manager._wait_ready()
+            value = f"round-{index}"
+            await peer.put("a", value)
+            assert sorted([await seen.get(), await seen.get()]) == [("filter", value), ("key", value)]
+        await cache.remove_map_listener(key, "a")
+        await peer.put("a", "marker")
+        assert await seen.get() == ("filter", "marker")
+        await cache.remove_map_listener(filtered)
+    await cache.release()
+    assert seen.empty() and not manager._callbacks and not manager._recovery
+    print(f"verified recovery on v{session._protocol_version} {session.format} to {service}")
+
+
 async def connect(port: str, version: int, wire: str) -> Session:
     context = new_context() if wire == "pof" else None
     if context is not None:
@@ -421,6 +456,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                         writer = runner.run(connect(port, version, wire))
                         try:
                             for service in ("pof", "java"):
+                                runner.run(subscription_recovery(session, writer, service))
                                 runner.run(repair_queries(session, writer, service))
                                 if wire == "pof":
                                     runner.run(view_events(session, writer, service))
