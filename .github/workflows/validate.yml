@@ -83,7 +83,7 @@ jobs:
 
       - name: Configure Validation
         if: matrix.python-version == '3.13.x'
-        run: poetry install --with tooling
+        run: poetry install --with validation
 
       - name: Validate Sources
         if: matrix.python-version == '3.13.x'
