@@ -21,8 +21,10 @@ from coherence import Aggregators, Extractors, Filters, Options, Processors, Ses
 from coherence import _pof as pof
 from coherence.comparator import SafeComparator
 from coherence.event import MapEvent, MapListener
+from coherence.filter import MapEventFilter
 from coherence.serialization import proxy
 from tests.pof_controls import verify_controls
+from tests.pof_listeners import view_events
 from tests.pof_types import Key, NewAccount, new_context, register_key
 from tests.unit.pof_manifest import load_manifest
 
@@ -230,7 +232,53 @@ async def key_events(session: Session, storage: Any, proxy_member: Any) -> None:
         await cache.remove_map_listener(second, typed_keys()[kind])
         report("unsubscribe-lite", keyType=kind)
         assert events.empty()
-    print(f"verified typed key listener registration, payloads and removal on v{session._protocol_version}")
+
+        # Unlike key subscriptions, filtered delivery may require server-side
+        # predicate evaluation. Measure it outside the CRUD and key intervals.
+        above = Filters.greater("balance", pof.Int64(41))
+        remove: MapEventFilter[Any, Any] = MapEventFilter(0x14, above)
+        upsert: MapEventFilter[Any, Any] = MapEventFilter(0x29, above)
+        assert await cache.put(key, account(42)) == account(43)
+        reset()
+        await cache.add_map_listener(second, remove, lite=True)
+        await cache.add_map_listener(first, upsert)
+        report("subscribe-filters", keyType=kind)
+        reset()
+        assert await cache.put(key, account(43)) == account(42)
+        label, event = await asyncio.wait_for(events.get(), 5)
+        assert (label, event.description, event.key) == ("first", "update", key)
+        assert event._key_bytes.hex() == frame and type(event.key) is type(key)
+        assert event.old == account(42) and event.new == account(43)
+        assert event._old_value_bytes == serializer.serialize(account(42))
+        assert event._new_value_bytes == serializer.serialize(account(43))
+        report(
+            "update-filter-full",
+            keyType=kind,
+            key=frame,
+            old=event._old_value_bytes.hex(),
+            new=event._new_value_bytes.hex(),
+        )
+        reset()
+        await cache.remove_map_listener(first, upsert)
+        report("unsubscribe-filter-full", keyType=kind)
+        reset()
+        assert await cache.put(key, account(41)) == account(43)
+        label, event = await asyncio.wait_for(events.get(), 5)
+        assert (label, event.description, event.key) == ("second", "update", key)
+        assert event._key_bytes.hex() == frame and type(event.key) is type(key)
+        assert event.old in (None, account(43)) and event.new in (None, account(41))
+        report(
+            "update-filter-lite",
+            keyType=kind,
+            key=frame,
+            old=event._old_value_bytes.hex(),
+            new=event._new_value_bytes.hex(),
+        )
+        reset()
+        await cache.remove_map_listener(second, remove)
+        report("unsubscribe-filter-lite", keyType=kind)
+        assert events.empty()
+    print(f"verified typed key and filter listener payloads on v{session._protocol_version}")
 
 
 async def query_controls(session: Session, service: str) -> None:
@@ -369,6 +417,12 @@ def run(fixtures: Path, classpath: Path) -> None:
                             for service in ("pof", "java"):
                                 runner.run(query_controls(session, service))
                                 runner.run(listener_controls(session, service))
+                            writer = runner.run(connect(port, version, wire))
+                            try:
+                                for service in ("pof", "java"):
+                                    runner.run(view_events(session, writer, service))
+                            finally:
+                                runner.run(writer.close())
                     finally:
                         runner.run(session.close())
 

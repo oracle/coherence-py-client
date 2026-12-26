@@ -139,8 +139,22 @@ on the five gRPC releases tested for #329. To generate it separately, run
 `java -cp "$CLASSPATH" tests/fixtures/pof/ControlFixtures.java` with the
 Coherence CE classpath for the release.
 
-S3 exercises filtered events and explicit recovery via the generated Python
-gRPC stubs. To reproduce, use a checkout of that commit,
+The Python API tests run the eight S1 view transitions on separate writer
+and listener sessions for each protocol on POF and Java storage. They install
+the 0x14 lite filter before the 0x29 full filter. A same-key update and delete
+bound ignored transitions. They also cover a standalone lite listener,
+equivalent subscriptions, explicit repair after three gaps, and recreation
+after an independent destroy notification.
+
+For the four typed keys, the Account probes log filter registration and
+removal separately from the 42 to 43 full update and the 43 to 41 lite exit.
+Compare `update-filter-full` and `update-filter-lite` with the key-only
+measurements. Even with matching logical bytes, evaluating a predicate can
+read application values on storage. No zero-conversion assertion is made
+for filtered events.
+
+S3 also exercises filtered events and explicit recovery via the generated
+Python gRPC stubs. To reproduce, use a checkout of that commit,
 Maven and the JDK selected for the release. For example, with JDK 21 and CE 26.10 run
 
 ```sh
