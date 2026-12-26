@@ -177,16 +177,15 @@ class CountingMapListener(MapListener[K, V]):
 
 
 async def get_session(wait_for_ready: float = 0) -> Session:
+    return await Session.create(session_options(wait_for_ready))
+
+
+def session_options(wait_for_ready: float = 0, *, scope: str = "", ser_format: str = "json") -> Options:
     default_address: Final[str] = os.getenv(Options.ENV_SERVER_ADDRESS, "localhost:1408")
-    default_scope: Final[str] = ""
     default_request_timeout: Final[float] = 30.0
-    default_format: Final[str] = "json"
 
     run_secure: Final[str] = "RUN_SECURE"
-    session: Session
-    options: Options = Options(
-        default_address, default_scope, default_request_timeout, wait_for_ready, ser_format=default_format
-    )
+    options: Options = Options(default_address, scope, default_request_timeout, wait_for_ready, ser_format=ser_format)
 
     if run_secure in os.environ:
         # Default TlsOptions constructor will pick up the SSL Certs and
@@ -200,11 +199,8 @@ async def get_session(wait_for_ready: float = 0) -> Session:
 
         options.tls_options = tls_options
         options.channel_options = (("grpc.ssl_target_name_override", "Star-Lord"),)
-        session = await Session.create(options)
-    else:
-        session = await Session.create(options)
 
-    return session
+    return options
 
 
 async def wait_for(event: Event, timeout: float) -> None:
