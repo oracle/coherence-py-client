@@ -269,6 +269,12 @@ class NamedMap(abc.ABC, Generic[K, V]):
     A Map-based data-structure that manages entries across one or more processes. Entries are typically managed in
     memory, and are often comprised of data that is also stored persistently, on disk.
 
+    With v1, consume results from ``get_all``, ``invoke_all``, ``keys``, ``entries`` and ``values`` promptly.
+    Each request can buffer up to 1,024 unread results. If that buffer fills and another result arrives, iteration
+    raises ``BufferError`` after the buffered results. Treat the result set as incomplete. Paged queries fetch the
+    next page on demand and share one request deadline across pages. If you stop early, call ``await iterator.aclose()``
+    to release the pending request immediately.
+
     :param K:  the type of the map entry keys
     :param V:  the type of the map entry values
     """
@@ -2591,6 +2597,7 @@ class StreamHandler:
         self._connected.clear()
         self._ensure_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
+        self._write_task: Optional[Task[None]] = None
 
         def on_disconnect() -> None:
             self._connected.clear()
@@ -2631,7 +2638,13 @@ class StreamHandler:
         self._closed = True
         self._session._emitter.off(SessionLifecycleEvent.DISCONNECTED.value, self._on_disconnect)
         self._session._emitter.off(SessionLifecycleEvent.RECONNECTED.value, self._on_reconnect)
+        for observer in list(self._observers.values()):
+            observer._err(ConnectionError("Cache stream closed"))
+        self._observers.clear()
+
         tasks: Set[Task[Any]] = set(self._background_tasks)
+        if self._write_task is not None:
+            tasks.add(self._write_task)
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -2670,12 +2683,28 @@ class StreamHandler:
     async def send_proxy_request(self, proxy_request: ProxyRequest) -> None:
         stream: StreamStreamMultiCallable = await self.stream
 
-        self._log_message(proxy_request)
-
-        async with self._write_lock:
+        async def write() -> None:
+            if self._closed:
+                raise ConnectionError("Cache stream closed")
+            self._log_message(proxy_request)
             await stream.write(proxy_request)
 
+        # Cancelling a gRPC write cancels the whole subchannel. Once a write
+        # starts, let it finish and retain the lock even if its caller leaves.
+        await self._write_lock.acquire()
+        self._write_task = asyncio.create_task(write())
+        self._write_task.add_done_callback(self._write_finished)
+        await asyncio.shield(self._write_task)
+
+    def _write_finished(self, task: Task[None]) -> None:
+        self._write_task = None
+        self._write_lock.release()
+        if not task.cancelled():
+            task.exception()  # Retrieve errors even if the caller was cancelled.
+
     def register_observer(self, observer: ResponseObserver) -> None:
+        if self._closed:
+            raise ConnectionError("Cache stream closed")
         assert observer.id not in self._observers
 
         self._observers[observer.id] = observer

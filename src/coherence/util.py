@@ -10,6 +10,7 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from asyncio import Event
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any, AsyncIterator, Callable, Final, Generic, Optional, Tuple, TypeVar
 
@@ -197,7 +198,8 @@ class BytesValueTransformer(ResponseTransformer[Optional[T]]):
 class CookieTransformer(ResponseTransformer[bytes]):
     def transform(self, response: NamedCacheResponse) -> bytes:
         bytes_value = BytesValue()
-        response.message.Unpack(bytes_value)
+        if not response.message.Unpack(bytes_value):
+            raise ValueError("Expected a paging cookie")
         return bytes_value.value
 
 
@@ -276,61 +278,112 @@ class UnaryDispatcher(ResponseObserver, Dispatcher, ScalarResultProducer[T]):
 
 
 class StreamingDispatcher(ResponseObserver, Dispatcher, AsyncIterator[T]):
+    # The reader serves every request on the subchannel and must never wait for a consumer.
+    _MAX_BUFFERED_RESULTS = 1024
+
     def __init__(self, timeout: float, request: ProxyRequest, transformer: ResponseTransformer[T]):
         ResponseObserver.__init__(self, request)
         Dispatcher.__init__(self, timeout)
         self._transformer = transformer
-        self._stream_handler: Any
-        self._deadline = Event()
+        self._results: deque[T] = deque()
+        self._stream_handler: Any = None
+        self._expires_at: float
+        self._deadline: Optional[asyncio.TimerHandle] = None
+        self._closed = False
 
     def _next(self, response: NamedCacheResponse) -> None:
-        if self._complete is True:
+        if self._complete:
+            return
+        if len(self._results) >= self._MAX_BUFFERED_RESULTS:
+            self._err(BufferError(f"Response buffer full for request {self.id}, results are incomplete"))
             return
 
-        self._result: T = self._transformer.transform(response)
+        try:
+            self._results.append(self._transformer.transform(response))
+        except Exception as error:
+            self._err(error)
+            return
         self._waiter.set()
 
+    def _err(self, error: Exception) -> None:
+        if not self._complete:
+            super()._err(error)
+
+    def _done(self) -> None:
+        if self._complete:
+            return
+        if self._deadline is not None:
+            self._deadline.cancel()
+            self._deadline = None
+        if self._stream_handler is not None:
+            self._stream_handler.deregister_observer(self)
+        super()._done()
+
     async def dispatch(self, stream_handler: Any) -> None:
-        # noinspection PyAttributeOutsideInit
+        from . import _TIMEOUT_CONTEXT_VAR
+
         self._stream_handler = stream_handler
-        stream_handler.register_observer(self)
+        self._expires_at = asyncio.get_running_loop().time() + _TIMEOUT_CONTEXT_VAR.get(self._timeout)
+        await self._send_request()
 
-        # setup deadline handling for this call
-        async def deadline() -> None:
-            from . import _TIMEOUT_CONTEXT_VAR
+    async def _send_request(self) -> None:
+        loop = asyncio.get_running_loop()
+        if loop.time() >= self._expires_at:
+            self._err(TimeoutError())
+            return
 
-            try:
-                await stream_handler.send_proxy_request(self._request)
+        self._stream_handler.register_observer(self)
+        try:
+            async with asyncio.timeout_at(self._expires_at):
+                await self._stream_handler.send_proxy_request(self._request)
+        except asyncio.CancelledError:
+            await self.aclose()
+            raise
+        except Exception as error:
+            self._err(error)
 
-                if self._error is not None:
-                    raise self._error
+        # A response can finish while the write is still in progress. Otherwise
+        # expire the observer even if the caller never starts iterating.
+        if not self._complete:
+            self._deadline = loop.call_at(self._expires_at, self._err, TimeoutError())
 
-                await asyncio.wait_for(self._deadline.wait(), _TIMEOUT_CONTEXT_VAR.get(self._timeout))
-            except Exception as e:
-                stream_handler.deregister_observer(self)
-                self._error = e
-                self._waiter.set()  # raise error to the caller
+    def _next_request(self) -> Optional[ProxyRequest]:
+        return None
 
-        asyncio.get_running_loop().create_task(deadline())
-
-    def __aiter__(self) -> AsyncIterator[T]:
-        return self
+    async def aclose(self) -> None:
+        """Stop receiving results immediately when the consumer leaves early."""
+        self._closed = True
+        self._results.clear()
+        self._done()
 
     async def __anext__(self) -> T:
-        await self._waiter.wait()
-        if self._error is not None:
-            raise self._error
-        elif self._complete is True:
-            self._deadline.set()
-            raise StopAsyncIteration
-        else:
-            try:
-                return self._result
-            finally:
-                self._waiter.clear()
+        try:
+            while not self._closed:
+                # Completion and failure are separate from the buffer so that even
+                # a full buffer can be drained before reporting the terminal state.
+                if self._results:
+                    return self._results.popleft()
+                if self._complete:
+                    if self._error is not None:
+                        raise self._error
+                    request = self._next_request()
+                    if request is None:
+                        self._closed = True
+                        break
+                    self._request = request
+                    self._complete = False
+                    await self._send_request()
+                else:
+                    self._waiter.clear()
+                    await self._waiter.wait()
+        except BaseException:
+            # Cancellation or a failed page transition must also end iteration.
+            await self.aclose()
+            raise
+        raise StopAsyncIteration
 
 
-class PagingDispatcher(ResponseObserver, Dispatcher, AsyncIterator[T]):
+class PagingDispatcher(StreamingDispatcher[T]):
     def __init__(
         self,
         timeout: float,
@@ -338,87 +391,31 @@ class PagingDispatcher(ResponseObserver, Dispatcher, AsyncIterator[T]):
         request_creator: Callable[[bytes], ProxyRequest],
         transformer: ResponseTransformer[T],
     ):
-        ResponseObserver.__init__(self, request)
-        Dispatcher.__init__(self, timeout)
-        self._cookie_transformer: ResponseTransformer[Any] = CookieTransformer(transformer.serializer)
-        self._transformer: ResponseTransformer[T] = transformer
-        self._request_creator: Callable[[bytes], ProxyRequest] = request_creator
-        self._first: bool = True
-        self._cookie: bytes = bytes()
-        self._exhausted: bool = False
-        self._stream_handler: Any
-        self._timeout: float = timeout
-        self._in_progress: bool = False
-        self._deadline = Event()
+        super().__init__(timeout, request, transformer)
+        self._cookie_transformer = CookieTransformer(transformer.serializer)
+        self._request_creator = request_creator
+        self._cookie: Optional[bytes] = None
 
     def _next(self, response: NamedCacheResponse) -> None:
-        if self._complete is True:
+        if self._complete:
             return
-
-        if self._first:
-            # first response will have the cookie
-            self._first = False
-            self._cookie = self._cookie_transformer.transform(response)
-            self._exhausted = self._cookie == b""
-        else:
-            self._result: T = self._transformer.transform(response)
-            self._waiter.set()
-
-    def _done(self) -> None:
-        if self._exhausted:
-            self._complete = True
-            self._waiter.set()
-        else:
-            self._first = True
-            self._request = self._request_creator(self._cookie)
-            asyncio.create_task(self.dispatch(self._stream_handler))
-
-    async def dispatch(self, stream_handler: Any) -> None:
-        # noinspection PyAttributeOutsideInit
-        self._stream_handler = stream_handler
-        stream_handler.register_observer(self)
-
-        if self._in_progress is False:
-            self._in_progress = True
-
-            # setup deadline handling for this call
-            async def deadline() -> None:
-                from . import _TIMEOUT_CONTEXT_VAR
-
-                try:
-                    await stream_handler.send_proxy_request(self._request)
-
-                    if self._error is not None:
-                        raise self._error
-
-                    await asyncio.wait_for(self._deadline.wait(), _TIMEOUT_CONTEXT_VAR.get(self._timeout))
-                except Exception as e:
-                    stream_handler.deregister_observer(self)
-                    self._error = e
-                    self._waiter.set()  # raise error to the caller
-
-            asyncio.get_running_loop().create_task(deadline())
-        else:
-            await stream_handler.send_proxy_request(self._request)
-
-            if self._error is not None:
-                stream_handler.deregister_observer(self)
-                raise self._error
-
-    def __aiter__(self) -> AsyncIterator[T]:
-        return self
-
-    async def __anext__(self) -> T:
-        await self._waiter.wait()
-        if self._error is not None:
-            raise self._error
-        elif self._complete is True:
-            raise StopAsyncIteration
-        else:
+        if self._cookie is None:
             try:
-                return self._result
-            finally:
-                self._waiter.clear()
+                self._cookie = self._cookie_transformer.transform(response)
+            except Exception as error:
+                self._err(error)
+        else:
+            super()._next(response)
+
+    def _next_request(self) -> Optional[ProxyRequest]:
+        # Request another page only after the current page has been consumed.
+        if self._cookie is None:
+            raise ValueError("Missing paging cookie")
+        if not self._cookie:
+            return None
+        request = self._request_creator(self._cookie)
+        self._cookie = None
+        return request
 
 
 class RequestFactory:
