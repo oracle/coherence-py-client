@@ -949,7 +949,7 @@ class NamedCacheClient(NamedCache[K, V]):
         if by_page and comparator is None and filter is None:
             return _PagedStream(self, _scalar_deserializer)
         else:
-            r = self._request_factory.values_request(filter)
+            r = self._request_factory.values_request(filter, comparator)
             stream = self._client_stub.values(r)
 
             return _Stream(self._request_factory.serializer, stream, _scalar_producer)

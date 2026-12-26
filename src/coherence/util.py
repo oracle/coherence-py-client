@@ -580,7 +580,7 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            processor=self._serializer.serialize(processor),
+            processor=self._serializer.serialize_control(processor),
             key=self._serializer.serialize_key(key),
         )
         return r
@@ -595,13 +595,13 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            processor=self._serializer.serialize(processor),
+            processor=self._serializer.serialize_control(processor),
         )
 
         if keys is not None:
             r.keys.extend(self._serializer.serialize_keys(keys))
-        else:
-            r.filter = self._serializer.serialize(filter)
+        elif filter is not None:
+            r.filter = self._serializer.serialize_control(filter)
 
         return r
 
@@ -615,13 +615,13 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            aggregator=self._serializer.serialize(aggregator),
+            aggregator=self._serializer.serialize_control(aggregator),
         )
 
         if keys is not None:
             r.keys.extend(self._serializer.serialize_keys(keys))
         if filter is not None:
-            r.filter = self._serializer.serialize(filter)
+            r.filter = self._serializer.serialize_control(filter)
 
         return r
 
@@ -636,10 +636,10 @@ class RequestFactory:
         )
 
         if filter is not None:
-            r.filter = self._serializer.serialize(filter)
+            r.filter = self._serializer.serialize_control(filter, query=True)
 
         if comparator is not None:
-            r.comparator = self._serializer.serialize(comparator)
+            r.comparator = self._serializer.serialize_control(comparator)
 
         return r
 
@@ -651,7 +651,7 @@ class RequestFactory:
         )
 
         if filter is not None:
-            r.filter = self._serializer.serialize(filter)
+            r.filter = self._serializer.serialize_control(filter, query=True)
 
         return r
 
@@ -668,10 +668,10 @@ class RequestFactory:
         )
 
         if filter is not None:
-            r.filter = self._serializer.serialize(filter)
+            r.filter = self._serializer.serialize_control(filter, query=True)
 
         if comparator is not None:
-            r.comparator = self._serializer.serialize(comparator)
+            r.comparator = self._serializer.serialize_control(comparator)
 
         return r
 
@@ -721,7 +721,7 @@ class RequestFactory:
                 # noinspection PyUnresolvedReferences
                 filter_local = MapEventFilter.from_filter(filter_local)
 
-            request.filter = self._serializer.serialize(filter_local)
+            request.filter = self._serializer.serialize_control(filter_local)
 
         return request
 
@@ -748,12 +748,12 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            extractor=self._serializer.serialize(extractor),
+            extractor=self._serializer.serialize_control(extractor),
         )
         r.sorted = ordered
 
         if comparator is not None:
-            r.comparator = self._serializer.serialize(comparator)
+            r.comparator = self._serializer.serialize_control(comparator)
 
         return r
 
@@ -762,7 +762,7 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            extractor=self._serializer.serialize(extractor),
+            extractor=self._serializer.serialize_control(extractor),
         )
 
         return r
@@ -1057,7 +1057,7 @@ class RequestFactoryV1:
     def invoke_request(self, key: K, processor: EntryProcessor[R]) -> UnaryDispatcher[Optional[R]]:
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
             ExecuteRequest(
-                agent=self._serializer.serialize(processor),
+                agent=self._serializer.serialize_control(processor),
                 keys=KeysOrFilter(
                     key=self._serializer.serialize_key(key),
                 ),
@@ -1077,7 +1077,7 @@ class RequestFactoryV1:
 
         if keys is not None:
             cache_request = ExecuteRequest(
-                agent=self._serializer.serialize(processor),
+                agent=self._serializer.serialize_control(processor),
                 keys=KeysOrFilter(
                     keys=CollectionOfBytesValues(
                         values=self._serializer.serialize_keys(keys),
@@ -1086,14 +1086,14 @@ class RequestFactoryV1:
             )
         elif filter is not None:
             cache_request = ExecuteRequest(
-                agent=self._serializer.serialize(processor),
+                agent=self._serializer.serialize_control(processor),
                 keys=KeysOrFilter(
-                    filter=self._serializer.serialize(filter),
+                    filter=self._serializer.serialize_control(filter),
                 ),
             )
         else:
             cache_request = ExecuteRequest(
-                agent=self._serializer.serialize(processor),
+                agent=self._serializer.serialize_control(processor),
             )
 
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
@@ -1112,7 +1112,7 @@ class RequestFactoryV1:
 
         if keys is not None:
             cache_request = ExecuteRequest(
-                agent=self._serializer.serialize(aggregator),
+                agent=self._serializer.serialize_control(aggregator),
                 keys=KeysOrFilter(
                     keys=CollectionOfBytesValues(
                         values=self._serializer.serialize_keys(keys),
@@ -1121,14 +1121,14 @@ class RequestFactoryV1:
             )
         elif filter is not None:
             cache_request = ExecuteRequest(
-                agent=self._serializer.serialize(aggregator),
+                agent=self._serializer.serialize_control(aggregator),
                 keys=KeysOrFilter(
-                    filter=self._serializer.serialize(filter),
+                    filter=self._serializer.serialize_control(filter),
                 ),
             )
         else:
             cache_request = ExecuteRequest(
-                agent=self._serializer.serialize(aggregator),
+                agent=self._serializer.serialize_control(aggregator),
             )
 
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
@@ -1140,18 +1140,20 @@ class RequestFactoryV1:
             BytesValueTransformer(self._serializer),
         )
 
+    def _query_request(self, filter: Filter | None, comparator: Comparator | None = None) -> QueryRequest:
+        if filter is None and comparator is not None:
+            raise ValueError(_FILTER_REQUIRED)
+        request = QueryRequest()
+        if filter is not None:
+            request.filter = self._serializer.serialize_control(filter, query=True)
+        if comparator is not None:
+            request.comparator = self._serializer.serialize_control(comparator)
+        return request
+
     def values_request(
         self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None
     ) -> StreamingDispatcher[V]:
-        if filter is None and comparator is not None:
-            raise ValueError(_FILTER_REQUIRED)
-
-        if filter is not None:
-            query_request = QueryRequest(filter=self._serializer.serialize(filter))
-        elif comparator is not None:
-            query_request = QueryRequest(comparator=self._serializer.serialize(comparator))
-        else:
-            query_request = QueryRequest()
+        query_request = self._query_request(filter, comparator)
 
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
             query_request, NamedCacheRequestType.QueryValues
@@ -1165,10 +1167,7 @@ class RequestFactoryV1:
 
     def keys_request(self, filter: Optional[Filter] = None) -> StreamingDispatcher[K]:
 
-        if filter is not None:
-            query_request = QueryRequest(filter=self._serializer.serialize(filter))
-        else:
-            query_request = QueryRequest()
+        query_request = self._query_request(filter)
 
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
             query_request, NamedCacheRequestType.QueryKeys
@@ -1183,15 +1182,7 @@ class RequestFactoryV1:
     def entries_request(
         self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None
     ) -> StreamingDispatcher[MapEntry[K, V]]:
-        if filter is None and comparator is not None:
-            raise ValueError(_FILTER_REQUIRED)
-
-        if filter is not None:
-            query_request = QueryRequest(filter=self._serializer.serialize(filter))
-        elif comparator is not None:
-            query_request = QueryRequest(comparator=self._serializer.serialize(comparator))
-        else:
-            query_request = QueryRequest()
+        query_request = self._query_request(filter, comparator)
 
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
             query_request, NamedCacheRequestType.QueryEntries
@@ -1281,7 +1272,7 @@ class RequestFactoryV1:
                 synchronous=sync,
                 priming=priming,
                 filterId=RequestIdGenerator.next() if filter_id == -1 else filter_id,
-                keyOrFilter=KeyOrFilter(filter=self._serializer.serialize(filter_local)),
+                keyOrFilter=KeyOrFilter(filter=self._serializer.serialize_control(filter_local)),
             )
         else:  # registering a key listener
             listener_request = V1MapListenerRequest(
@@ -1306,21 +1297,10 @@ class RequestFactoryV1:
     def add_index_request(
         self, extractor: ValueExtractor[T, E], ordered: bool = False, comparator: Optional[Comparator] = None
     ) -> Dispatcher:
-        if comparator is None:
-            named_cache_request: NamedCacheRequest = self._create_named_cache_request(
-                IndexRequest(add=True, extractor=self._serializer.serialize(extractor), sorted=ordered),
-                NamedCacheRequestType.Index,
-            )
-        else:
-            named_cache_request = self._create_named_cache_request(
-                IndexRequest(
-                    add=True,
-                    extractor=self._serializer.serialize(extractor),
-                    sorted=ordered,
-                    comparator=self._serializer.serialize(extractor),
-                ),
-                NamedCacheRequestType.Index,
-            )
+        request = IndexRequest(add=True, extractor=self._serializer.serialize_control(extractor), sorted=ordered)
+        if comparator is not None:
+            request.comparator = self._serializer.serialize_control(comparator)
+        named_cache_request = self._create_named_cache_request(request, NamedCacheRequestType.Index)
 
         return UnaryDispatcher(self.request_timeout, self.create_proxy_request(named_cache_request))
 
@@ -1328,7 +1308,7 @@ class RequestFactoryV1:
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
             IndexRequest(
                 add=False,
-                extractor=self._serializer.serialize(extractor),
+                extractor=self._serializer.serialize_control(extractor),
             ),
             NamedCacheRequestType.Index,
         )

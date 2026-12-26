@@ -60,8 +60,53 @@ Use ``contains_key`` to check for an entry when the distinction matters.
 The live tests cover single and bulk puts and gets, including previous values.
 The codec does not support decimal or temporal forms, object references,
 sparse arrays or Java's nested ``@PortableType`` inheritance layout.
-Query filters, processors, aggregators and filter-based near caches require
-additional POF support. Use JSON for those operations.
+POF near caches remain unsupported.
+
+POF queries and listeners
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use the existing builders for filters, extractors, processors and aggregators.
+Choose explicit numeric widths for operands just as you do for stored values.
+For example, with an Integer-valued cache opened in a POF session,
+
+.. code-block:: python
+
+    from coherence import Aggregators, Extractors, Filters, Processors, _pof
+    from coherence.event import MapListener
+    from coherence.filter import MapEventFilter
+
+    async def inspect(cache):
+        identity = Extractors.identity()
+        above = Filters.greater(identity, _pof.Int32(10))
+        subset = Filters.for_keys(above, ["a", "b"])
+        rows = [(e.key, e.value) async for e in await cache.entries(subset)]
+        count = await cache.aggregate(Aggregators.count(), filter=above)
+        value = await cache.invoke("a", Processors.extract(identity))
+
+        updates = MapEventFilter(0x29, above)
+        listener = MapListener().on_any(lambda event: print(event.key, event.new))
+        await cache.add_map_listener(listener, updates)
+        try:
+            await cache.put("a", _pof.Int32(42))
+        finally:
+            await cache.remove_map_listener(listener, updates)
+        return rows, count, value
+
+* The supported extractors are identity, universal without arguments, and
+  chained. Processors support extraction and aggregators support count.
+  Results retain their POF types, including Integer for count.
+* Filters support always, never, present, comparisons, null tests, membership,
+  between, all, any, and, or, xor and negation. Use ``Filters.for_keys`` only
+  as the outer filter for entries, keys or values. Unsupported controls raise
+  a local error before the request is sent.
+* A bare listener predicate uses the all-events mask (0x07). For a filtered
+  view, subscribe to 0x14 (deleted or left) as lite before 0x29 (inserted,
+  entered or stayed within) as full. A shared lite listener can receive values.
+* Query and index requests support safe, inverse and extractor comparators.
+  Ordering is server-dependent. On the tested releases, v0 can compare
+  encoded bytes and reject property comparators. The v1 proxy can return
+  unordered rows when both the client and storage use POF. The client
+  preserves the order returned by the server.
 
 POF cache keys
 ~~~~~~~~~~~~~~

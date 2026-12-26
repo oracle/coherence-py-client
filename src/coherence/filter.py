@@ -1,11 +1,11 @@
-# Copyright (c) 2022, 2023, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
 from __future__ import annotations
 
 from abc import ABC
-from typing import Any, Generic, Set, TypeVar
+from typing import Any, Generic, Iterable, Set, TypeVar
 
 from .extractor import ExtractorExpression, Extractors, ValueExtractor
 from .serialization import proxy
@@ -322,8 +322,8 @@ class BetweenFilter(AndFilter):
     def __init__(
         self,
         extractor_or_method: ExtractorExpression[T, E],
-        from_range: int,
-        to_range: int,
+        from_range: Any,
+        to_range: Any,
         include_lower_bound: bool = False,
         include_upper_bound: bool = False,
     ):
@@ -401,6 +401,16 @@ class ContainsAllFilter(ComparisonFilter):
         :param values: the Set of values that a Collection or array is tested to contain
         """
         super().__init__(extractor_or_method, values)
+
+
+@proxy("filter.InKeySetFilter")
+class InKeySetFilter(Filter, Generic[K]):
+    """Restrict a query to a snapshot of the supplied keys. Not a listener predicate."""
+
+    def __init__(self, filter: Filter, keys: Iterable[K]) -> None:
+        super().__init__()
+        self.filter = filter
+        self.keys = list(keys)
 
 
 @proxy("filter.InFilter")
@@ -537,7 +547,7 @@ class MapEventFilter(Filter, Generic[K, V]):
     """This value indicates that all events that would affect the result of
        a NamedMap.keySet(Filter) query should be evaluated."""
 
-    def __init__(self, mask: int, filter: Filter) -> None:
+    def __init__(self, mask: int, filter: Filter | None = None) -> None:
         """
         Filter which evaluates the content of a MapEvent object according to the specified criteria.  This filter is
         intended to be used by various map listeners that are interested in particular subsets of MapEvent
@@ -550,7 +560,7 @@ class MapEventFilter(Filter, Generic[K, V]):
         """
         super().__init__()
         self.mask: int = mask
-        self.filter: Filter = filter
+        self.filter = filter
 
     @classmethod
     def from_mask(cls, mask: int) -> MapEventFilter[K, V]:
@@ -566,6 +576,11 @@ class MapEventFilter(Filter, Generic[K, V]):
 
 
 class Filters:
+    @staticmethod
+    def for_keys(filter: Filter, keys: Iterable[K]) -> InKeySetFilter[K]:
+        """Return a query-only restriction for entries, keys and values."""
+        return InKeySetFilter(filter, keys)
+
     @staticmethod
     def all(filters: list[Filter]) -> Filter:
         """
@@ -634,8 +649,8 @@ class Filters:
     @staticmethod
     def between(
         extractor_or_method: ExtractorExpression[T, E],
-        from_range: int,
-        to_range: int,
+        from_range: Any,
+        to_range: Any,
         include_lower_bound: bool = False,
         include_upper_bound: bool = False,
     ) -> Filter:

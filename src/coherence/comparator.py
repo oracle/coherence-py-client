@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2024, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -20,11 +20,15 @@ class Comparator(ABC):
 
 @proxy("comparator.SafeComparator")
 class SafeComparator(Comparator):
-    """None-safe delegating comparator. None values are evaluated as "less then" any non None value."""
+    """Compare values directly or by property, placing None first by default."""
 
-    def __init__(self, property_name: str) -> None:
+    nullFirst = True
+
+    def __init__(self, property_name: str | None = None, *, null_first: bool = True) -> None:
         super().__init__()
-        self.comparator = ExtractorComparator(property_name)
+        self.comparator = ExtractorComparator(property_name) if property_name is not None else None
+        if not null_first:
+            self.nullFirst = False
 
 
 @proxy("comparator.InverseComparator")
