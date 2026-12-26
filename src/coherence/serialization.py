@@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
 from decimal import Decimal
 from functools import cache
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Final, Optional, Type, TypeVar, cast
+from typing import Any, Callable, Dict, Final, Iterable, Optional, Type, TypeVar, cast
 
 import jsonpickle
 
@@ -56,6 +56,18 @@ class Serializer(ABC):
     @abstractmethod
     def deserialize(self, value: bytes) -> T:  # type: ignore
         """documentation"""
+
+    def serialize_key(self, key: object) -> bytes:
+        """Encode one cache key for an RPC."""
+        return self.serialize(key)
+
+    def serialize_keys(self, keys: Iterable[object]) -> list[bytes]:
+        """Encode all keys before constructing a bulk request."""
+        return [self.serialize_key(key) for key in keys]
+
+    def deserialize_key(self, data: bytes) -> Any:
+        """Decode one returned cache key."""
+        return self.deserialize(data)
 
     @property
     def format(self) -> str:
@@ -128,6 +140,34 @@ class PofSerializer(Serializer):
 
     def deserialize(self, value: bytes) -> T:  # type: ignore
         return cast(T, self._context._decode(value) if self._context is not None else _pof.decode(value))
+
+    def serialize_key(self, key: object) -> bytes:
+        self._check_key(key)
+        return self.serialize(key)
+
+    def serialize_keys(self, keys: Iterable[object]) -> list[bytes]:
+        encoded = super().serialize_keys(keys)
+        if len(set(encoded)) != len(encoded):
+            raise _pof.PofError("Multiple cache keys have the same POF encoding")
+        return encoded
+
+    def deserialize_key(self, data: bytes) -> Any:
+        key: object = self.deserialize(data)
+        self._check_key(key)
+        return key
+
+    @staticmethod
+    def _check_key(key: object) -> None:
+        # Java arrays and collections are not scalar cache keys. Compact
+        # constants lose boxed type information (notably Integer vs Long).
+        if key is None or isinstance(key, (bytes, list, dict, _pof.Compact, _pof.Int32Array)):
+            raise _pof.UnsupportedType(f"Unsupported POF cache key: {type(key).__name__}")
+        if isinstance(key, _pof.UserType) and key.type_id < 1000:
+            raise _pof.UnsupportedType("Reserved POF types cannot be used as application keys")
+        try:
+            hash(key)
+        except TypeError as error:
+            raise _pof.UnsupportedType("POF cache keys must be hashable") from error
 
 
 class SerializerRegistry:

@@ -104,9 +104,24 @@ the default scope. The stock OCIR images do not require this configuration.
 
 On Python 3.13 each gRPC-capable CE version also runs the pinned
 [Java S2 and S3 fixtures](https://github.com/oracle/coherence/tree/a2163b9e3d960a980196788d77a8d71c0c643625/prj/test/functional/grpc-client-tck/fixtures/live)
-with separate proxy and storage members. S2 measures Python Account conversion
-on POF and Java storage. S3 exercises filtered events and explicit recovery via
-the generated Python gRPC stubs. To reproduce, use a checkout of that commit,
+with separate proxy and storage members. The Python S2 driver uses the Java
+runner's isolated JVMs and counters on gRPC v0 and v1. It adds the S1
+CompositeKey registration to a temporary copy of S2's instrumented mapping.
+Java and Python read and update the same typed entries. The checks cover
+missing and previous values, conditional operations, partial bulk reads,
+queries and paging.
+
+For each put, overwrite, get, put-all and get-all, S2 resets both members'
+application codec counters, captures the client frames and reads the logical
+storage bytes without decoding the Account. On POF storage with a POF client,
+writes, reads and returned previous values must match Java's reference bytes
+and trigger zero Account reads or writes on both members. JSON to POF must
+invoke the POF writer on writes and reader on reads. POF to Java must invoke
+the corresponding codecs on both sides of the conversion. These measurements
+exclude Java application setup, keys, filter processing and event delivery.
+
+S3 exercises filtered events and explicit recovery via the generated Python
+gRPC stubs. To reproduce, use a checkout of that commit,
 Maven and the JDK selected for the release. For example, with JDK 21 and CE 26.10 run
 
 ```sh

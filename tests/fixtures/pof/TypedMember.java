@@ -1,0 +1,60 @@
+/*
+ * Copyright (c) 2026 Oracle and/or its affiliates.
+ * Licensed under the Universal Permissive License v 1.0 as shown at
+ * https://oss.oracle.com/licenses/upl.
+ */
+package grpc.client.interop;
+
+import com.tangosol.net.ConfigurableCacheFactory;
+import com.tangosol.net.NamedCache;
+import com.tangosol.util.Binary;
+import com.tangosol.util.ExternalizableHelper;
+import com.tangosol.util.NullImplementation;
+
+import grpc.client.interop.conversion.Account;
+import grpc.client.interop.conversion.LiveMemberFixture;
+
+import java.util.HexFormat;
+import java.util.Objects;
+
+/** Java application operations outside the measured codec intervals of the S2 server. */
+public final class TypedMember {
+    public static void main(String[] args) throws Exception {
+        LiveMemberFixture.run(TypedMember::exchange);
+    }
+
+    private static String exchange(ConfigurableCacheFactory factory, String line) {
+        String[] args = line.split(" ");
+        if (args.length != 5 || !args[1].startsWith("pof-")) {
+            throw new IllegalArgumentException(line);
+        }
+        NamedCache<Object, Account> cache = factory.ensureCache(args[1], TypedMember.class.getClassLoader());
+        Object key = switch (args[2]) {
+            case "integer" -> Integer.valueOf(1);
+            case "long"    -> Long.valueOf(1L);
+            case "boolean" -> Boolean.TRUE;
+            case "key"     -> PortableFixtures.key();
+            default        -> throw new IllegalArgumentException(args[2]);
+        };
+        Binary encoded = ExternalizableHelper.toBinary(key, cache.getCacheService().getSerializer());
+        if (args[0].equals("inspect")) {
+            NamedCache<Binary, Binary> raw = factory.ensureCache(args[1], NullImplementation.getClassLoader());
+            Binary stored = raw.get(encoded);
+            return "INTEROP VALUE " + (stored == null ? "-"
+                    : HexFormat.of().formatHex(ExternalizableHelper.getUndecorated(stored).toByteArray()));
+        }
+        if (!args[0].equals("exchange")) {
+            throw new IllegalArgumentException(line);
+        }
+        Account expected = args[3].equals("-") ? null : account(args[3]);
+        Account actual = args[4].equals("-") ? cache.get(key) : cache.put(key, account(args[4]));
+        if (!Objects.equals(expected, actual)) {
+            throw new AssertionError("Java " + line + " read " + actual + ", expected " + expected);
+        }
+        return "INTEROP KEY " + HexFormat.of().formatHex(encoded.toByteArray());
+    }
+
+    private static Account account(String balance) {
+        return new Account("Ada", Long.parseLong(balance), "EUR");
+    }
+}

@@ -12,6 +12,7 @@ from coherence import Options, Session
 from coherence import _pof as wire
 from coherence.pof import Evolvable, PofContext, PofError, PofReader, PofWriter, UnsupportedType
 from coherence.serialization import PofSerializer
+from tests.pof_types import Key, NewAccount, new_context, register_key
 from tests.unit.pof_manifest import load_manifest
 
 S1 = load_manifest()
@@ -29,14 +30,6 @@ class Account(Evolvable):
     balance: int
 
 
-@dataclass
-class NewAccount(Evolvable):
-    # Intentionally declared in reverse order.
-    currency: str | None
-    balance: int
-    owner: str | None
-
-
 def read_account(reader: PofReader) -> Account:
     return Account(reader.read_string(0), reader.read_int64(1))
 
@@ -48,18 +41,6 @@ def write_account(writer: PofWriter, account: Account) -> None:
 
 def old_context() -> PofContext:
     return PofContext().register(10002, Account, version=1, read=read_account, write=write_account)
-
-
-def new_context() -> PofContext:
-    def read(reader: PofReader) -> NewAccount:
-        return NewAccount(owner=reader.read_string(0), balance=reader.read_int64(1), currency=reader.read_string(2))
-
-    def write(writer: PofWriter, account: NewAccount) -> None:
-        writer.write_string(0, account.owner)
-        writer.write_int64(1, account.balance)
-        writer.write_string(2, account.currency)
-
-    return PofContext().register(10002, NewAccount, version=2, read=read, write=write)
 
 
 def test_java_evolution() -> None:
@@ -122,20 +103,6 @@ async def test_session_snapshots_are_independent() -> None:
         finally:
             await old.close()
             await new.close()
-
-
-@dataclass(frozen=True)
-class Key:
-    id: int
-    tenant: str | None
-
-
-def register_key(context: PofContext) -> None:
-    def write(writer: PofWriter, key: Key) -> None:
-        writer.write_string(0, key.tenant)
-        writer.write_int64(1, key.id)
-
-    context.register(10001, Key, read=lambda r: Key(tenant=r.read_string(0), id=r.read_int64(1)), write=write)
 
 
 def test_composite_key_and_nested_records() -> None:
