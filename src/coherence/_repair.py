@@ -100,6 +100,19 @@ class RepairQuery(Generic[K, V]):
             raise ValueError("Missing view key")
         return self._serializer.serialize_key(key)
 
+    def _checked_identity(self, key: K, wire: bytes | None) -> bytes:
+        frame = self._identity(key)
+        # A server JSON string can spell the same code point as UTF-8 or a surrogate pair.
+        json_string = self._serializer.format == "json" and type(key) is str
+        if not wire or (wire != frame and not json_string):
+            raise ValueError("Incomplete entry or non-reproducible view key")
+        return frame
+
+    def event_key(self, wire: bytes) -> tuple[K, bytes]:
+        """Keep a private key for repair, independent of mutable public event objects."""
+        key = self._serializer.deserialize_key(wire)
+        return key, self._checked_identity(key, wire)
+
     def _restrictable(self, key: K) -> bool:
         # Only use nested key conversions verified against the backing services.
         # A legal cache key need not have the same type inside a Java collection.
@@ -108,6 +121,15 @@ class RepairQuery(Generic[K, V]):
         if self._serializer.format == "pof":
             return type(key) in (_pof.Int32, _pof.Int64)
         return type(key) is int and -(2**31) <= key < 2**31
+
+    def batches(self, keys: Iterable[K]) -> Iterable[tuple[K, ...]]:
+        """Limit restricted requests to 256 keys. An unsupported key needs only one full rescan."""
+        pending = tuple(keys)
+        if any(not self._restrictable(key) for key in pending):
+            yield pending
+        else:
+            for start in range(0, len(pending), 256):
+                yield pending[start : start + 256]
 
     async def read(self, keys: Iterable[K] | None = None) -> dict[bytes, MapEntry[K, V]]:
         """Stage matches by serialized key. None requests a full scan, an empty batch does no I/O."""
@@ -145,11 +167,7 @@ class RepairQuery(Generic[K, V]):
                     if count % 64 == 0:
                         # Buffered results may never suspend. Give cancellation a chance even during a rescan.
                         await asyncio.sleep(0)
-                    frame = self._identity(entry.key)
-                    # A server JSON string can spell the same code point as UTF-8 or a surrogate pair.
-                    json_string = self._serializer.format == "json" and type(entry.key) is str
-                    if not entry._key_bytes or (entry._key_bytes != frame and not json_string):
-                        raise ValueError("Incomplete entry or non-reproducible view key")
+                    frame = self._checked_identity(entry.key, entry._key_bytes)
                     if requested is not None and frame not in requested:
                         if restricted:
                             raise ValueError("Unexpected key in restricted query")

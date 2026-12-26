@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2025, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -26,6 +26,8 @@ from .filter import Filters as Filters
 from .local_cache import CacheStats as CacheStats
 from .local_cache import NearCacheOptions as NearCacheOptions
 from .processor import Processors as Processors
+from .view import CacheView as CacheView
+from .view import ViewStatus as ViewStatus
 
 # default logging configuration for coherence
 handler: logging.StreamHandler = logging.StreamHandler()  # type: ignore

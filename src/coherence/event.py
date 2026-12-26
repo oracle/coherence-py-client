@@ -355,6 +355,7 @@ class _MapEventsManager(Generic[K, V], ABC):
         self._ready = asyncio.Event()
         self._ready.set()
         self._paused = False
+        self._gap_handlers: set[Callable[[], None]] = set()
         self._recovery: asyncio.Task[None] | None = None
         self._callbacks: deque[tuple[MapEvent[K, V], list[MapListener[K, V]]]] = deque()
         self._worker: asyncio.Task[None] | None = None
@@ -387,6 +388,8 @@ class _MapEventsManager(Generic[K, V], ABC):
     def _invalidate(self) -> None:
         self._generation += 1
         self._ready.clear()
+        for invalidate in tuple(self._gap_handlers):
+            invalidate()
         self._callbacks.clear()
         if self._worker is not None and self._worker is not asyncio.current_task():
             self._worker.cancel()
@@ -546,6 +549,29 @@ class _MapEventsManager(Generic[K, V], ABC):
     async def _remove_filter_listener(self, listener: MapListener[K, V], filter: Optional[Filter]) -> None:
         await self._change(listener, self._normalize(filter), None)
 
+    async def _discard_filter_listener(self, listener: MapListener[K, V], target: MapEventFilter[K, V]) -> None:
+        """Permanently detach a private listener, even on a failed unsubscribe or during a gap."""
+        if self._closed:
+            return
+        if self._ready.is_set():
+            try:
+                await self._remove_filter_listener(listener, target)
+                return
+            except (Exception, asyncio.CancelledError) as error:
+                _LOG.warning("Could not unsubscribe view on %s: %s", self._map_name, error)
+        async with self._changes:
+            identity = self._serializer.serialize_control(target)
+            group = self._filter_map.get(identity)
+            if group is None or listener not in group.listeners:
+                return
+            del group.listeners[listener]
+            if not group.listeners:
+                del self._filter_map[identity]
+                self._filter_id_listener_group_map.pop(group.filter_id, None)
+            if self._ready.is_set():
+                # Re-establish only retained groups if the server's state is uncertain.
+                self._lost()
+
     async def _change(self, listener: MapListener[K, V], target: K | MapEventFilter[K, V], lite: bool | None) -> None:
         await self._wait_ready()
         # Only a single mutation may be outstanding. Event delivery never needs this lock.
@@ -613,6 +639,8 @@ class _MapEventsManager(Generic[K, V], ABC):
                         await self._send(group, bool(previous))
                     except Exception:
                         _LOG.exception("Failed to restore listener registration for %s", self._map_name)
+                        if generation == self._generation:
+                            self._lost()
                 raise
 
 

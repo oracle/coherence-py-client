@@ -49,6 +49,7 @@ from .event import (
     MapListener,
     SessionLifecycleEvent,
     _InternalListener,
+    _MapEventsManager,
     _MapEventsManagerV0,
     _MapEventsManagerV1,
 )
@@ -73,6 +74,7 @@ from .util import (
     UnaryDispatcher,
     cur_time_millis,
 )
+from .view import CacheView
 
 _SPECIFY_EXTRACTOR: Final[str] = "A ValueExtractor must be specified"
 _SPECIFY_MAP_LISTENER: Final[str] = "A MapListener must be specified"
@@ -280,6 +282,20 @@ class NamedMap(abc.ABC, Generic[K, V]):
     :param K:  the type of the map entry keys
     :param V:  the type of the map entry values
     """
+
+    _events_manager: _MapEventsManager[K, V]
+
+    async def view(
+        self, predicate: Filter, *, max_entries: int = 10_000, max_dirty_keys: int = 1_000
+    ) -> CacheView[K, V]:
+        """Open a read-only local view after subscribing and reconciling all matching entries.
+
+        The predicate must be a deterministic value filter. Both limits are positive and
+        exceeding either raises BufferError. Close the view when finished, or use
+        ``async with await cache.view(predicate) as view``. The source cache stays open.
+        """
+        view = CacheView(self, predicate, max_entries=max_entries, max_dirty_keys=max_dirty_keys)
+        return await view._start()
 
     @property
     @abc.abstractmethod
