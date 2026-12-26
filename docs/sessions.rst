@@ -22,6 +22,7 @@ A `Session` is constructed using an `Options` instance, or a generic object with
 Session options include the following.
 
     - `ser_format` - the serialization format, either ``json`` (default) or ``pof``.
+    - `pof_context` - optional ``PofContext`` with classic portable class registrations for a POF session.
     - `scope` - the server cache factory scope. The default is the empty string.
     - `address` - the address of the Coherence gRPC proxy.  This defaults to `localhost:1408`.
     - `request_timeout_seconds` - the gRPC request timeout in seconds.  This defaults to `30.0`.

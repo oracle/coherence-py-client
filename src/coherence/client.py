@@ -58,6 +58,7 @@ from .filter import Filter
 from .local_cache import CacheStats, LocalCache, NearCacheOptions
 from .messages_pb2 import PageRequest
 from .nslookup import AsyncNSLookup
+from .pof import PofContext
 from .processor import EntryProcessor
 from .proxy_service_messages_v1_pb2 import ProxyRequest, ProxyResponse
 from .proxy_service_v1_pb2_grpc import ProxyServiceStub
@@ -1679,6 +1680,7 @@ class Options:
         ser_format: str = DEFAULT_FORMAT,
         channel_options: Optional[Sequence[Tuple[str, Any]]] = None,
         tls_options: Optional[TlsOptions] = None,
+        pof_context: Optional[PofContext] = None,
     ) -> None:
         """
         Construct a new :func:`coherence.client.Options`
@@ -1705,6 +1707,8 @@ class Options:
             https://grpc.github.io/grpc/python/glossary.html#term-channel_arguments and
             https://github.com/grpc/grpc/blob/master/include/grpc/impl/grpc_types.h
         :param tls_options: Optional TLS configuration.
+        :param pof_context: Classic portable class registrations for ``ser_format="pof"``. The session
+            takes a snapshot when created.
         """
         self._address = os.getenv(Options.ENV_SERVER_ADDRESS, address)
 
@@ -1718,6 +1722,7 @@ class Options:
 
         self._scope = scope
         self._ser_format = ser_format
+        self._pof_context = pof_context
 
         if channel_options is not None:
             self._channel_options = channel_options
@@ -1779,6 +1784,11 @@ class Options:
         :return: the serialization format used by this session.
         """
         return self._ser_format
+
+    @property
+    def pof_context(self) -> Optional[PofContext]:
+        """Portable class registrations for new POF sessions."""
+        return self._pof_context
 
     @property
     def request_timeout_seconds(self) -> float:
@@ -1920,7 +1930,9 @@ class Session:
         else:
             self._session_options = Options()
 
-        self._serializer = SerializerRegistry.serializer(self._session_options.format)
+        self._serializer = SerializerRegistry.serializer(
+            self._session_options.format, self._session_options.pof_context
+        )
         self._scope = self._session_options.scope
         self._ready_timeout_seconds: float = self._session_options.ready_timeout_seconds
         self._ready_enabled: bool = self._ready_timeout_seconds > 0
