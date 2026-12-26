@@ -48,6 +48,7 @@ public class RestServer {
     public static void main(String[] args) {
         try {
             System.setProperty("coherence.cacheconfig", "test-cache-config.xml");
+            System.setProperty("coherence.cacheconfig.interop", "interop-cache-config.xml");
             int        port   = Integer.parseInt(System.getProperty("test.rest.port", "8080"));
             HttpServer server = HttpServer.create(new InetSocketAddress(port), 0);
 

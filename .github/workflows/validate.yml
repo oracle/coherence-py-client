@@ -32,16 +32,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       POETRY_INSTALLER_ONLY_BINARY: ":all:"
+      COHERENCE_VERSION: ${{ matrix.coherence.version }}
+      TCK_REVISION: 257cdae4091accfa5fea88c1cdc71dae63ef1612
+      RUN_LIVE_FIXTURES: ${{ matrix.python-version == '3.13.x' }}
 
     steps:
-      - name: Get Docker Images
-        env:
-          COHERENCE_BASE_IMAGE: ${{ matrix.coherence.base }}
-        shell: bash
-        run: |
-          docker pull "$COHERENCE_BASE_IMAGE"
-          uname -a
-
       - name: Set up JDK
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -49,6 +44,9 @@ jobs:
           distribution: 'zulu'
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Set up Python for Poetry
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -81,6 +79,27 @@ jobs:
           poetry env use "$TEST_PYTHON"
           poetry install
 
+      - name: Verify pinned Java S1 POF pack offline
+        shell: bash
+        env:
+          HAS_HNSW: ${{ matrix.coherence.hnsw }}
+        run: |
+          poetry run python -m pytest -q tests/unit/test_pof_s1.py
+          manifest=tests/fixtures/pof/manifest.json
+          {
+            echo "### Configured CE $COHERENCE_VERSION on $(java -version 2>&1 | head -1)"
+            echo "- gRPC v0/v1, POF (default + interop scopes), JSON (default), plaintext + mTLS"
+            echo "- S1 $(jq -r .revision "$manifest") · SHA-256 $(sha256sum "$manifest" | cut -d' ' -f1)"
+            if [[ "$RUN_LIVE_FIXTURES" == true ]]; then
+              echo "- S2/S3 $TCK_REVISION · split-member gRPC v1, POF, plaintext"
+            else
+              echo "- S2/S3 skipped here because the split-member fixtures run once per CE version on Python 3.13."
+            fi
+            if [[ "$HAS_HNSW" != true ]]; then
+              echo "- Skipping vector search because this release has no HNSW module."
+            fi
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Configure Validation
         if: matrix.python-version == '3.13.x'
         run: poetry install --with validation
@@ -89,9 +108,33 @@ jobs:
         if: matrix.python-version == '3.13.x'
         run: poetry run make validate
 
-      - name: Run test
+      - name: Check out the pinned Java conversion and event fixtures
+        if: env.RUN_LIVE_FIXTURES == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: oracle/coherence
+          ref: ${{ env.TCK_REVISION }}
+          path: java-interop
+          sparse-checkout: prj/test/functional/grpc-client-tck
+          persist-credentials: false
+
+      - name: Run Java S2 conversion and S3 recovery checks
+        if: env.RUN_LIVE_FIXTURES == 'true'
+        timeout-minutes: 10
+        run: |
+          poetry run tests/scripts/run-pof-fixtures.sh "$COHERENCE_VERSION" \
+            java-interop/prj/test/functional/grpc-client-tck/fixtures
+
+      - name: Get Docker Images
         env:
-          COHERENCE_VERSION: ${{ matrix.coherence.version }}
+          COHERENCE_BASE_IMAGE: ${{ matrix.coherence.base }}
+        shell: bash
+        run: |
+          docker pull "$COHERENCE_BASE_IMAGE"
+          uname -a
+
+      - name: Run configured integration tests over plaintext and mTLS
+        env:
           COHERENCE_BASE_IMAGE: ${{ matrix.coherence.base }}
           COHERENCE_PROFILE: ${{ matrix.coherence.profile }}
         shell: bash
