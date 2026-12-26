@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2025, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -8,9 +8,13 @@ import collections
 import json
 from abc import ABC, abstractmethod
 from decimal import Decimal
+from functools import cache
+from types import MappingProxyType
 from typing import Any, Callable, Dict, Final, Optional, Type, TypeVar, cast
 
 import jsonpickle
+
+from . import _pof
 
 T = TypeVar("T", covariant=True)
 
@@ -109,28 +113,43 @@ class JSONSerializer(Serializer):
         return o
 
 
-class SerializerRegistry:
-    _singleton: SerializerRegistry
+class PofSerializer(Serializer):
+    """Opt-in native POF for explicitly typed values and indexed records."""
+
+    SER_FORMAT = "pof"
 
     def __init__(self) -> None:
-        self.serializers: dict[str, Serializer] = {JSONSerializer.SER_FORMAT: JSONSerializer()}
+        super().__init__(self.SER_FORMAT)
 
-    def __new__(cls) -> SerializerRegistry:
-        if not hasattr(cls, "_singleton"):
-            cls._singleton = super(SerializerRegistry, cls).__new__(cls)
-        return cls._singleton
+    def serialize(self, obj: object) -> bytes:
+        return _pof.encode(obj)
+
+    def deserialize(self, value: bytes) -> T:  # type: ignore
+        return cast(T, _pof.decode(value))
+
+
+class SerializerRegistry:
+    # Keep codec state local to the session, especially the JSON pickler.
+    _factories: MappingProxyType[str, Callable[[], Serializer]] = MappingProxyType(
+        {JSONSerializer.SER_FORMAT: JSONSerializer, PofSerializer.SER_FORMAT: PofSerializer}
+    )
 
     @staticmethod
+    @cache
     def instance() -> SerializerRegistry:
-        return SerializerRegistry()._singleton
+        return SerializerRegistry()
+
+    @property
+    def serializers(self) -> MappingProxyType[str, Serializer]:
+        """Return an isolated snapshot for callers inspecting the registered formats."""
+        return MappingProxyType({name: factory() for name, factory in self._factories.items()})
 
     @staticmethod
     def serializer(ser_format: str) -> Serializer:
-        s = SerializerRegistry.instance().serializers[ser_format]
-        if s is not None:
-            return s
-        else:
+        factory = SerializerRegistry._factories.get(ser_format)
+        if factory is None:
             raise ValueError("No serializer registered for format: " + ser_format)
+        return factory()
 
 
 class JavaProxyPickler(jsonpickle.Pickler):

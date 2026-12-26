@@ -1,0 +1,425 @@
+# Copyright (c) 2026 Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+"""Internal POF wire values. No class loading, object registration or transport dependencies.
+
+Java numbers have explicit widths, including inside maps. Bare Python int and float
+are ambiguous. Float32 rounds to IEEE binary32, Float64 uses binary64. Decimal,
+temporal, reference and sparse encodings are outside this subset. User types are
+inert indexed records. The caller must select POF before invoking the framed codec.
+"""
+
+from __future__ import annotations
+
+import math
+import struct
+from dataclasses import dataclass, field
+from typing import ClassVar
+
+_MARKER = b"\x15"
+_MAX_BYTES = 16 * 1024 * 1024
+_MAX_VALUES = 100_000
+_MAX_DEPTH = 64
+
+# com.tangosol.io.pof.PofConstants
+_INT16, _INT32, _INT64 = -1, -2, -3
+_FLOAT32, _FLOAT64 = -5, -6
+_BOOLEAN, _OCTET, _BINARY, _STRING = -11, -12, -13, -15
+_COLLECTION, _UNIFORM_ARRAY, _MAP = -22, -25, -28
+_FALSE, _TRUE, _EMPTY_STRING, _EMPTY_COLLECTION, _NULL = -33, -34, -35, -36, -37
+_POS_INFINITY, _NEG_INFINITY, _NAN = -38, -39, -40
+_MINUS_ONE, _ZERO, _TWENTY_TWO = -41, -42, -64
+
+
+class PofError(ValueError):
+    """Malformed or out-of-range POF value."""
+
+
+class FramingError(PofError):
+    """Invalid external serializer framing."""
+
+
+class TruncatedError(PofError):
+    """Incomplete POF root or field."""
+
+
+class LimitError(PofError):
+    """Exceeded the byte, nesting or value budget."""
+
+
+class UnsupportedType(PofError):
+    """A wire or Python type outside the supported subset."""
+
+
+@dataclass(frozen=True, slots=True)
+class Int16:
+    value: int
+
+
+@dataclass(frozen=True, slots=True)
+class Int32:
+    value: int
+
+
+@dataclass(frozen=True, slots=True)
+class Int64:
+    value: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Float:
+    # Java boxed floats compare at their declared precision, distinguish the
+    # signs of zero and treat NaN as equal to NaN. Use the same identity in maps.
+    _format: ClassVar[str]
+    value: float = field(compare=False)
+    _wire: bytes = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if type(self.value) is not float:
+            raise PofError("Expected a floating-point value")
+        try:
+            wire = struct.pack(self._format, math.nan if math.isnan(self.value) else self.value)
+        except OverflowError as error:
+            raise PofError("Float out of range") from error
+        object.__setattr__(self, "_wire", wire)
+        object.__setattr__(self, "value", struct.unpack(self._format, wire)[0])
+
+
+class Float32(_Float):
+    __slots__ = ()
+    _format = ">f"
+
+
+class Float64(_Float):
+    __slots__ = ()
+    _format = ">d"
+
+
+@dataclass(frozen=True, slots=True)
+class Octet:
+    value: int
+
+
+@dataclass(frozen=True, slots=True)
+class Binary:
+    """Java Binary. Plain Python bytes represent a Java byte array."""
+
+    value: bytes
+
+
+@dataclass(frozen=True, slots=True)
+class Int32Array:
+    values: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class UserType:
+    type_id: int
+    version: int
+    properties: tuple[tuple[int, object], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Compact:
+    """Preserve a compact primitive encoding separately from its boxed form."""
+
+    value: object
+
+
+class _Budget:
+    def __init__(self) -> None:
+        self.remaining = _MAX_VALUES
+
+    def consume(self, depth: int, count: int = 1) -> None:
+        if depth > _MAX_DEPTH or count > self.remaining:
+            raise LimitError("POF depth or value limit exceeded")
+        self.remaining -= count
+
+
+class _Writer(_Budget):
+    def __init__(self) -> None:
+        super().__init__()
+        self.data = bytearray()
+
+    def append(self, data: bytes) -> None:
+        if len(data) > _MAX_BYTES - len(self.data):
+            raise LimitError("POF byte limit exceeded")
+        self.data.extend(data)
+
+    def packed(self, value: int, bits: int = 32) -> None:
+        limit = 1 << (bits - 1)
+        if type(value) is not int or not -limit <= value < limit:
+            raise PofError(f"Expected signed {bits}-bit integer")
+        # The first group carries six bits and a complement flag, the rest seven.
+        magnitude = ~value if value < 0 else value
+        group = (0x40 if value < 0 else 0) | (magnitude & 0x3F)
+        magnitude >>= 6
+        while magnitude:
+            self.data.append(group | 0x80)
+            group = magnitude & 0x7F
+            magnitude >>= 7
+        self.data.append(group)
+        if len(self.data) > _MAX_BYTES:
+            raise LimitError("POF byte limit exceeded")
+
+    def blob(self, data: bytes) -> None:
+        if type(data) is not bytes:
+            raise PofError("Expected bytes")
+        self.packed(len(data))
+        self.append(data)
+
+    def compact(self, value: object) -> None:
+        if type(value) is bool:
+            self.packed(_TRUE if value else _FALSE)
+        elif isinstance(value, Int32) and type(value.value) is int and -1 <= value.value <= 22:
+            self.packed(_ZERO - value.value)
+        elif isinstance(value, str) and not value:
+            self.packed(_EMPTY_STRING)
+        elif isinstance(value, list) and not value:
+            self.packed(_EMPTY_COLLECTION)
+        elif isinstance(value, Float64) and not math.isfinite(value.value):
+            self.packed(_NAN if math.isnan(value.value) else _POS_INFINITY if value.value > 0 else _NEG_INFINITY)
+        else:
+            raise UnsupportedType("No compact encoding for this value")
+
+    def write(self, value: object, depth: int = 0) -> None:
+        self.consume(depth)
+        if value is None:
+            self.packed(_NULL)
+        elif type(value) is bool:
+            self.packed(_BOOLEAN)
+            self.packed(int(value))
+        elif isinstance(value, Int16):
+            self.packed(_INT16)
+            self.packed(value.value, 16)
+        elif isinstance(value, Int32):
+            self.packed(_INT32)
+            self.packed(value.value)
+        elif isinstance(value, Int64):
+            self.packed(_INT64)
+            self.packed(value.value, 64)
+        elif isinstance(value, (Float32, Float64)):
+            self.packed(_FLOAT32 if isinstance(value, Float32) else _FLOAT64)
+            self.append(value._wire)
+        elif isinstance(value, Octet):
+            if type(value.value) is not int or not 0 <= value.value <= 255:
+                raise PofError("Expected unsigned octet")
+            self.packed(_OCTET)
+            self.append(bytes([value.value]))
+        elif isinstance(value, str):
+            if len(value) > _MAX_BYTES - len(self.data):
+                raise LimitError("POF byte limit exceeded")
+            self.packed(_STRING)
+            try:
+                self.blob(value.encode("utf-8"))
+            except UnicodeEncodeError as error:
+                raise PofError("Invalid Unicode string") from error
+        elif isinstance(value, Binary):
+            self.packed(_BINARY)
+            self.blob(value.value)
+        elif isinstance(value, bytes):
+            self.packed(_UNIFORM_ARRAY)
+            self.packed(_OCTET)
+            self.blob(value)
+        elif isinstance(value, Int32Array):
+            self.packed(_UNIFORM_ARRAY)
+            self.packed(_INT32)
+            self.consume(depth + 1, len(value.values))
+            self.packed(len(value.values))
+            for number in value.values:
+                self.packed(number)
+        elif isinstance(value, list):
+            self.packed(_COLLECTION)
+            self.packed(len(value))
+            for item in value:
+                self.write(item, depth + 1)
+        elif isinstance(value, dict):
+            self.packed(_MAP)
+            self.packed(len(value))
+            for key, item in value.items():
+                self.write(key, depth + 1)
+                self.write(item, depth + 1)
+        elif isinstance(value, UserType):
+            if value.type_id < 0 or value.version < 0:
+                raise PofError("Negative type ID or version")
+            self.packed(value.type_id)
+            self.packed(value.version)
+            previous = -1
+            for index, item in value.properties:
+                if index <= previous:
+                    raise PofError("Property indexes must be nonnegative and strictly increasing")
+                self.packed(index)
+                self.write(item, depth + 1)
+                previous = index
+            self.packed(-1)
+        elif isinstance(value, Compact):
+            self.compact(value.value)
+        else:
+            raise UnsupportedType(f"Unsupported Python type {type(value).__name__}")
+
+
+class _Reader(_Budget):
+    def __init__(self, data: bytes, *, framed: bool) -> None:
+        super().__init__()
+        if not isinstance(data, bytes):
+            raise PofError("Expected immutable bytes")
+        if framed and not data.startswith(_MARKER):
+            raise FramingError("Missing external serializer marker")
+        self.framed = framed
+        self.pos = len(_MARKER) if framed else 0
+        if len(data) - self.pos > _MAX_BYTES:
+            raise LimitError("POF byte limit exceeded")
+        self.data = data
+
+    def root(self) -> object:
+        result = self.read()
+        if self.pos != len(self.data):
+            raise PofError("Trailing data after POF root")
+        return result
+
+    def take(self, size: int) -> bytes:
+        if size < 0:
+            raise PofError("Negative length")
+        if size > _MAX_BYTES:
+            raise LimitError("POF byte limit exceeded")
+        end = self.pos + size
+        if end > len(self.data):
+            raise TruncatedError("Truncated POF payload")
+        start, self.pos = self.pos, end
+        return self.data[start:end]
+
+    def byte(self) -> int:
+        if self.pos == len(self.data):
+            raise TruncatedError("Truncated POF value")
+        value = self.data[self.pos]
+        self.pos += 1
+        return value
+
+    def packed(self, bits: int = 32) -> int:
+        group = self.byte()
+        negative = group & 0x40
+        magnitude = group & 0x3F
+        shift = 6
+        while group & 0x80:
+            if shift >= bits - 1:
+                raise PofError("Overlong packed integer")
+            group = self.byte()
+            if group == 0:
+                raise PofError("Nonminimal packed integer")
+            magnitude |= (group & 0x7F) << shift
+            shift += 7
+        if magnitude >= 1 << (bits - 1):
+            raise PofError(f"Packed integer exceeds {bits} bits")
+        return ~magnitude if negative else magnitude
+
+    def count(self, slots: int = 1) -> int:
+        count = self.packed()
+        if count < 0:
+            raise PofError("Negative element count")
+        if count * slots > self.remaining:
+            raise LimitError("POF value limit exceeded")
+        if count * slots > len(self.data) - self.pos:
+            raise TruncatedError("Truncated POF container")
+        return count
+
+    def read(self, depth: int = 0) -> object:
+        self.consume(depth)
+        tag = self.packed()
+        if tag == _NULL:
+            return None
+        if tag == _BOOLEAN:
+            boolean = self.packed()
+            if boolean not in (0, 1):
+                raise PofError("Invalid POF boolean")
+            return bool(boolean)
+        if tag == _INT16:
+            return Int16(self.packed(16))
+        if tag == _INT32:
+            return Int32(self.packed())
+        if tag == _INT64:
+            return Int64(self.packed(64))
+        if tag == _FLOAT32:
+            return Float32(struct.unpack(">f", self.take(4))[0])
+        if tag == _FLOAT64:
+            return Float64(struct.unpack(">d", self.take(8))[0])
+        if tag == _OCTET:
+            return Octet(self.byte())
+        if tag == _BINARY:
+            return Binary(self.take(self.packed()))
+        if tag == _STRING:
+            try:
+                return self.take(self.packed()).decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise PofError("Invalid UTF-8 string") from error
+        if tag == _UNIFORM_ARRAY:
+            element_type = self.packed()
+            if element_type == _OCTET:
+                return self.take(self.packed())
+            if element_type == _INT32:
+                count = self.count()
+                self.consume(depth + 1, count)
+                return Int32Array(tuple(self.packed() for _ in range(count)))
+            raise UnsupportedType(f"Unsupported uniform array type {element_type}")
+        if tag == _COLLECTION:
+            return [self.read(depth + 1) for _ in range(self.count())]
+        if tag == _MAP:
+            result: dict[object, object] = {}
+            for _ in range(self.count(2)):
+                key = self.read(depth + 1)
+                try:
+                    if key in result:
+                        raise PofError("Duplicate map key")
+                    result[key] = self.read(depth + 1)
+                except TypeError as error:
+                    raise UnsupportedType("Unhashable map key") from error
+            return result
+        if tag >= 0:
+            version = self.packed()
+            if version < 0:
+                # 0x15 is also a legal user type ID. A second marker followed
+                # by an intrinsic type, however, gives an impossible version.
+                if self.framed and depth == 0 and tag == _MARKER[0]:
+                    raise FramingError("Duplicate external serializer marker")
+                raise PofError("Negative user type version")
+            fields: list[tuple[int, object]] = []
+            while True:
+                index = self.packed()
+                if index == -1:
+                    return UserType(tag, version, tuple(fields))
+                if index < 0 or (fields and index <= fields[-1][0]):
+                    raise PofError("Property indexes must be nonnegative and strictly increasing")
+                fields.append((index, self.read(depth + 1)))
+        if _TWENTY_TWO <= tag <= _MINUS_ONE:
+            return Compact(Int32(_ZERO - tag))
+        if tag in (_FALSE, _TRUE):
+            return Compact(tag == _TRUE)
+        if tag == _EMPTY_STRING:
+            return Compact("")
+        if tag == _EMPTY_COLLECTION:
+            return Compact([])
+        if tag in (_POS_INFINITY, _NEG_INFINITY, _NAN):
+            return Compact(Float64({_POS_INFINITY: math.inf, _NEG_INFINITY: -math.inf, _NAN: math.nan}[tag]))
+        raise UnsupportedType(f"Unsupported POF type {tag}")
+
+
+def encode_raw(value: object) -> bytes:
+    """Write one POF root without the external serializer marker."""
+    writer = _Writer()
+    writer.write(value)
+    return bytes(writer.data)
+
+
+def decode_raw(data: bytes) -> object:
+    """Consume exactly one complete POF root."""
+    return _Reader(data, framed=False).root()
+
+
+def encode(value: object) -> bytes:
+    """Write one externally framed POF value for a gRPC value field."""
+    return _MARKER + encode_raw(value)
+
+
+def decode(data: bytes) -> object:
+    """Require a present, framed value. Entry absence belongs to the caller."""
+    return _Reader(data, framed=True).root()
