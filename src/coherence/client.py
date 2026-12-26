@@ -783,11 +783,10 @@ class NamedCacheClient(NamedCache[K, V]):
 
     @_pre_call_cache
     async def get_or_default(self, key: K, default_value: Optional[V] = None) -> Optional[V]:
-        v: Optional[V] = await self.get(key)
-        if v is not None:
-            return v
-        else:
+        response = await self._client_stub.get(self._request_factory.get_request(key))
+        if not response.present:
             return default_value
+        return self._request_factory.serializer.deserialize(response.value)
 
     @_pre_call_cache
     async def get_all(self, keys: set[K]) -> AsyncIterator[MapEntry[K, V]]:
@@ -951,12 +950,12 @@ class NamedCacheClient(NamedCache[K, V]):
     @_pre_call_cache
     async def keys(self, filter: Optional[Filter] = None, by_page: bool = False) -> AsyncIterator[K]:
         if by_page and filter is None:
-            return _PagedStream(self, _scalar_deserializer, True)
+            return _PagedStream(self, _key_deserializer, True)
         else:
             r = self._request_factory.keys_request(filter)
             stream = self._client_stub.keySet(r)
 
-            return _Stream(self._request_factory.serializer, stream, _scalar_producer)
+            return _Stream(self._request_factory.serializer, stream, _key_producer)
 
     @_pre_call_cache
     async def entries(
@@ -1252,11 +1251,12 @@ class NamedCacheClientV1(NamedCache[K, V]):
 
     @_pre_call_cache
     async def get_or_default(self, key: K, default_value: Optional[V] = None) -> Optional[V]:
-        v: Optional[V] = await self.get(key)
-        if v is not None:
-            return v
-        else:
-            return default_value
+        if self._near_cache is not None:
+            value = await self.get(key)
+            return value if value is not None else default_value
+        dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.get_request(key, default_value)
+        await dispatcher.dispatch(self._stream_handler)
+        return dispatcher.result()
 
     # noinspection PyProtectedMember
     @_pre_call_cache
@@ -2502,6 +2502,16 @@ class _PagedStream(abc.ABC, AsyncIterator[T]):
         return client_stub.nextKeySetPage(request) if self._keys else client_stub.nextEntrySetPage(request)
 
 
+def _key_deserializer(serializer: Serializer, item: Any) -> Any:
+    return serializer.deserialize_key(item.value)
+
+
+async def _key_producer(serializer: Serializer, stream: grpc.Channel.unary_stream) -> T:
+    async for item in stream:
+        return _key_deserializer(serializer, item)
+    raise StopAsyncIteration
+
+
 def _scalar_deserializer(serializer: Serializer, item: Any) -> Any:
     """
     Helper method to deserialize a key or value returned in a stream.
@@ -2521,7 +2531,7 @@ def _entry_deserializer(serializer: Serializer, item: Any) -> MapEntry[Any, Any]
     :param item: the entry
     :return: the deserialized entry
     """
-    return MapEntry(serializer.deserialize(item.key), serializer.deserialize(item.value))
+    return MapEntry(serializer.deserialize_key(item.key), serializer.deserialize(item.value))
 
 
 async def _scalar_producer(serializer: Serializer, stream: grpc.Channel.unary_stream) -> T:
@@ -2797,7 +2807,7 @@ class StreamHandler:
                         if filter_group is not None:
                             await filter_group._notify_listeners(event)
 
-                    key_group = self._events_manager._key_map.get(event.key, None)
+                    key_group = self._events_manager._group_for_event(event)
                     if key_group is not None:
                         await key_group._notify_listeners(event)
                 except Exception as e:

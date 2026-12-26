@@ -1,0 +1,196 @@
+# Copyright (c) 2026 Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+"""Exercise the Python client against the pinned split-member S2 fixture."""
+
+import asyncio
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+from uuid import uuid4
+from xml.etree import ElementTree as ET
+
+from coherence import Options, Session
+from coherence import _pof as pof
+from coherence.serialization import proxy
+from tests.pof_types import Key, NewAccount, new_context, register_key
+from tests.unit.pof_manifest import load_manifest
+
+
+def account(balance: int) -> NewAccount:
+    return NewAccount("EUR", balance, "Ada")
+
+
+async def operation(session: Session, name: str, op: str) -> str:
+    cache = await session.get_cache(name)
+    frames: list[str] = []
+    serializer = session._serializer
+    encode = serializer.serialize
+    decode = serializer.deserialize
+
+    def send(value: object) -> bytes:
+        data = encode(value)
+        frames.append("sent " + data.hex())
+        return data
+
+    def receive(data: bytes) -> Any:
+        frames.append("received " + data.hex())
+        return decode(data)
+
+    with patch.object(serializer, "serialize", send), patch.object(serializer, "deserialize", receive):
+        if op == "put":
+            assert await cache.put("a", account(42)) is None
+        elif op == "overwrite":
+            assert await cache.put("a", account(43)) == account(42)
+        elif op == "get":
+            assert await cache.get("a") == account(43)
+        elif op == "putall":
+            await cache.put_all({"a": account(42), "b": account(43)})
+        elif op == "getall":
+            entries = [(e.key, e.value) async for e in await cache.get_all({"a", "b", "missing"})]
+            assert len(entries) == 2 and dict(entries) == {"a": account(42), "b": account(43)}
+        else:
+            raise ValueError(op)
+    return "\n".join(frames)
+
+
+async def exchange(session: Session, storage: Any, proxy_member: Any) -> None:
+    name = "pof-" + uuid4().hex
+    cache = await session.get_cache(name)
+    keys = {"integer": pof.Int32(1), "long": pof.Int64(1), "boolean": True, "key": Key(2**53 + 1, "west")}
+
+    def java(kind: str, previous: str, put: str) -> None:
+        frame = storage.request(f"exchange {name} {kind} {previous} {put}", "KEY")
+        assert frame == session._serializer.serialize_key(keys[kind]).hex(), (kind, frame)
+
+    members = (proxy_member, storage)
+
+    async def measured(kind: str, op: str, balance: int | None) -> None:
+        # Keep Java application reads and writes outside the interval.
+        for member in members:
+            member.request("reset", "OK")
+        key = keys[kind]
+        if op == "miss":
+            assert await cache.get_or_default(key, "missing") == "missing"
+        elif op == "get":
+            assert await cache.get(key) == account(42)
+        else:
+            assert await cache.put(key, account(43)) == account(42)
+        hooks = {m.role: m.counts() for m in members}
+        stored = storage.request(f"inspect {name} {kind} - -", "VALUE")
+        assert storage.counts() == hooks["storage"]
+        assert all(not any(counts.values()) for counts in hooks.values()), hooks
+        expected = "-" if balance is None else session._serializer.serialize(account(balance)).hex()
+        assert stored == expected, (kind, op, stored, expected)
+        print(
+            json.dumps(
+                dict(protocol=session._protocol_version, keyType=kind, operation=op, hooks=hooks, logicalBytes=stored)
+            )
+        )
+
+    for kind, key in keys.items():
+        await measured(kind, "miss", None)
+        java(kind, "-", "42")
+        await measured(kind, "get", 42)
+        await measured(kind, "overwrite", 43)
+        java(kind, "43", "42")
+        assert await cache.put_if_absent(key, account(43)) == account(42)
+        assert not await cache.replace_mapping(key, account(43), account(42))
+        assert await cache.replace_mapping(key, account(42), account(43))
+        java(kind, "43", "-")
+        assert not await cache.remove_mapping(key, account(42))
+        assert await cache.replace(key, account(42)) == account(43)
+
+    assert await cache.size() == len(keys)
+    values = {key: account(42 + i) for i, key in enumerate(keys.values())}
+    await cache.put_all(values)
+    rows = [(e.key, e.value) async for e in await cache.get_all({*values, "missing"})]
+    assert len(rows) == len(values) and dict(rows) == values
+    for pages in (False, True):
+        rows = [(e.key, e.value) async for e in await cache.entries(by_page=pages)]
+        assert len(rows) == len(values) and dict(rows) == values
+        result = [k async for k in await cache.keys(by_page=pages)]
+        assert len(result) == len(values) and set(result) == set(values)
+        assert sorted([v.balance async for v in await cache.values(by_page=pages)]) == [42, 43, 44, 45]
+    for kind, key in keys.items():
+        java(kind, str(values[key].balance), "-")
+        assert await cache.remove_mapping(key, values[key])
+        assert await cache.remove(key) is None
+        java(kind, "-", "-")
+    assert await cache.put("null", None) is None
+    assert await cache.contains_key("null")
+    assert await cache.get_or_default("null", "missing") is None
+    print(f"verified typed Java/Python exchange, conditions, partial bulk and pages on v{session._protocol_version}")
+
+
+async def connect(port: str, version: int, wire: str) -> Session:
+    context = new_context() if wire == "pof" else None
+    if context is not None:
+        register_key(context)
+    options = Options(address=f"127.0.0.1:{port}", ser_format=wire, pof_context=context)
+    assert options.address == f"127.0.0.1:{port}"
+    session = await Session.create(options) if version else Session(options)
+    assert session._protocol_version == version and session.format == wire
+    return session
+
+
+def run(fixtures: Path, classpath: Path) -> None:
+    if not __debug__:
+        raise RuntimeError("The S2 interoperability checks require Python assertions")
+    assert load_manifest(fixtures / "pof/manifest.json") == load_manifest()
+    deps = classpath.read_text().strip()
+    # The v0 transport has no negotiation response with a server version.
+    (core,) = [
+        Path(path).name
+        for path in deps.split(os.pathsep)
+        if Path(path).name.startswith("coherence-") and Path(path).name[len("coherence-") :][:1].isdigit()
+    ]
+    spec = importlib.util.spec_from_file_location("s2", fixtures / "live/run.py")
+    assert spec and spec.loader
+    s2: Any = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(s2)
+    proxy("account")(NewAccount)
+    with tempfile.TemporaryDirectory() as temp, asyncio.Runner() as runner:
+        extra = [
+            s2.MAIN / "java/grpc/client/interop/PortableFixtures.java",
+            Path("tests/fixtures/pof/TypedMember.java"),
+        ]
+        cp = s2.compile_fixture(deps, temp, extra)
+        # Add S1's CompositeKey to the temporary S2 mapping. Retain the instrumented Account.
+        config = Path(temp) / "grpc/client/interop/conversion/pof-config.xml"
+        mapping = ET.parse(config)
+        types = mapping.find("{*}user-type-list")
+        key_type = ET.parse(s2.MAIN / "resources/grpc/client/interop/pof-config-v2.xml").find(
+            ".//{*}user-type[{*}type-id='10001']"
+        )
+        assert types is not None and key_type is not None
+        types.append(key_type)
+        ET.register_namespace("", "http://xmlns.oracle.com/coherence/coherence-pof-config")
+        ET.register_namespace("xsi", "http://www.w3.org/2001/XMLSchema-instance")
+        mapping.write(config, encoding="utf-8")
+        with s2.cluster(cp, "grpc.client.interop.TypedMember") as members:
+            storage, proxy_member, port = members
+            for version in [0, 1]:
+                for wire in ["pof", "json"]:
+                    session = runner.run(connect(port, version, wire))
+                    try:
+
+                        def invoke(cache: str, op: str) -> str:
+                            return runner.run(operation(session, cache, op))
+
+                        for service in (["pof", "java"] if wire == "pof" else ["pof"]):
+                            s2.measure(members, "python", f"v{version}", wire, service, invoke, core)
+                        if wire == "pof":
+                            runner.run(exchange(session, storage, proxy_member))
+                    finally:
+                        runner.run(session.close())
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]), Path(sys.argv[2]))

@@ -164,7 +164,7 @@ class MapEvent(Generic[K, V]):
         :return: the key for the entry generating the event
         """
         if self._key is None:
-            self._key = self._serializer.deserialize(self._key_bytes)
+            self._key = self._serializer.deserialize_key(self._key_bytes)
 
         return self._key
 
@@ -594,13 +594,13 @@ class _KeyListenerGroupV0(_ListenerGroupV0[K, V]):
     # noinspection PyProtectedMember
     def _post_subscribe(self, request: MapListenerRequest) -> None:
         manager: _MapEventsManager[K, V] = self._manager
-        key: K = manager._serializer.deserialize(request.key)
+        key: K = manager._serializer.deserialize_key(request.key)
         self._manager._key_group_subscribed(key, self)
 
     # noinspection PyProtectedMember
     def _post_unsubscribe(self, request: MapListenerRequest) -> None:
         manager: _MapEventsManager[K, V] = self._manager
-        key: K = manager._serializer.deserialize(request.key)
+        key: K = manager._serializer.deserialize_key(request.key)
         manager._key_group_unsubscribed(key)
 
 
@@ -710,7 +710,7 @@ class _MapEventsManager(Generic[K, V], ABC):
     _map_name: str
     """The logical name of the provided NamedMap."""
 
-    _key_map: dict[K, _ListenerGroup[K, V, Any]]
+    _key_map: dict[object, _ListenerGroup[K, V, Any]]
     """Contains mappings between a key and its group of MapListeners."""
 
     _filter_map: dict[Filter, _ListenerGroup[K, V, Any]]
@@ -783,6 +783,15 @@ class _MapEventsManager(Generic[K, V], ABC):
     def _new_filter_group(self, filter: Filter) -> _ListenerGroup[K, V, Any]:
         pass
 
+    def _key_identity(self, key: K) -> object:
+        return self._serializer.serialize_key(key) if self._serializer.format == "pof" else key
+
+    def _group_for_event(self, event: MapEvent[K, V]) -> Optional[_ListenerGroup[K, V, Any]]:
+        # A POF route is identified by the exact request bytes, independently
+        # of how a registered Python class implements equality.
+        identity = event._key_bytes if self._serializer.format == "pof" else event.key
+        return self._key_map.get(identity)
+
     async def _register_key_listener(self, listener: MapListener[K, V], key: K, lite: bool = False) -> None:
         """
         Registers the specified listener to listen for events matching the provided key.
@@ -791,13 +800,12 @@ class _MapEventsManager(Generic[K, V], ABC):
         :param lite:      `True` if the event should only include the key, or `False`
                           if the event should include old and new values as well as the key
         """
-        if self._serializer.format == "pof":
-            self._serializer.serialize(key)  # Reject invalid keys before installing any local routes.
-        group: Optional[_ListenerGroup[K, V, Any]] = self._key_map.get(key, None)
+        identity = self._key_identity(key)
+        group: Optional[_ListenerGroup[K, V, Any]] = self._key_map.get(identity)
 
         if group is None:
             group = self._new_key_group(key)
-            self._key_map[key] = group
+            self._key_map[identity] = group
 
         await group.add_listener(listener, lite)
 
@@ -807,7 +815,7 @@ class _MapEventsManager(Generic[K, V], ABC):
         :param listener:  the MapListener to remove
         :param key:       they key the listener was associated with
         """
-        group: Optional[_ListenerGroup[K, V, Any]] = self._key_map.get(key, None)
+        group: Optional[_ListenerGroup[K, V, Any]] = self._key_map.get(self._key_identity(key))
 
         if group is not None:
             await group.remove_listener(listener)
@@ -850,14 +858,14 @@ class _MapEventsManager(Generic[K, V], ABC):
         :param key:    the registration key
         :param group:  the registered group
         """
-        self._key_map[key] = group
+        self._key_map[self._key_identity(key)] = group
 
     def _key_group_unsubscribed(self, key: K) -> None:
         """
         Called internally by _KeyListenerGroup when a listener is unsubscribed.
         :param key:  the key used at registration
         """
-        del self._key_map[key]
+        del self._key_map[self._key_identity(key)]
 
     def _filter_group_subscribed(self, filter_id: int, filter: Filter, group: _ListenerGroup[K, V, Any]) -> None:
         """
@@ -992,7 +1000,7 @@ class _MapEventsManagerV0(_MapEventsManager[K, V]):
                             if filter_group is not None:
                                 await filter_group._notify_listeners(event)
 
-                        key_group = self._key_map.get(event.key, None)
+                        key_group = self._group_for_event(event)
                         if key_group is not None:
                             await key_group._notify_listeners(event)
             except asyncio.CancelledError:

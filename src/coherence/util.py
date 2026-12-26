@@ -132,7 +132,7 @@ class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
         if not response.message.Unpack(binary_key_value):
             raise ValueError("Expected BinaryKeyAndValue for entry")
         return MapEntry(
-            self.serializer.deserialize(binary_key_value.key), self._serializer.deserialize(binary_key_value.value)
+            self.serializer.deserialize_key(binary_key_value.key), self._serializer.deserialize(binary_key_value.value)
         )
 
 
@@ -148,8 +148,9 @@ class ValueTransformer(ResponseTransformer[V]):
 
 
 class OptionalValueTransformer(ResponseTransformer[Optional[T]]):
-    def __init__(self, serializer: Serializer):
+    def __init__(self, serializer: Serializer, default: Optional[T] = None):
         super().__init__(serializer)
+        self._default = default
 
     def transform(self, response: NamedCacheResponse) -> Optional[T]:
         optional_value = OptionalValue()
@@ -157,8 +158,7 @@ class OptionalValueTransformer(ResponseTransformer[Optional[T]]):
             raise ValueError("Expected OptionalValue for get")
         if optional_value.present:
             return self.serializer.deserialize(optional_value.value)
-        else:
-            return None
+        return self._default
 
 
 class IntValueTransformer(ResponseTransformer[int]):
@@ -193,6 +193,14 @@ class BytesValueTransformer(ResponseTransformer[Optional[T]]):
             return None
         result: T = self.serializer.deserialize(bytes_value.value)
         return result
+
+
+class KeyTransformer(ResponseTransformer[K]):
+    def transform(self, response: NamedCacheResponse) -> K:
+        result = BytesValue()
+        if not response.message.Unpack(result):
+            raise ValueError("Expected BytesValue for key")
+        return self.serializer.deserialize_key(result.value)
 
 
 class CookieTransformer(ResponseTransformer[bytes]):
@@ -436,7 +444,7 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            key=self._serializer.serialize(key),
+            key=self._serializer.serialize_key(key),
             value=self._serializer.serialize(value),
             ttl=ttl,
         )
@@ -447,7 +455,7 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            key=self._serializer.serialize(key),
+            key=self._serializer.serialize_key(key),
         )
         return g
 
@@ -459,8 +467,7 @@ class RequestFactory:
             scope=self._scope, cache=self._cache_name, format=self._serializer.format
         )
 
-        for key in keys:
-            get_all.key.append(self._serializer.serialize(key))
+        get_all.key.extend(self._serializer.serialize_keys(keys))
 
         return get_all
 
@@ -469,7 +476,7 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            key=self._serializer.serialize(key),
+            key=self._serializer.serialize_key(key),
             value=self._serializer.serialize(value),
             ttl=ttl,
         )
@@ -477,8 +484,7 @@ class RequestFactory:
 
     def put_all_request(self, map: dict[K, V], ttl: Optional[int] = 0) -> PutAllRequest:
         entry_list = list()
-        for key, value in map.items():
-            k = self._serializer.serialize(key)
+        for k, value in zip(self._serializer.serialize_keys(map), map.values(), strict=True):
             v = self._serializer.serialize(value)
             e = Entry(key=k, value=v)
             entry_list.append(e)
@@ -504,7 +510,7 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            key=self._serializer.serialize(key),
+            key=self._serializer.serialize_key(key),
         )
         return r
 
@@ -513,7 +519,7 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            key=self._serializer.serialize(key),
+            key=self._serializer.serialize_key(key),
             value=self._serializer.serialize(value),
         )
         return r
@@ -523,7 +529,7 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            key=self._serializer.serialize(key),
+            key=self._serializer.serialize_key(key),
             value=self._serializer.serialize(value),
         )
         return r
@@ -533,7 +539,7 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            key=self._serializer.serialize(key),
+            key=self._serializer.serialize_key(key),
             previousValue=self._serializer.serialize(old_value),
             newValue=self._serializer.serialize(new_value),
         )
@@ -544,7 +550,7 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            key=self._serializer.serialize(key),
+            key=self._serializer.serialize_key(key),
         )
         return r
 
@@ -575,7 +581,7 @@ class RequestFactory:
             cache=self._cache_name,
             format=self._serializer.format,
             processor=self._serializer.serialize(processor),
-            key=self._serializer.serialize(key),
+            key=self._serializer.serialize_key(key),
         )
         return r
 
@@ -593,8 +599,7 @@ class RequestFactory:
         )
 
         if keys is not None:
-            for key in keys:
-                r.keys.append(self._serializer.serialize(key))
+            r.keys.extend(self._serializer.serialize_keys(keys))
         else:
             r.filter = self._serializer.serialize(filter)
 
@@ -614,8 +619,7 @@ class RequestFactory:
         )
 
         if keys is not None:
-            for key in keys:
-                r.keys.append(self._serializer.serialize(key))
+            r.keys.extend(self._serializer.serialize_keys(keys))
         if filter is not None:
             r.filter = self._serializer.serialize(filter)
 
@@ -706,7 +710,7 @@ class RequestFactory:
         if key is not None:  # registering a key listener
             # noinspection PyUnresolvedReferences
             request.type = MapListenerRequest.RequestType.KEY
-            request.key = self._serializer.serialize(key)
+            request.key = self._serializer.serialize_key(key)
         else:  # registering a Filter listener
             # noinspection PyUnresolvedReferences
             request.type = MapListenerRequest.RequestType.FILTER
@@ -868,7 +872,7 @@ class RequestFactoryV1:
     def put_request(self, key: K, value: V, ttl: int = 0) -> UnaryDispatcher[Optional[V]]:
         request: NamedCacheRequest = self._create_named_cache_request(
             V1PutRequest(
-                key=self._serializer.serialize(key),  # Serialized key
+                key=self._serializer.serialize_key(key),  # Serialized key
                 value=self._serializer.serialize(value),  # Serialized value
                 ttl=ttl,
             ),
@@ -879,13 +883,15 @@ class RequestFactoryV1:
             self.request_timeout, self.create_proxy_request(request), BytesValueTransformer(self._serializer)
         )
 
-    def get_request(self, key: K) -> UnaryDispatcher[Optional[V]]:
+    def get_request(self, key: K, default: Optional[V] = None) -> UnaryDispatcher[Optional[V]]:
         request: NamedCacheRequest = self._create_named_cache_request(
-            BytesValue(value=self._serializer.serialize(key)), NamedCacheRequestType.Get
+            BytesValue(value=self._serializer.serialize_key(key)), NamedCacheRequestType.Get
         )
 
         return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(request), OptionalValueTransformer(self._serializer)
+            self.request_timeout,
+            self.create_proxy_request(request),
+            OptionalValueTransformer(self._serializer, default),
         )
 
     def get_all_request(self, keys: set[K]) -> StreamingDispatcher[MapEntry[K, V]]:
@@ -894,7 +900,7 @@ class RequestFactoryV1:
 
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
             CollectionOfBytesValues(
-                values=list(self._serializer.serialize(k) for k in keys),
+                values=self._serializer.serialize_keys(keys),
             ),
             NamedCacheRequestType.GetAll,
         )
@@ -906,7 +912,7 @@ class RequestFactoryV1:
     def put_if_absent_request(self, key: K, value: V, ttl: int = 0) -> UnaryDispatcher[Optional[V]]:
         request: NamedCacheRequest = self._create_named_cache_request(
             V1PutRequest(
-                key=self._serializer.serialize(key),  # Serialized key
+                key=self._serializer.serialize_key(key),  # Serialized key
                 value=self._serializer.serialize(value),  # Serialized value
                 ttl=ttl,
             ),
@@ -921,8 +927,8 @@ class RequestFactoryV1:
         request: NamedCacheRequest = self._create_named_cache_request(
             V1PutAllRequest(
                 entries=list(
-                    BinaryKeyAndValue(key=self._serializer.serialize(k), value=self._serializer.serialize(v))
-                    for k, v in kv_map.items()
+                    BinaryKeyAndValue(key=k, value=self._serializer.serialize(v))
+                    for k, v in zip(self._serializer.serialize_keys(kv_map), kv_map.values(), strict=True)
                 ),
                 ttl=ttl,
             ),
@@ -955,7 +961,7 @@ class RequestFactoryV1:
 
     def remove_request(self, key: K) -> UnaryDispatcher[Optional[V]]:
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
-            BytesValue(value=self._serializer.serialize(key)), NamedCacheRequestType.Remove
+            BytesValue(value=self._serializer.serialize_key(key)), NamedCacheRequestType.Remove
         )
 
         return UnaryDispatcher(
@@ -966,7 +972,7 @@ class RequestFactoryV1:
 
     def remove_mapping_request(self, key: K, value: V) -> UnaryDispatcher[bool]:
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
-            BinaryKeyAndValue(key=self._serializer.serialize(key), value=self._serializer.serialize(value)),
+            BinaryKeyAndValue(key=self._serializer.serialize_key(key), value=self._serializer.serialize(value)),
             NamedCacheRequestType.RemoveMapping,
         )
 
@@ -976,7 +982,7 @@ class RequestFactoryV1:
 
     def replace_request(self, key: K, value: V) -> UnaryDispatcher[Optional[V]]:
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
-            BinaryKeyAndValue(key=self._serializer.serialize(key), value=self._serializer.serialize(value)),
+            BinaryKeyAndValue(key=self._serializer.serialize_key(key), value=self._serializer.serialize(value)),
             NamedCacheRequestType.Replace,
         )
 
@@ -989,7 +995,7 @@ class RequestFactoryV1:
     def replace_mapping_request(self, key: K, old_value: V, new_value: V) -> UnaryDispatcher[bool]:
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
             V1ReplaceMappingRequest(
-                key=self._serializer.serialize(key),
+                key=self._serializer.serialize_key(key),
                 previousValue=self._serializer.serialize(old_value),
                 newValue=self._serializer.serialize(new_value),
             ),
@@ -1002,7 +1008,7 @@ class RequestFactoryV1:
 
     def contains_key_request(self, key: K) -> UnaryDispatcher[bool]:
         named_cache_request = self._create_named_cache_request(
-            BytesValue(value=self._serializer.serialize(key)), NamedCacheRequestType.ContainsKey
+            BytesValue(value=self._serializer.serialize_key(key)), NamedCacheRequestType.ContainsKey
         )
 
         return UnaryDispatcher(
@@ -1053,7 +1059,7 @@ class RequestFactoryV1:
             ExecuteRequest(
                 agent=self._serializer.serialize(processor),
                 keys=KeysOrFilter(
-                    key=self._serializer.serialize(key),
+                    key=self._serializer.serialize_key(key),
                 ),
             ),
             NamedCacheRequestType.Invoke,
@@ -1074,7 +1080,7 @@ class RequestFactoryV1:
                 agent=self._serializer.serialize(processor),
                 keys=KeysOrFilter(
                     keys=CollectionOfBytesValues(
-                        values=list(self._serializer.serialize(key) for key in keys),
+                        values=self._serializer.serialize_keys(keys),
                     ),
                 ),
             )
@@ -1109,7 +1115,7 @@ class RequestFactoryV1:
                 agent=self._serializer.serialize(aggregator),
                 keys=KeysOrFilter(
                     keys=CollectionOfBytesValues(
-                        values=list(self._serializer.serialize(key) for key in keys),
+                        values=self._serializer.serialize_keys(keys),
                     ),
                 ),
             )
@@ -1171,7 +1177,7 @@ class RequestFactoryV1:
         return StreamingDispatcher(
             self.request_timeout,
             self.create_proxy_request(named_cache_request),
-            BytesValueTransformer(self._serializer),  # type: ignore
+            KeyTransformer(self._serializer),
         )
 
     def entries_request(
@@ -1211,7 +1217,7 @@ class RequestFactoryV1:
                 self.request_timeout,
                 self._page_of_keys_creator(None),
                 self._page_of_keys_creator,
-                BytesValueTransformer(self._serializer),  # type: ignore
+                KeyTransformer(self._serializer),
             )
         elif values_only:
             return PagingDispatcher(
@@ -1283,7 +1289,7 @@ class RequestFactoryV1:
                 lite=lite,
                 synchronous=sync,
                 priming=priming,
-                keyOrFilter=KeyOrFilter(key=self._serializer.serialize(key)),
+                keyOrFilter=KeyOrFilter(key=self._serializer.serialize_key(key)),
             )
 
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(

@@ -63,6 +63,35 @@ sparse arrays or Java's nested ``@PortableType`` inheritance layout.
 Query filters, processors, aggregators and filter-based near caches require
 additional POF support. Use JSON for those operations.
 
+POF cache keys
+~~~~~~~~~~~~~~
+
+Use strings, booleans, boxed scalar values such as ``Int32`` and ``Int64``,
+or a hashable portable key with stable indexed fields. Java Integer(1),
+Long(1) and Boolean.TRUE represent three distinct entries. Python uses the
+framed key bytes for POF event lookup. Keep a key's schema and contents
+stable for its lifetime. Associated keys and explicit partition decorations
+are outside this subset.
+
+.. code-block:: python
+
+    async def example_keys(cache):
+        from coherence import _pof
+
+        values = {_pof.Int32(1): "Integer", _pof.Int64(1): "Long", True: "Boolean"}
+        await cache.put_all(values)
+        rows = await cache.get_all(set(values))
+        assert {entry.key: entry.value async for entry in rows} == values
+
+The client rejects ambiguous numeric keys, null, arrays, collections,
+compact constants and duplicate POF encodings within a bulk request before
+sending it. Python can collapse equal keys when building a set or dictionary,
+before the client sees them. Use explicit widths from the start.
+
+A missing key contributes no row to ``get_all``. For POF, ``get_or_default``
+returns the default only for a missing entry. A present serialized null
+returns ``None``.
+
 Registering portable classes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

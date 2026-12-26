@@ -15,12 +15,7 @@ trap 'rm -rf "$work"' EXIT
 mvn -B -ntp -f tests/java/coherence-python-test -P-javax,-jakarta \
     -Dcoherence.version="$version" dependency:build-classpath -Dmdep.outputFile="$work/classpath"
 
-# run.py launches a fresh executable per request. Use the current Poetry environment.
-export PYTHONPATH="$PWD/src"
-cat >"$work/driver" <<'DRIVER'
-#!/usr/bin/env bash
-exec python tests/scripts/pof-live.py "$@"
-DRIVER
-chmod +x "$work/driver"
-python "$fixtures/live/run.py" --classpath-file "$work/classpath" --skip-reference --driver "python:v1:$work/driver"
+# The typed client driver reuses the pinned S2 measurement and isolated JVMs.
+export PYTHONPATH="$PWD/src:$PWD"
+python tests/scripts/pof-interop.py "$fixtures" "$work/classpath"
 python "$fixtures/live/recovery.py" --classpath-file "$work/classpath"
