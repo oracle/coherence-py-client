@@ -277,9 +277,9 @@ class UnaryDispatcher(ResponseObserver, Dispatcher, ScalarResultProducer[T]):
 
         try:
             await asyncio.wait_for(_dispatch_and_wait(), _TIMEOUT_CONTEXT_VAR.get(self._timeout))
-        except Exception as e:
+        except BaseException:
             stream_handler.deregister_observer(self)
-            raise e
+            raise
 
     def result(self) -> T:
         return self._result

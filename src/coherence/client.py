@@ -49,7 +49,6 @@ from .event import (
     MapLifecycleEvent,
     MapListener,
     SessionLifecycleEvent,
-    _ListenerGroup,
     _MapEventsManagerV0,
     _MapEventsManagerV1,
 )
@@ -332,6 +331,11 @@ class NamedMap(abc.ABC, Generic[K, V]):
         Add a MapListener that will receive events (inserts, updates, deletes) that occur
         against the map, with the key, old-value and new-value included.
 
+        Wait for acknowledgement before returning. Events can arrive before the
+        acknowledgement, including an initial value for a priming listener. Equivalent
+        filters share a registration. A lite listener may receive full values if
+        another listener requests them.
+
         :param listener:      the MapListener to register
         :param listener_for:  the optional key that identifies the entry for which to raise events or a Filter
          that will be passed MapEvent objects to select from; a MapEvent will be delivered to the listener only if the
@@ -345,6 +349,9 @@ class NamedMap(abc.ABC, Generic[K, V]):
     async def remove_map_listener(self, listener: MapListener[K, V], listener_for: Optional[K | Filter] = None) -> None:
         """
         Remove a standard map listener that previously registered to receive events.
+        Wait for acknowledgement of any change to the server registration. Removing
+        a listener that is no longer registered is a no-op.
+
         :param listener:      the MapListener to be removed
         :param listener_for:  the key or filter, if any, passed to a previous addMapListener invocation
         :raises ValueError: if `listener` is `None`
@@ -2127,7 +2134,11 @@ class Session:
                 if self._protocol_version == 0:
                     c = NamedCacheClient(name, self, serializer, cache_options)
                     # initialize the event stream now to ensure lifecycle listeners will work as expected
-                    await c._events_manager._ensure_stream()
+                    try:
+                        await c._events_manager._ensure_stream()
+                    except BaseException:
+                        await c.release()
+                        raise
                 else:
                     c = NamedCacheClientV1(name, self, serializer, cache_options)
                     try:
@@ -2623,7 +2634,13 @@ class StreamHandler:
 
         def on_disconnect() -> None:
             self._connected.clear()
-            self._stream = None
+            self._events_manager._disconnect()
+            for observer in list(self._observers.values()):
+                observer._err(ConnectionError("Cache stream disconnected"))
+            self._observers.clear()
+            if self._stream is not None:
+                self._stream.cancel()
+                self._stream = None
 
         async def on_reconnect() -> None:
             self._connected.set()
@@ -2692,12 +2709,11 @@ class StreamHandler:
                         raise
                     self._stream = stream
                     self._connected.set()
-                    # Do not start a second handshake from the response reader if
-                    # cache initialization fails. Reuse the reader on reconnect.
-                    if not self._background_tasks:
-                        task = asyncio.create_task(self.handle_response())
-                        self._background_tasks.add(task)
-                        task.add_done_callback(self._background_tasks.discard)
+                    # A reader belongs to exactly one stream. An old reader may
+                    # still be unwinding when the replacement handshake finishes.
+                    task = asyncio.create_task(self.handle_response(stream))
+                    self._background_tasks.add(task)
+                    task.add_done_callback(self._background_tasks.discard)
 
         return self._stream
 
@@ -2734,12 +2750,16 @@ class StreamHandler:
     def deregister_observer(self, observer: ResponseObserver) -> None:
         self._observers.pop(observer.id, None)
 
-    async def handle_response(self) -> None:
-        while not self._closed:
+    async def handle_response(self, stream: StreamStreamMultiCallable) -> None:
+        while not self._closed and stream is self._stream:
             try:
-                stream: StreamStreamMultiCallable = await self.stream
                 # noinspection PyUnresolvedReferences
                 response = await stream.read()
+                if self._closed or stream is not self._stream:
+                    return
+                if response is grpc.aio.EOF:
+                    self._on_disconnect()
+                    return
                 response_id = response.id
 
                 self._log_message(response, False)
@@ -2772,12 +2792,11 @@ class StreamHandler:
                         if observer is not None:
                             self._observers.pop(response_id, None)
                             observer._done()
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, grpc.aio.AioRpcError) as error:
+                if not self._closed and stream is self._stream:
+                    COH_LOG.warning("Cache stream interrupted: %s", error)
+                    self._on_disconnect()
                 return
-            except grpc.aio._call.AioRpcError as e:
-                if e.code().name == "CANCELLED":
-                    continue
-                COH_LOG.error("Received unexpected error from proxy: " + str(e))
 
     # noinspection PyUnresolvedReferences
     async def handle_zero_id_response(self, response: ProxyResponse) -> None:
@@ -2797,19 +2816,7 @@ class StreamHandler:
                     return
 
                 try:
-                    event: MapEvent[Any, Any] = MapEvent(
-                        self._events_manager._named_map, event_response, self._events_manager._serializer
-                    )
-                    for _id in event_response.filterIds:
-                        filter_group: Optional[_ListenerGroup[Any, Any, Any]] = (
-                            self._events_manager._filter_id_listener_group_map.get(_id, None)
-                        )
-                        if filter_group is not None:
-                            await filter_group._notify_listeners(event)
-
-                    key_group = self._events_manager._group_for_event(event)
-                    if key_group is not None:
-                        await key_group._notify_listeners(event)
+                    await self._events_manager._deliver(event_response)
                 except Exception as e:
                     traceback.print_exc()
                     COH_LOG.warning("Unhandled Event Message: " + str(e))

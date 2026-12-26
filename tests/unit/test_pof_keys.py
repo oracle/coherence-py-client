@@ -116,20 +116,17 @@ async def test_event_index_uses_framed_key_not_python_equality() -> None:
     )
     first, second = ApplicationKey("x"), ApplicationKey("y")
     assert first == second
-    left, right = MagicMock(add_listener=AsyncMock()), MagicMock(add_listener=AsyncMock())
-    left.remove_listener = AsyncMock()
     listener: MapListener[Any, Any] = MapListener()
-    with patch.object(manager, "_new_key_group", side_effect=[left, right]):
+    with patch.object(manager, "_send", new_callable=AsyncMock):
         await manager._register_key_listener(listener, first)
         await manager._register_key_listener(listener, second)
+        assert len(manager._key_map) == 2
+        for obj in (first, second):
+            message = MapEventMessage(id=1, key=native.serialize_key(obj), newValue=native.serialize("value"))
+            event: MapEvent[Any, Any] = MapEvent(MagicMock(), message, native)
+            assert manager._group_for_event(event) is manager._key_map[message.key]
+            assert event.key.identifier == obj.identifier
         await manager._remove_key_listener(listener, ApplicationKey("x", 9))
-        left.remove_listener.assert_awaited_once_with(listener)
-    for obj, group in [(first, left), (second, right)]:
-        message = MapEventMessage(id=1, key=native.serialize_key(obj), newValue=native.serialize("value"))
-        event: MapEvent[Any, Any] = MapEvent(MagicMock(), message, native)
-        assert manager._group_for_event(event) is group
-        assert event.key.identifier == obj.identifier
-    manager._key_group_unsubscribed(first)
     assert set(manager._key_map) == {native.serialize_key(second)}
 
 

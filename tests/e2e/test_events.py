@@ -1,16 +1,17 @@
-# Copyright (c) 2022, 2024, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
 import asyncio
-from typing import Generic, List, TypeVar, Union, cast
+from typing import AsyncIterator, Generic, List, TypeVar, Union, cast
 
 import pytest
+import pytest_asyncio
 
-from coherence import Filters, NamedCache
+from coherence import Filters, NamedCache, Session
 from coherence.event import MapEvent, MapEventType
 from coherence.filter import Filter, LessFilter, MapEventFilter
-from tests import CountingMapListener
+from tests import CountingMapListener, session_options
 from tests.person import Person
 
 K = TypeVar("K")
@@ -18,6 +19,22 @@ K = TypeVar("K")
 
 V = TypeVar("V")
 """Generic type for cache values"""
+
+
+@pytest_asyncio.fixture(params=[0, 1], ids=["v0", "v1"])
+async def test_session(request: pytest.FixtureRequest) -> AsyncIterator[Session]:
+    options = session_options()
+    if request.param:
+        session = await Session.create(options)
+    else:
+        # The direct v0 constructor bypasses both negotiation and NameService discovery.
+        await options._resolve_ns_address()
+        session = Session(options)
+    try:
+        assert session._protocol_version == request.param
+        yield session
+    finally:
+        await session.close()
 
 
 class ValidateEvent(Generic[K, V]):

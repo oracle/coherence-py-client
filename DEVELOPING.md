@@ -120,6 +120,15 @@ invoke the POF writer on writes and reader on reads. POF to Java must invoke
 the corresponding codecs on both sides of the conversion. These measurements
 exclude Java application setup, keys, filter processing and event delivery.
 
+A separate key-listener run shares one subscription between a full and a
+lite consumer. Java inserts an Account and Python removes the lite listener
+with an equivalent key before updating the entry. The test compares the
+framed key and both event values and reports registration, update with
+delivery, and removal counters separately. It repeats the same overwrite
+after unsubscribing and with a standalone lite listener. Compare
+`update-with-event`, `update-unsubscribed` and `update-lite` for the same key
+type and protocol. Matching bytes alone do not establish pass-through.
+
 S3 exercises filtered events and explicit recovery via the generated Python
 gRPC stubs. To reproduce, use a checkout of that commit,
 Maven and the JDK selected for the release. For example, with JDK 21 and CE 26.10 run
