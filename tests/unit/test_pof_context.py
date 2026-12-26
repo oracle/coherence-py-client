@@ -2,9 +2,7 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-import json
 from dataclasses import asdict, dataclass
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -14,13 +12,15 @@ from coherence import Options, Session
 from coherence import _pof as wire
 from coherence.pof import Evolvable, PofContext, PofError, PofReader, PofWriter, UnsupportedType
 from coherence.serialization import PofSerializer
+from tests.unit.pof_manifest import load_manifest
 
-# oracle/coherence#216 S1 1.0.0. These tests also run without a checkout of the Java TCK.
-V1 = bytes.fromhex("15929c0101004e0341646101422a40")
-V2 = bytes.fromhex("15929c0102004e0341646101422a024e0345555240")
-EDITED = bytes.fromhex("15929c0102004e0341646101422b024e0345555240")
-KEY = bytes.fromhex("15919c0100004e04776573740142818080808080802040")
-CASES = json.loads((Path(__file__).parents[1] / "fixtures/portable/vectors.json").read_bytes())
+S1 = load_manifest()
+FRAMES = {vector["id"]: bytes.fromhex(vector["framedHex"]) for vector in S1["vectors"]}
+V1 = FRAMES["account-v1"]
+V2 = FRAMES[S1["evolution"]["input"]]
+EDITED = FRAMES[S1["evolution"]["expected"]]
+KEY = FRAMES["composite-key"]
+CASES = S1["portable"]
 
 
 @dataclass(slots=True, frozen=True)
@@ -70,7 +70,7 @@ def test_java_evolution() -> None:
     incoming: Account = old.deserialize(V2)
     assert incoming.data_version == 2
     assert asdict(incoming) == {"owner": "Ada", "balance": 42}
-    edited = incoming.with_changes(balance=43)
+    edited = incoming.with_changes(balance=int(S1["evolution"]["update"]["balance"]))
     assert PofSerializer(context).serialize(edited) == EDITED
     assert old.serialize(incoming) == V2
     assert new.deserialize(EDITED) == NewAccount("EUR", 43, "Ada")
@@ -155,13 +155,13 @@ def test_java_property_encodings(case: dict[str, Any]) -> None:
         values: list[Any]
 
     def write(writer: PofWriter, sample: Sample) -> None:
+        methods = {
+            "writeInt": writer.write_int32,
+            "writeLong": writer.write_int64,
+            "writeBoolean": writer.write_boolean,
+            "writeString": writer.write_string,
+        }
         for (method, index, _), value in zip(case["calls"], sample.values, strict=True):
-            methods = {
-                "writeInt": writer.write_int32,
-                "writeLong": writer.write_int64,
-                "writeBoolean": writer.write_boolean,
-                "writeString": writer.write_string,
-            }
             methods[method](index, value)
 
     def read(reader: PofReader) -> Sample:
@@ -266,6 +266,8 @@ def test_boxed_properties_and_nested_layout() -> None:
         w.write_object(1, value.flag, bool)
 
     native = PofSerializer(old_context().register(10003, Envelope, read=read, write=write))
+    # Java writeObject keeps explicit nulls, even on later properties.
+    assert wire.decode(native.serialize(Envelope(None, None))) == wire.UserType(10003, 0, ((0, None), (1, None)))
     for original in [Envelope(None, None), Envelope(Account("Ada", 42), False)]:
         assert native.deserialize(native.serialize(original)) == original
 

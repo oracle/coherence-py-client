@@ -4,8 +4,6 @@
 
 """Offline conformance with oracle/coherence#216. The checked-in Java S1 pack is mandatory."""
 
-import hashlib
-import json
 import os
 from pathlib import Path
 from typing import Any
@@ -13,19 +11,7 @@ from typing import Any
 import pytest
 
 from coherence import _pof as pof
-
-_MANIFEST = Path(__file__).resolve().parents[1] / "fixtures" / "pof" / "manifest.json"
-_SHA256 = "e34da3f1a87982cd6c6d6d7353791baed09fe8e7cf2709a1e7b6e715157bdc07"
-
-
-def load_manifest(path: Path) -> dict[str, Any]:
-    data = path.read_bytes()
-    digest = hashlib.sha256(data).hexdigest()
-    if digest != _SHA256:
-        raise ValueError(f"Unexpected S1 SHA-256 for {path}: {digest} (expected {_SHA256})")
-    manifest: dict[str, Any] = json.loads(data)
-    assert (manifest["formatVersion"], manifest["revision"]) == (1, "1.0.0")
-    return manifest
+from tests.unit.pof_manifest import MANIFEST, load_manifest
 
 
 def _nested(value: Any) -> object:
@@ -97,17 +83,19 @@ def test_manifest_pin(tmp_path: Path) -> None:
     path = tmp_path / "manifest.json"
     with pytest.raises(FileNotFoundError):
         load_manifest(path)
-    path.write_bytes(_MANIFEST.read_bytes() + b" ")
+    path.write_bytes(MANIFEST.read_bytes() + b" ")
     with pytest.raises(ValueError, match="Unexpected S1 SHA-256"):
         load_manifest(path)
 
 
 def test_java_manifest() -> None:
-    manifest = load_manifest(_MANIFEST)
+    manifest = load_manifest()
     if path := os.getenv("COHERENCE_POF_MANIFEST"):
         assert load_manifest(Path(path)) == manifest
     assert len(manifest["vectors"]) == 49
     assert len(manifest["invalid"]) == 5
+    portable = manifest["portable"]
+    assert (portable["typeId"], portable["version"], len(portable["vectors"])) == (10003, 0, 7)
     for vector in manifest["vectors"]:
         case = vector["id"]
         expected = writer_input(vector)
