@@ -18,6 +18,7 @@ from xml.etree import ElementTree as ET
 
 from coherence import Options, Session
 from coherence import _pof as pof
+from coherence.event import MapEvent, MapListener
 from coherence.serialization import proxy
 from tests.pof_types import Key, NewAccount, new_context, register_key
 from tests.unit.pof_manifest import load_manifest
@@ -60,10 +61,14 @@ async def operation(session: Session, name: str, op: str) -> str:
     return "\n".join(frames)
 
 
+def typed_keys() -> dict[str, object]:
+    return {"integer": pof.Int32(1), "long": pof.Int64(1), "boolean": True, "key": Key(2**53 + 1, "west")}
+
+
 async def exchange(session: Session, storage: Any, proxy_member: Any) -> None:
     name = "pof-" + uuid4().hex
     cache = await session.get_cache(name)
-    keys = {"integer": pof.Int32(1), "long": pof.Int64(1), "boolean": True, "key": Key(2**53 + 1, "west")}
+    keys = typed_keys()
 
     def java(kind: str, previous: str, put: str) -> None:
         frame = storage.request(f"exchange {name} {kind} {previous} {put}", "KEY")
@@ -129,6 +134,102 @@ async def exchange(session: Session, storage: Any, proxy_member: Any) -> None:
     print(f"verified typed Java/Python exchange, conditions, partial bulk and pages on v{session._protocol_version}")
 
 
+async def key_events(session: Session, storage: Any, proxy_member: Any) -> None:
+    """Measure listener registration and event payloads outside the S2 CRUD intervals."""
+    name = "pof-" + uuid4().hex
+    cache = await session.get_cache(name)
+    members = (proxy_member, storage)
+    serializer = session._serializer
+    events: asyncio.Queue[tuple[str, MapEvent[Any, Any]]] = asyncio.Queue()
+
+    def listener(label: str) -> MapListener[Any, Any]:
+        return MapListener().on_any(lambda e: events.put_nowait((label, e)))
+
+    def reset() -> None:
+        for member in members:
+            member.request("reset", "OK")
+
+    def report(operation: str, **frames: str) -> None:
+        hooks = {m.role: m.counts() for m in members}
+        print(json.dumps(dict(protocol=session._protocol_version, operation=operation, hooks=hooks, **frames)))
+
+    for kind, key in typed_keys().items():
+        # Multiple local consumers share a registration. Remove with a fresh
+        # equivalent key, retaining full delivery for the remaining consumer.
+        first, second = listener("first"), listener("second")
+        reset()
+        await cache.add_map_listener(first, key)
+        await cache.add_map_listener(second, key, lite=True)
+        report("subscribe", keyType=kind)
+        frame = storage.request(f"exchange {name} {kind} - 42", "KEY")
+        assert frame == serializer.serialize_key(key).hex()
+        received = set()
+        for _ in range(2):
+            label, event = await asyncio.wait_for(events.get(), 5)
+            received.add(label)
+            assert event.description == "insert" and event._key_bytes.hex() == frame
+            assert type(event.key) is type(key) and event.key == key
+            assert event.old is None and event.new == account(42)
+        assert received == {"first", "second"}
+        reset()
+        await cache.remove_map_listener(second, typed_keys()[kind])
+        report("remove-shared", keyType=kind)
+
+        # A same-key update bounds the negative assertion for the removed
+        # consumer. The Java application write above is outside this interval.
+        reset()
+        assert await cache.put(key, account(43)) == account(42)
+        label, event = await asyncio.wait_for(events.get(), 5)
+        assert label == "first" and event.description == "update"
+        assert type(event.key) is type(key) and event.key == key
+        assert event.old == account(42) and event.new == account(43)
+        assert event._key_bytes.hex() == frame
+        assert event._old_value_bytes == serializer.serialize(account(42))
+        assert event._new_value_bytes == serializer.serialize(account(43))
+        report(
+            "update-with-event",
+            keyType=kind,
+            key=frame,
+            old=event._old_value_bytes.hex(),
+            new=event._new_value_bytes.hex(),
+        )
+        reset()
+        await cache.remove_map_listener(first, typed_keys()[kind])
+        report("unsubscribe", keyType=kind)
+        assert events.empty()
+
+        # Measure the same overwrite with no subscription and with a
+        # standalone lite subscriber, using the same cache, key and values.
+        await cache.put(key, account(42))
+        reset()
+        assert await cache.put(key, account(43)) == account(42)
+        report("update-unsubscribed", keyType=kind, key=frame)
+        await cache.put(key, account(42))
+        reset()
+        await cache.add_map_listener(second, key, lite=True)
+        report("subscribe-lite", keyType=kind)
+        reset()
+        assert await cache.put(key, account(43)) == account(42)
+        label, event = await asyncio.wait_for(events.get(), 5)
+        assert label == "second" and event.description == "update"
+        assert type(event.key) is type(key) and event.key == key
+        assert event._key_bytes.hex() == frame
+        # Lite is a hint. Validate any values supplied and log the actual frames.
+        assert event.old in (None, account(42)) and event.new in (None, account(43))
+        report(
+            "update-lite",
+            keyType=kind,
+            key=frame,
+            old=event._old_value_bytes.hex(),
+            new=event._new_value_bytes.hex(),
+        )
+        reset()
+        await cache.remove_map_listener(second, typed_keys()[kind])
+        report("unsubscribe-lite", keyType=kind)
+        assert events.empty()
+    print(f"verified typed key listener registration, payloads and removal on v{session._protocol_version}")
+
+
 async def connect(port: str, version: int, wire: str) -> Session:
     context = new_context() if wire == "pof" else None
     if context is not None:
@@ -188,6 +289,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                             s2.measure(members, "python", f"v{version}", wire, service, invoke, core)
                         if wire == "pof":
                             runner.run(exchange(session, storage, proxy_member))
+                            runner.run(key_events(session, storage, proxy_member))
                     finally:
                         runner.run(session.close())
 
