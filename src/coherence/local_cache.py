@@ -1,4 +1,4 @@
-# Copyright (c) 2024, Oracle and/or its affiliates.
+# Copyright (c) 2024, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 from __future__ import annotations
@@ -621,10 +621,15 @@ class LocalCache(Generic[K, V]):
         Clears all the mappings in the cache.
         """
         async with self._lock:
-            self._storage = dict()
-            self._expiries = OrderedDict()
+            self._invalidate()
 
-            self.stats._memory = 0
+    def _invalidate(self) -> None:
+        # Lifecycle notifications run on the same event loop as cache operations.
+        # No local critical section suspends, so discard entries before notifying users.
+        self._storage.clear()
+        self._expiries.clear()
+        self._next_expiry = 0
+        self._stats._memory = 0
 
     async def release(self) -> None:
         """

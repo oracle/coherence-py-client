@@ -24,6 +24,7 @@ from coherence.event import MapEvent, MapListener
 from coherence.filter import MapEventFilter
 from coherence.serialization import proxy
 from tests.cache_views import cache_views
+from tests.near_lifecycle import near_lifecycle
 from tests.pof_controls import verify_controls
 from tests.pof_listeners import view_events
 from tests.pof_types import Key, NewAccount, new_context, register_key
@@ -464,6 +465,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                                 runner.run(view_recovery(session, writer, service))
                                 if version == 1 and wire == "json":
                                     runner.run(view_recovery(session, writer, service, near=True))
+                                    runner.run(near_lifecycle(session, writer, service))
                                 if wire == "pof":
                                     runner.run(view_events(session, writer, service))
                             runner.run(periodic_and_session_close(session, writer))

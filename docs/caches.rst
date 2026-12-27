@@ -1,5 +1,5 @@
 ..
-   Copyright (c) 2022, 2024, Oracle and/or its affiliates.
+   Copyright (c) 2022, 2026, Oracle and/or its affiliates.
    Licensed under the Universal Permissive License v 1.0 as shown at
    https://oss.oracle.com/licenses/upl.
 
@@ -33,16 +33,29 @@ Here are some examples:
 Near Caches
 ===========
 
-Near caches are a local cache within the `NamedMap` or `NamedCache`
-that will store entries as they are obtained from the remote cache.  By doing
-so, it is possible to reduce the number of remote calls made to the Coherence
-cluster by returning the locally cached value.  This local cache also
-ensures updates made to, or removal of, an entry are properly
-reflected thus ensuring stale data isn't mistakenly returned.
+A near cache stores entries locally after a read. The Python client uses
+a full listener to refresh resident values on update and remove them on
+delete. Entries that have never been read stay out of the near cache.
 
-.. note::
-  Near caching will only work with Coherence CE `25.03` or later.  Attempting
-  to use near caching features with older versions will have no effect.
+Near caching requires the v1 protocol and JSON serialization. With v0,
+near-cache options have no effect. POF clients reject near-cache options.
+When requesting the same cache again from a session, reuse the same
+configuration, including the default expiry and near-cache options.
+Conflicting options raise ``ValueError``.
+
+A truncate notification clears local entries before public lifecycle
+callbacks run. On a detected listener gap the client immediately clears
+the near cache and waits for the subscription to be acknowledged again.
+Reads started during the gap bypass local lookup and storage even if they
+resume after recovery. A reply from an older generation may reach its
+original caller, but cannot repopulate the near cache. Releasing or
+destroying a cache or closing its session discards its local entries.
+
+The existing statistics object keeps cumulative counters across these
+clears. Resident size and bytes drop to zero. Reads that bypass local
+lookup do not count as hits or misses. Changes on another client can
+precede their notifications, so a local read may temporarily lag the
+backing cache.
 
 A near cache is configured via `NearCacheOptions` which provides several
 options for controlling how entries will be cached locally.
