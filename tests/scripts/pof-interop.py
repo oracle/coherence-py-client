@@ -25,6 +25,8 @@ from coherence.filter import MapEventFilter
 from coherence.serialization import proxy
 from tests import pof_frames
 from tests.cache_views import cache_views
+from tests.conformance import matrix
+from tests.conformance.overlap import overlap
 from tests.near_fills import near_fills
 from tests.near_invalidation import java_writer, near_invalidation
 from tests.near_lifecycle import near_lifecycle
@@ -507,6 +509,8 @@ def run(fixtures: Path, classpath: Path) -> None:
                                 runner.run(subscription_recovery(session, writer, service))
                                 runner.run(repair_queries(session, writer, service))
                                 runner.run(cache_views(session, writer, service))
+                                for near in (False, True):
+                                    runner.run(overlap(session, writer, service, near, core))
                                 runner.run(view_recovery(session, writer, service))
                                 if version == 1 and wire == "json":
                                     runner.run(view_recovery(session, writer, service, near=True))
@@ -519,6 +523,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                             runner.run(writer.close())
                     finally:
                         runner.run(session.close())
+            runner.run(matrix.run(storage, port, core))
 
 
 if __name__ == "__main__":

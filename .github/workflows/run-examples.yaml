@@ -76,7 +76,7 @@ jobs:
         shell: bash
         run: |
           cd examples
-          for file in *.py; do
+          for file in *.py views/live_scores.py; do
             echo "Run example ${file}"
             COHERENCE_CLIENT_REQUEST_TIMEOUT=180.0 poetry run python3 $file
             echo "==== Done running example ${file} ======"

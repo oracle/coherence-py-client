@@ -12,7 +12,16 @@ from coherence import Options, Session
 from coherence import _pof as wire
 from coherence.pof import Evolvable, PofContext, PofError, PofReader, PofWriter, UnsupportedType
 from coherence.serialization import PofSerializer
-from tests.pof_types import Key, NewAccount, new_context, register_key
+from tests.pof_types import (
+    Account,
+    Key,
+    NewAccount,
+    new_context,
+    old_context,
+    read_account,
+    register_key,
+    write_account,
+)
 from tests.unit.pof_manifest import load_manifest
 
 S1 = load_manifest()
@@ -22,25 +31,6 @@ V2 = FRAMES[S1["evolution"]["input"]]
 EDITED = FRAMES[S1["evolution"]["expected"]]
 KEY = FRAMES["composite-key"]
 CASES = S1["portable"]
-
-
-@dataclass(slots=True, frozen=True)
-class Account(Evolvable):
-    owner: str | None
-    balance: int
-
-
-def read_account(reader: PofReader) -> Account:
-    return Account(reader.read_string(0), reader.read_int64(1))
-
-
-def write_account(writer: PofWriter, account: Account) -> None:
-    writer.write_string(0, account.owner)
-    writer.write_int64(1, account.balance)
-
-
-def old_context() -> PofContext:
-    return PofContext().register(10002, Account, version=1, read=read_account, write=write_account)
 
 
 def test_java_evolution() -> None:

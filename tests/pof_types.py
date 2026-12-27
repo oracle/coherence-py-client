@@ -41,3 +41,22 @@ def register_key(context: PofContext) -> None:
         writer.write_int64(1, key.id)
 
     context.register(10001, Key, read=lambda r: Key(tenant=r.read_string(0), id=r.read_int64(1)), write=write)
+
+
+@dataclass(slots=True, frozen=True)
+class Account(Evolvable):
+    owner: str | None
+    balance: int
+
+
+def read_account(reader: PofReader) -> Account:
+    return Account(reader.read_string(0), reader.read_int64(1))
+
+
+def write_account(writer: PofWriter, account: Account) -> None:
+    writer.write_string(0, account.owner)
+    writer.write_int64(1, account.balance)
+
+
+def old_context() -> PofContext:
+    return PofContext().register(10002, Account, version=1, read=read_account, write=write_account)

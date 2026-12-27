@@ -29,6 +29,20 @@ public final class TypedMember {
             return "INTEROP RECOVERY " + new RecoveryCommands(factory).execute(line);
         }
         String[] args = line.split(" ");
+        if (args[0].equals("s4") && args[1].matches("(pof|java)-s4-[a-f0-9-]+")) {
+            NamedCache<String, Object> cache = factory.ensureCache(args[1], TypedMember.class.getClassLoader());
+            Object result = switch (args[2]) {
+                case "put" -> cache.put("k", Integer.valueOf(args[3]));
+                case "remove" -> cache.remove("k");
+                case "get" -> cache.get("k");
+                case "readAccount" -> {
+                    Account value = (Account) cache.get("a");
+                    yield value.getOwner() + " " + value.getBalance() + " " + value.getCurrency();
+                }
+                default -> throw new IllegalArgumentException(line);
+            };
+            return "INTEROP S4 " + result;
+        }
         if (args.length != 5 || !args[1].startsWith("pof-")) {
             throw new IllegalArgumentException(line);
         }
