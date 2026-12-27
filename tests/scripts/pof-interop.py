@@ -29,6 +29,7 @@ from tests.pof_listeners import view_events
 from tests.pof_types import Key, NewAccount, new_context, register_key
 from tests.repair_queries import repair_queries
 from tests.unit.pof_manifest import load_manifest
+from tests.view_recovery import periodic_and_session_close, view_recovery
 
 
 def account(balance: int) -> NewAccount:
@@ -460,8 +461,12 @@ def run(fixtures: Path, classpath: Path) -> None:
                                 runner.run(subscription_recovery(session, writer, service))
                                 runner.run(repair_queries(session, writer, service))
                                 runner.run(cache_views(session, writer, service))
+                                runner.run(view_recovery(session, writer, service))
+                                if version == 1 and wire == "json":
+                                    runner.run(view_recovery(session, writer, service, near=True))
                                 if wire == "pof":
                                     runner.run(view_events(session, writer, service))
+                            runner.run(periodic_and_session_close(session, writer))
                         finally:
                             runner.run(writer.close())
                     finally:

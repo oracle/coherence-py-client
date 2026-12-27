@@ -7,11 +7,14 @@
 from __future__ import annotations
 
 import asyncio
+import math
 from contextvars import Context
 from copy import deepcopy
+from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Generic, TypeVar
 
+from ._repair import RepairQuery, ViewCapacityError
 from .entry import MapEntry
 from .event import MapEvent, MapLifecycleEvent, _InternalListener, _MapEventsManager
 from .filter import Filter
@@ -28,24 +31,69 @@ class ViewStatus(StrEnum):
 
     STARTING = "starting"
     READY = "ready"
+    RECOVERING = "recovering"
     FAILED = "failed"
     CLOSED = "closed"
+
+
+@dataclass(frozen=True, slots=True)
+class ViewMetrics:
+    """Point-in-time counts. Resident sizes cover published data only."""
+
+    status: ViewStatus
+    generation: int
+    resident_entries: int
+    resident_bytes: int
+    pending_keys: int
+    pending_bytes: int
+    queue_high_water: int
+    resync_count: int
+    last_error: str | None
 
 
 class CacheView(Generic[K, V]):
     """A read-only, eventually consistent result created with :meth:`NamedMap.view`.
 
     Reads use the last published image while changes are rechecked on the server.
-    A lost subscription, truncate, failed query or capacity breach invalidates the
-    view. Close it and open a fresh view to obtain a new image.
+    Detected gaps, truncation and pending work overflow suspend reads until a fresh
+    result is available. Capacity or exhausted recovery failures are terminal.
     """
 
-    def __init__(self, cache: NamedMap[K, V], predicate: Filter, *, max_entries: int, max_dirty_keys: int):
-        from ._repair import RepairQuery
+    _MAX_ATTEMPTS = 5
+    _MAX_ROUNDS = 64
 
-        if type(max_entries) is not int or type(max_dirty_keys) is not int:
-            raise ValueError("View limits must be integers")
-        self._query = RepairQuery(cache, predicate, max_entries=max_entries, max_dirty_keys=max_dirty_keys)
+    def __init__(
+        self,
+        cache: NamedMap[K, V],
+        predicate: Filter,
+        *,
+        max_entries: int,
+        max_dirty_keys: int,
+        max_bytes: int = 64 * 1024 * 1024,
+        max_pending_bytes: int = 8 * 1024 * 1024,
+        recovery_timeout_seconds: float = 30.0,
+        verify_interval_seconds: float = 0,
+    ) -> None:
+        for limit in (max_entries, max_dirty_keys, max_bytes, max_pending_bytes):
+            if type(limit) is not int or limit < 1:
+                raise ValueError("View limits must be positive integers")
+        for seconds in (recovery_timeout_seconds, verify_interval_seconds):
+            if type(seconds) not in (float, int) or not math.isfinite(seconds) or seconds < 0:
+                raise ValueError("View timeout and interval must be finite nonnegative seconds")
+        if not recovery_timeout_seconds:
+            raise ValueError("View recovery timeout must be positive")
+        self._query = RepairQuery(
+            cache,
+            predicate,
+            max_entries=max_entries,
+            max_dirty_keys=max_dirty_keys,
+            max_bytes=max_bytes,
+            reserve_pending=self._reserve,
+        )
+        self._max_bytes = max_bytes
+        self._max_pending_bytes = max_pending_bytes
+        self._recovery_timeout = recovery_timeout_seconds
+        self._interval = verify_interval_seconds
         self._manager: _MapEventsManager[K, V] = cache._events_manager
         self._remove = self._query.remove_filter
         self._upsert = self._query.upsert_filter
@@ -59,7 +107,16 @@ class CacheView(Generic[K, V]):
         self._changed = asyncio.Event()
         self._started = asyncio.Event()
         self._worker: asyncio.Task[None] | None = None
-        self._generation = -1
+        self._operation: asyncio.Task[None] | None = None
+        self._generation = 1
+        self._stream_generation = -1
+        self._accepting = True
+        self._resident_bytes = 0
+        self._pending_bytes = 0
+        self._high_water = 0
+        self._resyncs = 0
+        self._last_error: str | None = None
+        self._verify_at: float | None = None
 
     async def _start(self) -> CacheView[K, V]:
         # A caller's request_timeout covers bootstrap only, never later background work.
@@ -77,17 +134,40 @@ class CacheView(Generic[K, V]):
         """The current availability of the local image."""
         return self._status
 
+    @property
+    def ready(self) -> bool:
+        """Whether a complete image is currently available."""
+        return self._status == ViewStatus.READY
+
+    @property
+    def metrics(self) -> ViewMetrics:
+        """Return an immutable snapshot, including the lifetime peak of distinct pending keys."""
+        return ViewMetrics(
+            self._status,
+            self._generation,
+            len(self._image),
+            self._resident_bytes,
+            len(self._dirty) + len(self._checking),
+            self._pending_bytes,
+            self._high_water,
+            self._resyncs,
+            self._last_error,
+        )
+
     def _require_ready(self) -> None:
+        if self._status == ViewStatus.RECOVERING:
+            raise ConnectionError("View is recovering")
         if self._error is not None:
-            raise self._error
+            raise self._error.with_traceback(None)
         if self._status != ViewStatus.READY:
             raise RuntimeError(f"View is {self._status}")
 
     async def wait_ready(self) -> None:
-        """Wait for a complete initial result or raise the cause of failure."""
+        """Wait for a complete result after startup or recovery, or raise a terminal failure."""
         if self._worker is None and self._status == ViewStatus.STARTING:
             raise RuntimeError("Create a view with await cache.view(predicate)")
-        await self._started.wait()
+        while self._status in (ViewStatus.STARTING, ViewStatus.RECOVERING):
+            await self._started.wait()
         self._require_ready()
 
     async def get(self, key: K) -> V | None:
@@ -117,14 +197,25 @@ class CacheView(Generic[K, V]):
     async def __aexit__(self, *args: object) -> None:
         await self.close()
 
+    def _withdraw(self) -> None:
+        self._accepting = False
+        self._image = {}
+        self._resident_bytes = 0
+        self._checking.clear()
+        self._dirty.clear()
+        self._pending_bytes = 0
+
     def _stop(self, error: Exception | None) -> None:
-        if self._status in (ViewStatus.STARTING, ViewStatus.READY):
-            self._status = ViewStatus.FAILED if error else ViewStatus.CLOSED
-            self._error = error
-            self._image = {}
-            self._started.set()
-            if self._worker is not None and self._worker is not asyncio.current_task():
-                self._worker.cancel()
+        if self._status in (ViewStatus.FAILED, ViewStatus.CLOSED):
+            return
+        self._status = ViewStatus.FAILED if error else ViewStatus.CLOSED
+        self._error = error.with_traceback(None) if error is not None else None
+        if error is not None:
+            self._last_error = str(error) or type(error).__name__
+        self._withdraw()
+        self._started.set()
+        if self._worker is not None and self._worker is not asyncio.current_task():
+            self._worker.cancel()
 
     async def close(self) -> None:
         """Detach this view and leave the source cache and other listeners open."""
@@ -137,50 +228,189 @@ class CacheView(Generic[K, V]):
         self._status = ViewStatus.CLOSED
         self._error = None
 
+    def _retire(self, error: Exception | None) -> None:
+        """Fence pending results before any other task can observe the gap."""
+        if self._status == ViewStatus.STARTING:
+            self._stop(error)
+            return
+        if self._status in (ViewStatus.CLOSED, ViewStatus.FAILED):
+            return
+        if error is not None:
+            self._last_error = str(error) or type(error).__name__
+        if not self._accepting:
+            return  # Already waiting for the shared listener manager to restore all routes.
+        self._generation += 1
+        self._status = ViewStatus.RECOVERING
+        self._started.clear()
+        self._withdraw()
+        self._changed.set()
+        if self._operation is not None and self._operation is not asyncio.current_task():
+            self._operation.cancel()
+
     def _gap(self) -> None:
-        self._stop(ConnectionError("View subscription interrupted"))
+        if self._manager._closed:
+            self._stop(None)
+        else:
+            self._retire(ConnectionError("View subscription interrupted"))
 
     def _truncate(self, name: str) -> None:
-        self._stop(ConnectionError("Source cache truncated"))
+        self._retire(ConnectionError("Source cache truncated"))
+
+    def _reserve(self, size: int) -> None:
+        if self._pending_bytes + size > self._max_pending_bytes:
+            raise BufferError("Pending view byte limit exceeded")
+        self._pending_bytes += size
 
     def _mark(self, event: MapEvent[K, V]) -> None:
-        # Runs on the reader. Payloads can be lite, duplicated or delayed.
-        if self._status not in (ViewStatus.STARTING, ViewStatus.READY):
+        # A delayed update or lite delete cannot prove current membership. Record only
+        # the key on the reader. The worker rechecks it using the original predicate.
+        if not self._accepting:
             return
         try:
             key, identity = self._query.event_key(event._key_bytes)
-            # A later change supersedes the pending answer for this identity.
-            self._checking.pop(identity, None)
-            if identity not in self._dirty and len(self._dirty) + len(self._checking) >= self._max_dirty_keys:
-                raise BufferError("Dirty key limit exceeded")
+            if identity in self._dirty:
+                return
+            if identity in self._checking:
+                del self._checking[identity]  # Supersede this answer, retaining its key reservation.
+            else:
+                if len(self._dirty) + len(self._checking) >= self._max_dirty_keys:
+                    raise BufferError("Dirty key limit exceeded")
+                self._reserve(len(identity))
             self._dirty[identity] = key
+            self._high_water = max(self._high_water, len(self._dirty) + len(self._checking))
             self._changed.set()
+        except BufferError as error:
+            self._retire(error)
         except Exception as error:
             self._stop(error)
 
-    def _check_generation(self) -> None:
-        if self._manager._generation != self._generation or self._manager._closed:
-            raise ConnectionError("View subscription interrupted")
-        if self._status not in (ViewStatus.STARTING, ViewStatus.READY):
+    def _check_generation(self, generation: int, deadline: float) -> None:
+        if generation != self._generation or self._manager._generation != self._stream_generation:
+            raise ConnectionError("View generation retired")
+        if not self._accepting or self._manager._closed:
             raise asyncio.CancelledError
+        if asyncio.get_running_loop().time() >= deadline:
+            raise TimeoutError("View synchronization timed out")
 
-    async def _reconcile(self, image: dict[bytes, MapEntry[K, V]]) -> None:
+    def _apply_batch(self, image: dict[bytes, MapEntry[K, V]], size: int, matches: dict[bytes, MapEntry[K, V]]) -> int:
+        # _mark removed keys changed during any chunk. Count only the clean answers,
+        # including removals, before publishing anything. Never copy the full live image.
+        count = len(image)
+        for identity in self._checking:
+            old = image.get(identity)
+            if old is not None:
+                count -= 1
+                size -= len(identity) + old._value_size
+            if identity in matches:
+                count += 1
+                size += len(identity) + matches[identity]._value_size
+        if count > self._max_entries:
+            raise ViewCapacityError("View entry limit exceeded")
+        if size > self._max_bytes:
+            raise ViewCapacityError("View byte limit exceeded")
+
+        # No await between validation and publication. During a reload this image is private.
+        for identity in self._checking:
+            if identity in matches:
+                image[identity] = matches[identity]
+            else:
+                image.pop(identity, None)
+        if self.ready:
+            self._resident_bytes = size
+        return size
+
+    async def _reconcile(self, image: dict[bytes, MapEntry[K, V]], size: int, generation: int, deadline: float) -> int:
+        rounds = 0
         while self._dirty:
+            rounds += 1
+            if rounds > self._MAX_ROUNDS:
+                raise BufferError("View overloaded by sustained changes")
             self._checking, self._dirty = self._dirty, {}
             matches: dict[bytes, MapEntry[K, V]] = {}
             for batch in self._query.batches(self._checking.values()):
                 matches.update(await self._query.read(batch))
-                self._check_generation()
-            # _mark removed keys changed during the read. Only apply clean answers.
-            for identity in self._checking:
-                image.pop(identity, None)
-            for identity in self._checking:
-                if identity in matches:
-                    if len(image) >= self._max_entries:
-                        raise BufferError("View entry limit exceeded")
-                    image[identity] = matches[identity]
+                self._check_generation(generation, deadline)
+            size = self._apply_batch(image, size, matches)
             self._checking.clear()
+            matches.clear()
+            self._pending_bytes = sum(map(len, self._dirty))
         self._changed.clear()
+        return size
+
+    async def _refresh(self, full: bool, deadline: float) -> None:
+        generation = self._generation
+        if full:
+            # The cache manager restores the shared routes and waits for both acknowledgements.
+            # Reuse them so an equivalent sibling stays attached.
+            await self._manager._wait_ready()
+            self._stream_generation = self._manager._generation
+            self._accepting = True
+            updated = await self._query.read()
+            self._check_generation(generation, deadline)
+            size = sum(len(k) + entry._value_size for k, entry in updated.items())
+        else:
+            updated = self._image
+            size = self._resident_bytes
+        size = await self._reconcile(updated, size, generation, deadline)
+        self._check_generation(generation, deadline)
+        self._image, self._resident_bytes = updated, size
+        if full:
+            if self._status == ViewStatus.RECOVERING:
+                self._resyncs += 1
+            self._status = ViewStatus.READY
+            self._verify_at = asyncio.get_running_loop().time() + self._interval if self._interval else None
+            self._started.set()
+
+    async def _attempt(self, full: bool, deadline: float) -> None:
+        # Interrupt just the read on a reset. Closing the view cancels the owning worker too.
+        self._operation = asyncio.create_task(self._refresh(full, deadline))
+        try:
+            await self._operation
+        except asyncio.CancelledError:
+            if self._worker is None or self._worker.cancelling():
+                raise
+            if self._accepting:
+                self._retire(ConnectionError("View query cancelled"))
+        except ViewCapacityError:
+            raise
+        except Exception as error:
+            self._retire(error)
+        finally:
+            self._operation = None
+
+    async def _recover(self) -> None:
+        deadline = asyncio.get_running_loop().time() + self._recovery_timeout
+        async with asyncio.timeout_at(deadline):
+            for attempt in range(self._MAX_ATTEMPTS):
+                if attempt:
+                    await asyncio.sleep(0.1 * 2 ** (attempt - 1))
+                await self._attempt(True, deadline)
+                if self._status != ViewStatus.RECOVERING:
+                    return
+        raise ConnectionError(f"View recovery exhausted: {self._last_error}")
+
+    async def _maintain(self) -> None:
+        loop = asyncio.get_running_loop()
+        while self._status in (ViewStatus.READY, ViewStatus.RECOVERING):
+            if self._status == ViewStatus.RECOVERING:
+                await self._recover()
+                continue
+            if self._verify_at is not None and loop.time() >= self._verify_at:
+                self._retire(None)
+                continue
+            try:
+                async with asyncio.timeout_at(self._verify_at):
+                    await self._changed.wait()
+            except TimeoutError:
+                self._retire(None)
+                continue
+            if self.ready:
+                deadline = loop.time() + self._manager._timeout()
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        await self._attempt(False, deadline)
+                except TimeoutError:
+                    self._retire(TimeoutError("Live view repair timed out"))
 
     async def _run(self, timeout: float) -> None:
         manager = self._manager
@@ -191,27 +421,12 @@ class CacheView(Generic[K, V]):
             deadline = asyncio.get_running_loop().time() + timeout
             async with asyncio.timeout_at(deadline):
                 await manager._wait_ready()
-                self._generation = manager._generation
                 manager._gap_handlers.add(self._gap)
                 manager._emitter.on(truncated, self._truncate)
                 await manager._register_filter_listener(listener, remove, lite=True)
                 await manager._register_filter_listener(listener, upsert, lite=False)
-                updated = await self._query.read()
-                await self._reconcile(updated)
-                self._check_generation()
-                if asyncio.get_running_loop().time() >= deadline:
-                    raise TimeoutError
-                self._image = updated
-                self._status = ViewStatus.READY
-                self._started.set()
-
-            while True:
-                await self._changed.wait()
-                async with asyncio.timeout(manager._timeout()):
-                    updated = self._image.copy()
-                    await self._reconcile(updated)
-                    self._check_generation()
-                    self._image = updated
+                await self._refresh(True, deadline)
+            await self._maintain()
         except asyncio.CancelledError:
             self._stop(ConnectionError("View worker cancelled"))
             raise

@@ -286,15 +286,36 @@ class NamedMap(abc.ABC, Generic[K, V]):
     _events_manager: _MapEventsManager[K, V]
 
     async def view(
-        self, predicate: Filter, *, max_entries: int = 10_000, max_dirty_keys: int = 1_000
+        self,
+        predicate: Filter,
+        *,
+        max_entries: int = 10_000,
+        max_dirty_keys: int = 1_000,
+        max_bytes: int = 64 * 1024 * 1024,
+        max_pending_bytes: int = 8 * 1024 * 1024,
+        recovery_timeout_seconds: float = 30.0,
+        verify_interval_seconds: float = 0,
     ) -> CacheView[K, V]:
         """Open a read-only local view after subscribing and reconciling all matching entries.
 
-        The predicate must be a deterministic value filter. Both limits are positive and
-        exceeding either raises BufferError. Close the view when finished, or use
-        ``async with await cache.view(predicate) as view``. The source cache stays open.
+        Use a deterministic value filter. max_entries and max_bytes bound the complete
+        result. max_dirty_keys and max_pending_bytes bound work queued for repair.
+        Recovery has one deadline across all attempts. A positive verify_interval_seconds
+        enables periodic reloads, which temporarily suspend reads. Zero disables them.
+
+        Close the view when finished, or use ``async with await cache.view(predicate) as view``.
+        The source cache stays open.
         """
-        view = CacheView(self, predicate, max_entries=max_entries, max_dirty_keys=max_dirty_keys)
+        view = CacheView(
+            self,
+            predicate,
+            max_entries=max_entries,
+            max_dirty_keys=max_dirty_keys,
+            max_bytes=max_bytes,
+            max_pending_bytes=max_pending_bytes,
+            recovery_timeout_seconds=recovery_timeout_seconds,
+            verify_interval_seconds=verify_interval_seconds,
+        )
         return await view._start()
 
     @property
