@@ -16,6 +16,8 @@
    entryprocessing
    events
    serialization
+   pof-support
+   pof-profile
    api_reference
 
 .. include:: ../README.md

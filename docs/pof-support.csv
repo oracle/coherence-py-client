@@ -1,0 +1,36 @@
+API,Members,v0,v1,Boundary
+Serializer,json,Yes,Yes,Default. Server aliases and policies still apply.
+Serializer,pof,Yes,Yes,Opt in per session. Supply a PofContext for registered models.
+NamedMap,name session options active destroyed released,Yes,Yes,Local handle metadata
+NamedMap,get get_or_default get_all,Yes,Yes,Typed results. Only returned keys appear in bulk reads.
+NamedMap,put put_if_absent put_all replace remove,Yes,Yes,Previous value or None for single writes. No bulk result.
+NamedMap,remove_mapping replace_mapping,Yes,Yes,Boolean condition result
+NamedMap,contains_key contains_value is_empty is_ready size,Yes,Yes,Boolean or integer metadata. is_ready requires proxy support.
+NamedMap,entries keys values,Yes,Yes,Unfiltered paging or query stream. See sorting restrictions below.
+NamedMap,invoke invoke_all,Yes,Yes,Only mapped processors with decodable results
+NamedMap,aggregate,Yes,Yes,Count returns Int32
+NamedMap,add_index remove_index,Yes,Yes,Mapped extractor and optional comparator on add
+NamedMap,add_map_listener remove_map_listener on,Yes,Yes,Typed events or lifecycle callbacks. Lite values may be omitted.
+NamedMap,view,Yes,Yes,Read-only CacheView with supported predicates
+NamedMap,near_cache_stats,Yes,Yes,POF invalidate mode only
+NamedMap,clear truncate release destroy,Yes,Yes,No value result
+NamedMap,encoded,Yes,Yes,POF-only value facade
+NamedCache,put put_if_absent,Yes,Yes,Default expiry. See TTL restrictions below.
+Expiry,put with TTL,Yes,Yes,One TTL per call
+Expiry,put_all with nonzero TTL,Yes,Blocked,One TTL for the batch on v0. Rejected locally on v1.
+Expiry,put_if_absent with TTL,Yes,Blocked,Affected v1 proxies may ignore the TTL.
+EncodedCache,get put get_all put_all,Yes,Yes,Typed keys and owned PofFrame values only
+Filters,always never present equals not_equals greater greater_equals less less_equals,Wire,Wire,Box numeric operands
+Filters,is_none is_not_none is_in between all any negate,Wire,Wire,Also Filter.And Or Xor
+Filters,for_keys,Wire,Wire,Outermost entries/keys/values query only
+Filters,event,Wire,Wire,MapEventFilter on listeners
+Filters,contains contains_all contains_any array_contains array_contains_all array_contains_any like regex,Excluded,Excluded,See #350
+Extractors,identity extract,Wire,Wire,Identity and parameterless universal or chained extractors
+Processors,extract,Wire,Wire,Identity or supported extractor
+Processors,conditional_put conditional_put_all conditional_remove versioned_put versioned_put_all,Excluded,Excluded,See #352
+Processors,increment multiply update invoke_accessor invoke_mutator nop preload script touch,Excluded,Excluded,See #352
+Aggregators,count,Wire,Wire,Integer result
+Aggregators,max min sum average distinct top group_by priority script record reduce,Excluded,Excluded,See #351
+Comparators,SafeComparator InverseComparator ExtractorComparator,Wire,Wire,Query ordering depends on proxy fix #228
+Ordering,sorted query on older proxies,Blocked,Blocked,v0 binary comparisons or extraction failure. v1 unordered on matching POF.
+AI,SimilaritySearch BinaryQuantIndex HnswIndex,Excluded,Excluded,See #353

@@ -1,0 +1,157 @@
+..
+   Copyright (c) 2026, Oracle and/or its affiliates.
+   Licensed under the Universal Permissive License v 1.0 as shown at
+   https://oss.oracle.com/licenses/upl.
+
+POF compatibility and migration
+===============================
+
+Use JSON for existing sessions and select POF explicitly on a new session.
+The client uses typed keys in both the native POF API and the encoded value
+API. The proxy's storage format determines whether a server-side conversion
+is needed. See :doc:`pof-profile` for the measured conversion counts.
+
+Protocol support
+----------------
+
+The table covers the experimental POF API. The serializer rows also identify
+the default JSON path. **Yes** means the path is exercised with this protocol.
+**Wire** means the client has a Java-verified encoding. The server must still
+support that operation, property and result type. **Excluded** means request
+construction raises ``UnsupportedType`` for POF. **Blocked** indicates a
+known server limitation. No request switches to JSON
+to handle an unsupported type.
+
+.. csv-table::
+   :file: pof-support.csv
+   :header-rows: 1
+   :widths: 16 33 10 10 31
+
+The live matrix uses separate storage and proxy JVMs on CE 14.1.2-0-10,
+15.1.1-0-6, 26.1.0-0-0, 26.10 and 27.01-SNAPSHOT (builds 64 and 66).
+CE 14.1.1 is a container startup check only. The tests select each protocol
+independently. Applications should use ``Session.create`` for negotiation.
+An unimplemented v1 handshake permits v0. A rejected POF handshake fails.
+Unknown serializer names and a POF context on a JSON session raise
+``ValueError``. Java serialization is a storage option in this matrix.
+
+Result and control limits
+-------------------------
+
+* Reads and previous-value results use the selected serializer. Typed null
+  and a miss can both produce ``None``. Use ``get_or_default`` with a unique
+  default to distinguish them on a read. A miss is absent from bulk results.
+  Entries and bulk processor results carry a key and value in ``MapEntry``.
+  Query keys and values produce individual items. Use ``by_page=True`` for
+  unfiltered traversal. A filter or comparator selects a query stream.
+* Encoded reads bypass the front cache. A stored null is a ``PofFrame``
+  containing ``15 64``. On the converting v1 path, a first insert can also
+  return this frame for the previous value. Never infer prior membership
+  from that response. The facade exposes only the four methods above. A JSON handle rejects
+  ``encoded()`` with ``OperationNotSupportedError``.
+  Full listeners and views on the handle prevent encoded writes. Events
+  use the parent serializer.
+* ``Processors.extract`` returns the extracted POF type. In the fixture,
+  Account.balance yields ``Int64`` and ``Aggregators.count`` yields ``Int32``.
+  Use explicit numeric widths for operands. Refer to :ref:`native-pof` for
+  scalar, collection, portable record and key constraints. Unknown codecs,
+  reserved control IDs supplied as application objects and unsupported nested
+  controls fail locally.
+* A single ``put`` supports expiry on both protocols. On the five CE lines,
+  a v1 bulk write with a positive TTL could store nulls while reporting
+  success. Presence and expiry checks alone missed the corruption. The
+  client rejects **all nonzero v1 bulk TTLs**, including -1, before sending
+  any format. Default bulk writes remain available. See
+  `Java #234 <https://github.com/oracle/coherence/issues/234>`_.
+  The v0 tests verified the stored values as well as expiry.
+* Treat expiry on ``put_if_absent`` separately. On CE 26.10 and build 66,
+  the v1 server accepted a 1,300 ms TTL and the entry was still present
+  after 2,300 ms. The same entry expired on v0. Do not rely on conditional
+  write expiry on affected v1 proxies. See
+  `Java #235 <https://github.com/oracle/coherence/issues/235>`_.
+* A comparator requires a filter. Use ``Filters.always()`` for all rows.
+  **Blocked on older proxies** — v0 may compare binary bytes or reject
+  property extraction, and v1 may return unsorted rows on matching POF
+  storage. Deploy a server containing the
+  `Java sorting fix <https://github.com/oracle/coherence/issues/228#issuecomment-8105830584>`_
+  before relying on order. Build 66 predates it. The client preserves the
+  returned order and cannot detect a silently unordered result.
+* ``Filters.for_keys`` is valid only as the outer query filter.
+  ``MapEventFilter`` is for subscriptions. In a continuous view the predicate
+  is the underlying membership condition. The view constructs both event
+  masks and owns its subscriptions.
+* Unsupported extensions include ``PredicateFilter``, parameterized and
+  multi-extractors (`#350 <https://github.com/oracle/coherence-py-client/issues/350>`_),
+  composite aggregators and grouped, reduced or recorded results
+  (`#351 <https://github.com/oracle/coherence-py-client/issues/351>`_),
+  processor composition, conditional wrappers, manipulators and updaters
+  (`#352 <https://github.com/oracle/coherence-py-client/issues/352>`_),
+  and similarity search, vectors, distance algorithms, document chunks,
+  indexes and ``QueryResult`` (`#353 <https://github.com/oracle/coherence-py-client/issues/353>`_).
+  Existing JSON support remains subject to server aliases and policy.
+
+Move one cache from JSON to POF
+-------------------------------
+
+Start with a disposable cache in a scope configured on the server. The S2
+fixture uses the default scope, a POF-backed cache named ``pof-...``, the
+JSON alias ``account`` and Java type 10002 version 2. Its Python model
+defines field indexes independently of declaration order.
+
+.. literalinclude:: ../tests/pof_types.py
+   :language: python
+   :start-at: from dataclasses import dataclass
+   :end-before: @dataclass(frozen=True)
+
+The following check writes a new key. Run it with one writer, using a fresh
+cache name. Pass the same server scope to both sessions. Register the JSON
+alias once when the application starts.
+
+.. code-block:: python
+
+    from coherence import Options, Session
+    from coherence.serialization import proxy
+
+    proxy("account")(NewAccount)
+
+    async def check_rollout(address, scope, fresh_name):
+        old = await Session.create(Options(address=address, scope=scope))
+        try:
+            options = Options(
+                address=address, scope=scope, ser_format="pof", pof_context=new_context()
+            )
+            native = await Session.create(options)
+            try:
+                legacy = await old.get_cache(fresh_name)
+                typed = await native.get_cache(fresh_name)
+                first = NewAccount("EUR", 42, "Ada")
+                second = NewAccount("EUR", 43, "Ada")
+                await legacy.put("a", first)
+                assert await typed.get("a") == first
+                previous = await typed.put("a", second)
+                assert previous == first
+                assert await legacy.get("a") == second
+                assert await typed.size() == 1
+            finally:
+                await native.close()
+        finally:
+            await old.close()
+
+.. warning::
+
+   Check each application shape separately. On CE 26.10 and 27.01 build 66,
+   a JSON write of ``[1, 2]`` to POF storage succeeded but the proxy could
+   not convert the stored list back to JSON. In this case v0 bulk reads
+   omitted an existing key, v1 reported an error, and full listeners could
+   miss the invalidation needed by a shared near cache. Overwrites and
+   removes could commit even though the caller received an error. Verify
+   the stored state before retrying. See
+   `Java #233 <https://github.com/oracle/coherence/issues/233>`_.
+
+For a production rollout, verify the key schema and partition identity
+first. Start with a read-only comparison, then enable a small set of
+writers. Retain the JSON session as a rollback path only for types with
+lossless mappings in both directions. A JSON rewrite can discard future
+portable properties. Test version changes using the evolvable model in
+:doc:`serialization`. A serializer change on a client does not change the
+storage serializer or migrate existing data.
