@@ -33,6 +33,7 @@ from tests.near_lifecycle import near_lifecycle
 from tests.pof_controls import verify_controls
 from tests.pof_listeners import view_events
 from tests.pof_types import Key, NewAccount, new_context, register_key
+from tests.query_controls import query_filters
 from tests.repair_queries import repair_queries
 from tests.unit.pof_manifest import load_manifest
 from tests.view_recovery import periodic_and_session_close, view_recovery
@@ -447,12 +448,18 @@ def run(fixtures: Path, classpath: Path) -> None:
                 for source in ("InteropBarriers", "InteropReferenceCache", "RecoveryCommands")
             ),
             Path("tests/fixtures/pof/TypedMember.java"),
-            Path("tests/fixtures/pof/ControlFixtures.java"),
+            *sorted(Path("tests/fixtures/pof").glob("*Fixtures.java")),
         ]
         cp = s2.compile_fixture(deps, temp, extra)
         verify_controls(
             subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ControlFixtures"], text=True, timeout=60)
         )
+        for vectors in sorted(Path("tests/fixtures/pof").glob("*Fixtures.hex")):
+            output = subprocess.check_output(
+                ["java", "-cp", cp, f"grpc.client.interop.{vectors.stem}"], text=True, timeout=60
+            )
+            assert output.splitlines() == vectors.read_text().splitlines(), vectors.name
+            print(f"verified {len(output.splitlines())} Java vectors for {vectors.stem}")
         # Add S1's CompositeKey to the temporary S2 mapping. Retain the instrumented Account.
         config = Path(temp) / "grpc/client/interop/conversion/pof-config.xml"
         mapping = ET.parse(config)
@@ -500,6 +507,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                             runner.run(key_events(session, storage, proxy_member))
                             for service in ("pof", "java"):
                                 runner.run(query_controls(session, service))
+                                runner.run(query_filters(session, service, storage))
                                 runner.run(listener_controls(session, service))
                         writer = runner.run(connect(port, version, wire))
                         try:

@@ -24,8 +24,8 @@ Filters,always never present equals not_equals greater greater_equals less less_
 Filters,is_none is_not_none is_in between all any negate,Wire,Wire,Also Filter.And Or Xor
 Filters,for_keys,Wire,Wire,Outermost entries/keys/values query only
 Filters,event,Wire,Wire,MapEventFilter on listeners
-Filters,contains contains_all contains_any array_contains array_contains_all array_contains_any like regex,Excluded,Excluded,See #350
-Extractors,identity extract,Wire,Wire,Identity and parameterless universal or chained extractors
+Filters,contains contains_all contains_any array_contains array_contains_all array_contains_any like regex,Wire,Wire,Typed containment and Java text patterns
+Extractors,identity extract,Wire,Wire,Identity plus parameterless universal and chained or multi-extractors
 Processors,extract,Wire,Wire,Identity or supported extractor
 Processors,conditional_put conditional_put_all conditional_remove versioned_put versioned_put_all,Excluded,Excluded,See #352
 Processors,increment multiply update invoke_accessor invoke_mutator nop preload script touch,Excluded,Excluded,See #352

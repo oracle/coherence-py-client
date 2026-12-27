@@ -378,7 +378,7 @@ class ContainsAnyFilter(ComparisonFilter):
         Filter which tests Collection or Object array value returned from a method invocation for containment of any
         value in a Set.
 
-        Construct an `ContainsAllFilter` for testing containment of any value within the given Set.
+        Construct a `ContainsAnyFilter` for testing containment of any value within the given Set.
 
         :param extractor_or_method: the {@link extractor.ValueExtractor} to use by this
          :class:`coherence.filter.Filter` or the name of the method to invoke via reflection
@@ -644,7 +644,7 @@ class Filters:
         :param values: the set of objects that a Collection or Object array is tested to contain
         :return: a filter that tests if the extracted array contains `any` of the specified values
         """
-        return ContainsAllFilter(extractor_or_method, values)
+        return ContainsAnyFilter(extractor_or_method, values)
 
     @staticmethod
     def between(

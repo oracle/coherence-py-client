@@ -178,10 +178,10 @@ For example, with an Integer-valued cache opened in a POF session,
         return rows, count, value
 
 * The supported extractors are identity, universal without arguments, and
-  chained. Processors support extraction and aggregators support count.
+  chained and multi-extractors. Processors support extraction and aggregators support count.
   Results retain their POF types, including Integer for count.
 * Filters support always, never, present, comparisons, null tests, membership,
-  between, all, any, and, or, xor and negation. Use ``Filters.for_keys`` only
+  collection and array containment, like, regex, between, all, any, and, or, xor and negation. Use ``Filters.for_keys`` only
   as the outer filter for entries, keys or values. Unsupported controls raise
   a local error before the request is sent.
 * A bare listener predicate uses the all-events mask (0x07). For a filtered

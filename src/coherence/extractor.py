@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2024, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -146,13 +146,9 @@ class ChainedExtractor(AbstractCompositeExtractor[T, Any]):
 class MultiExtractor(AbstractCompositeExtractor[Any, Any]):
     def __init__(self, extractors_or_method: str | Sequence[ValueExtractor[Any, Any]]) -> None:
         """
-        Composite :class:`coherence.extractor.ValueExtractor` implementation based on an array of extractors. The
-        extractors in the array are applied sequentially left-to-right, so a result of a previous extractor serves as
-        a target object for a next one.
+        Apply each extractor to the same input and return the results in order.
 
-        :param extractors_or_method: an array of :class:`coherence.extractor.ValueExtractor`, or a dot-delimited
-         sequence of method names which results in a ChainedExtractor that is based on an array of corresponding
-         :class:`coherence.extractor.UniversalExtractor` objects
+        :param extractors_or_method: a sequence of extractors or comma-separated property names
         """
         if type(extractors_or_method) == str:  # noqa: E721
             e = list()
