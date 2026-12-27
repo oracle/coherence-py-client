@@ -10,7 +10,6 @@ import logging
 import os
 import sys
 import textwrap
-import time
 import uuid
 from asyncio import Condition, Event, Task
 from contextlib import asynccontextmanager
@@ -2468,73 +2467,59 @@ class _InterceptorStreamStream(_BaseInterceptor, grpc.aio.StreamStreamClientInte
 async def watch_channel_state(session: Session) -> None:
     emitter: EventEmitter = session._emitter
     channel: grpc.aio.Channel = session.channel
-    first_connect: bool = True
-    connected: bool = False
-    last_state: grpc.ChannelConnectivity = grpc.ChannelConnectivity.IDLE
-    disconnect_time: float = 0
-
-    def current_milli_time() -> float:
-        return round(time.time() * 1000)
+    loop = asyncio.get_running_loop()
+    timeout = session.options.session_disconnect_timeout_seconds
+    deadline: float | None = None
+    connected = False
+    first_connect = True
 
     try:
         while True:
-            state: grpc.ChannelConnectivity = channel.get_state(True)
-            if COH_LOG.isEnabledFor(logging.DEBUG):
-                COH_LOG.debug(f"New Channel State: transitioning from [{last_state}] to [{state}].")
+            state = channel.get_state(True)
             if state == grpc.ChannelConnectivity.SHUTDOWN:
                 COH_LOG.info(f"Session [{session.session_id}] terminated.")
-                await session._set_ready(False)
+                if connected:
+                    await session._set_ready(False)
                 await session.close()
                 return
-            elif state == grpc.ChannelConnectivity.READY:
-                if not first_connect and not connected:
-                    connected = True
-                    disconnect_time = 0
-                    COH_LOG.info(f"Session [{session.session_id} re-connected to [{session.options.address}].")
-                    await emitter.emit_async(SessionLifecycleEvent.RECONNECTED.value)
-                    await session._set_ready(True)
-                elif first_connect and not connected:
-                    connected = True
-                    COH_LOG.info(f"Session [{session.session_id}] connected to [{session.options.address}].")
 
+            if state == grpc.ChannelConnectivity.READY:
+                if not connected:
+                    connected = True
+                    deadline = None
+                    event = SessionLifecycleEvent.CONNECTED if first_connect else SessionLifecycleEvent.RECONNECTED
                     first_connect = False
-                    await emitter.emit_async(SessionLifecycleEvent.CONNECTED.value)
+                    COH_LOG.info(f"Session [{session.session_id}] {event.name.lower()} to [{session.options.address}].")
+                    await emitter.emit_async(event.value)
                     await session._set_ready(True)
-            else:
-                if connected:
-                    connected = False
-                    disconnect_time = -1
-                    COH_LOG.warning(
-                        f"Session [{session.session_id}] disconnected from [{session.options.address}];"
-                        f" will attempt reconnect."
-                    )
+            elif connected:
+                # One deadline per outage, even if gRPC alternates between non-ready states.
+                connected = False
+                deadline = loop.time() + timeout
+                COH_LOG.warning(
+                    f"Session [{session.session_id}] disconnected from [{session.options.address}];"
+                    f" will attempt reconnect."
+                )
+                await emitter.emit_async(SessionLifecycleEvent.DISCONNECTED.value)
+                await session._set_ready(False)
 
-                    await emitter.emit_async(SessionLifecycleEvent.DISCONNECTED.value)
-                    await session._set_ready(False)
+            # Wait on the state we processed. A new state may already have arrived
+            # while lifecycle callbacks were running.
+            COH_LOG.debug("Waiting for state change from [%s]", state)
+            if deadline is None:
+                await channel.wait_for_state_change(state)
+                continue
 
-                if disconnect_time != 0:
-                    if disconnect_time == -1:
-                        disconnect_time = current_milli_time()
-                    else:
-                        waited: float = current_milli_time() - disconnect_time
-                        timeout = session.options.session_disconnect_timeout_seconds
-                        if COH_LOG.isEnabledFor(logging.DEBUG):
-                            COH_LOG.debug(
-                                f"Waited [{waited / 1000} seconds] for session [{session.session_id}] to reconnect."
-                                f" [~{(round(timeout - (waited / 1000)))} seconds] remaining to reconnect."
-                            )
-                        if waited >= timeout:
-                            COH_LOG.error(
-                                f"session [{session.session_id}] unable to reconnect within [{timeout} seconds."
-                                f"  Closing session."
-                            )
-                            await session.close()
-                            return
-
-            state = channel.get_state(True)
-            if COH_LOG.isEnabledFor(logging.DEBUG):
-                COH_LOG.debug(f"Waiting for state change from [{state}]")
-            await channel.wait_for_state_change(state)
+            try:
+                # A pending state change can complete without yielding to the timer.
+                if loop.time() >= deadline:
+                    raise TimeoutError
+                async with asyncio.timeout_at(deadline):
+                    await channel.wait_for_state_change(state)
+            except TimeoutError:
+                COH_LOG.error(f"Session [{session.session_id}] unable to reconnect within {timeout} seconds. Closing.")
+                await session.close()
+                return
     except asyncio.CancelledError:
         return
 
