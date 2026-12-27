@@ -238,7 +238,11 @@ class PofContext:
             raise PofError("Expected a boolean versionable option")
         _number("Application type ID", type_id, 1000)
         _number("Implementation version", version)
-        if not isinstance(cls, type) or issubclass(cls, PofFrame) or cls.__module__ in ("builtins", _pof.__name__):
+        if (
+            not isinstance(cls, type)
+            or issubclass(cls, (PofFrame, _VectorValue))
+            or cls.__module__ in ("builtins", _pof.__name__)
+        ):
             raise PofError("Expected an application class")
         if not callable(read) or not callable(write):
             raise PofError("Expected reader and writer callbacks")
@@ -263,12 +267,31 @@ class PofContext:
         return _ObjectReader(self, data).root()
 
 
-class _ObjectReader(_pof._Reader):
+class _VectorValue:
+    """Built-in AI value with a fixed CE schema and no cache-key identity."""
+
+
+_VECTOR_IDS = (930, 932, 935, 951)
+
+
+class _ValueReader(_pof._Reader):
+    def read_record(self, type_id: int, version: int, depth: int) -> object:
+        record = super().read_record(type_id, version, depth)
+        if type_id in _VECTOR_IDS:
+            from ._pof_ai import read_value
+
+            return read_value(cast(_pof.UserType, record))
+        return record
+
+
+class _ObjectReader(_ValueReader):
     def __init__(self, context: PofContext, data: bytes):
         super().__init__(data, framed=True)
         self._context = context
 
     def read_record(self, type_id: int, version: int, depth: int) -> object:
+        if type_id in _VECTOR_IDS:
+            return super().read_record(type_id, version, depth)
         item = self._context._by_id.get(type_id)
         if item is None:
             raise UnsupportedType(f"Unregistered POF type ID {type_id}")
@@ -300,7 +323,16 @@ class _ObjectReader(_pof._Reader):
         return result
 
 
-class _ObjectWriter(_pof._Writer):
+class _ValueWriter(_pof._Writer):
+    def write(self, value: object, depth: int = 0) -> None:
+        if isinstance(value, _VectorValue):
+            from ._pof_ai import value_record
+
+            value = value_record(value)
+        super().write(value, depth)
+
+
+class _ObjectWriter(_ValueWriter):
     def __init__(self, context: PofContext):
         super().__init__()
         self._context = context
@@ -310,7 +342,7 @@ class _ObjectWriter(_pof._Writer):
         if item is None:
             if isinstance(value, _pof.UserType):
                 raise UnsupportedType("Raw records cannot bypass POF class registration")
-            if type(value) not in _NATIVE:
+            if type(value) not in _NATIVE and not isinstance(value, (_VectorValue, _pof._RawArray)):
                 raise UnsupportedType(f"Unregistered POF class {type(value).__name__}")
             super().write(value, depth)
             return

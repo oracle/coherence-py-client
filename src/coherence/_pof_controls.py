@@ -11,7 +11,9 @@ from decimal import Decimal
 from typing import Any, Sequence
 
 from . import _pof as wire
+from . import _pof_ai
 from . import aggregator as a
+from . import ai
 from . import filter as f
 from . import processor as p
 from .aggregator import CountAggregator, EntryAggregator
@@ -29,7 +31,7 @@ from .pof import PofContext, _ObjectReader, _ObjectWriter
 from .processor import EntryProcessor, ExtractorProcessor
 from .serialization import PofSerializer
 
-_CONTROLS = (f.Filter, ValueExtractor, Comparator, EntryAggregator, EntryProcessor)
+_CONTROLS = (f.Filter, ValueExtractor, Comparator, EntryAggregator, EntryProcessor, ai.BinaryQuantIndex)
 _EMPTY = {IdentityExtractor: 52, f.AlwaysFilter: 61, f.NeverFilter: 80, f.PresentFilter: 84, CountAggregator: 28}
 _COMPARISONS: dict[type[Any], int] = {
     f.ContainsAllFilter: 65,
@@ -225,6 +227,8 @@ def _manipulator(value: Any) -> wire.UserType:
 def _control(value: Any, query: bool) -> wire.UserType:
     # Match exact builders. An unsupported subclass can carry additional state.
     cls = type(value)
+    if cls in (ai.SimilaritySearch, ai.BinaryQuantIndex):
+        return _pof_ai.control(value)
     if cls in _EMPTY:
         return _record(_EMPTY[cls])
     if isinstance(value, EntryAggregator):
@@ -333,6 +337,8 @@ class _ControlWriter(_ObjectWriter):
             self._write_entries(value, depth)
         elif isinstance(value, (CompositeUpdater, UniversalUpdater, p.PropertyManipulator)):
             wire._Writer.write(self, _manipulator(value), depth)
+        elif type(value) in _pof_ai._DISTANCES:
+            wire._Writer.write(self, _record(_pof_ai._DISTANCES[type(value)]), depth)
         elif isinstance(value, _CONTROLS):
             # Only records constructed by the mappings above may use reserved IDs.
             wire._Writer.write(self, _control(value, self.query and depth == 0), depth)
@@ -397,6 +403,11 @@ class ResultReader(_ObjectReader):
         return super().read_value(tag, depth)
 
     def read_record(self, type_id: int, version: int, depth: int) -> object:
+        if type_id == 936:
+            record = wire.UserType(type_id, version, tuple((i, v) for i, v, _ in self.properties(depth)))
+            result = _pof_ai.result(record)
+            PofSerializer._check_key(result.key)
+            return result
         if type_id in (11, 17):  # NullImplementation.getSet() and getMap()
             if version or self.packed() != -1:
                 raise wire.PofError("Invalid POF empty result")

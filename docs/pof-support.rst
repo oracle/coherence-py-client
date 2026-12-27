@@ -144,10 +144,48 @@ Result and control limits
   is the underlying membership condition. The view constructs both event
   masks and owns its subscriptions.
 * Unsupported extensions include query recording (Java query plans), scripts,
-  arbitrary method invocation,
-  and similarity search, vectors, distance algorithms, document chunks,
-  indexes and ``QueryResult`` (`#353 <https://github.com/oracle/coherence-py-client/issues/353>`_).
-  Existing JSON support remains subject to server aliases and policy.
+  arbitrary method invocation and the optional HNSW module. Existing JSON
+  support remains subject to server aliases and policy.
+
+Vector search
+-------------
+
+Use a POF session with CE vector support. Both gRPC protocols were tested on
+15.1.1-0-6, 26.1.0-0-0, 26.10 and 27.01-SNAPSHOT build 68 with POF and Java
+storage. The 14.1.2 core lacks the AI records. The client cannot discover the
+server registry on v0. It propagates server errors without switching formats.
+
+.. code-block:: python
+
+    from coherence.ai import BinaryQuantIndex, DocumentChunk, FloatVector, SimilaritySearch
+
+    query = FloatVector([1.0, 0.0])
+    await cache.put("first", DocumentChunk("one", vector=query))
+    index = BinaryQuantIndex("vector")
+    await cache.add_index(index)
+    try:
+        rows = await cache.aggregate(SimilaritySearch("vector", query, 1))
+        for row in rows:
+            print(row.key, row.distance, row.value.text)
+    finally:
+        await cache.remove_index(index)
+
+* ``FloatVector`` components round to finite binary32. ``ByteVector`` uses
+  Java signed bytes. ``BitVector`` uses little-endian BitSet bytes, discards
+  high zero padding and counts dimensions in 64-bit words. Search requires
+  nonempty query and stored vectors of the same type and dimension.
+* Store vectors directly and search with ``Extractors.identity()``, or store
+  version-zero ``DocumentChunk`` values with string-keyed metadata and an
+  optional float vector. Use explicit POF widths for numbers in metadata.
+  Use scalar or registered keys. Results preserve typed keys, values,
+  server order and double distances, including a zero omitted on the wire.
+* Cosine, inner product and squared L2 are supported with one exception.
+  CE 15.1.1-0-6 gave incorrect squared L2 distances for signed bytes.
+  Python rejects ``ByteVector`` with ``L2SquaredDistance`` on both protocols,
+  including newer servers, because v0 supplies no version for a safe cutoff.
+* Use ``brute_force=True`` for exact comparisons. A binary quantization
+  index can trade recall for speed. HNSW needs a separate module and POF
+  registration 959 outside the tested classpath and is rejected locally.
 
 Move one cache from JSON to POF
 -------------------------------

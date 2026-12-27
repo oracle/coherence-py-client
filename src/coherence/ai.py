@@ -15,6 +15,7 @@ import numpy as np
 from coherence.aggregator import EntryAggregator
 from coherence.extractor import ValueExtractor
 from coherence.filter import Filter
+from coherence.pof import _VectorValue
 from coherence.serialization import _META_CLASS, proxy
 
 E = TypeVar("E")
@@ -23,7 +24,7 @@ K = TypeVar("K")
 V = TypeVar("V")
 
 
-class Vector(ABC):
+class Vector(ABC, _VectorValue):
     """
     Base class that represents a Vector.
 
@@ -116,7 +117,7 @@ class AbstractEvolvable(ABC):
 
 
 @proxy("ai.DocumentChunk")
-class DocumentChunk(AbstractEvolvable):
+class DocumentChunk(AbstractEvolvable, _VectorValue):
     """
     Class that represents a chunk of text extracted from a document.
 

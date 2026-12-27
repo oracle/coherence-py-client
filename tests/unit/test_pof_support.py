@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from coherence import Aggregators, EncodedCache, Extractors, Filters, NamedCache, NamedMap, Processors
-from coherence.ai import BinaryQuantIndex, FloatVector, HnswIndex, SimilaritySearch
+from coherence.ai import HnswIndex
 from coherence.filter import PredicateFilter
 from coherence.pof import UnsupportedType
 from coherence.serialization import PofSerializer, SerializerRegistry
@@ -80,8 +80,6 @@ def excluded() -> dict[str, dict[str, Any]]:
             "record": Aggregators.record(),
         },
         "AI": {
-            "SimilaritySearch": SimilaritySearch("vector", FloatVector([1.0]), 1),
-            "BinaryQuantIndex": BinaryQuantIndex("vector"),
             "HnswIndex": HnswIndex("vector", 1),
         },
     }
@@ -98,7 +96,7 @@ def test_exclusions_fail_during_request_construction(version: int) -> None:
                     factory.entries_request(control)
                 elif family == "Processors":
                     factory.invoke_request("a", control)
-                elif family == "Aggregators" or name == "SimilaritySearch":
+                elif family == "Aggregators":
                     factory.aggregate_request(control)
                 else:
                     factory.remove_index_request(control)
