@@ -11,6 +11,9 @@ select it when creating the session. The session uses the same format and
 scope when opening caches and reconnecting. Both formats use the external
 serializer marker ``0x15``, so the marker alone cannot identify the format.
 
+See :doc:`pof-support` for the operation matrix and JSON migration example,
+and :doc:`pof-profile` for measured application codec calls and client costs.
+
 .. _native-pof:
 
 Native POF (experimental)

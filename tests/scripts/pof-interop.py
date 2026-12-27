@@ -288,6 +288,24 @@ async def key_events(session: Session, storage: Any, proxy_member: Any) -> None:
     print(f"verified typed key and filter listener payloads on v{session._protocol_version}")
 
 
+async def migration(native: Session, legacy: Session) -> None:
+    """Exercise a serializer rollout on a fresh POF-backed cache with a stable string key."""
+    assert native.scope == legacy.scope and native.format == "pof" and legacy.format == "json"
+    name = f"pof-{uuid4().hex}"
+    old = await legacy.get_cache(name)
+    new = await native.get_cache(name)
+    assert await new.is_ready() and await new.is_empty()
+    assert await old.put("a", account(42)) is None
+    assert await new.get("a") == account(42)
+    assert await new.contains_value(account(42))
+    assert await new.put("a", account(43)) == account(42)
+    assert await old.get("a") == account(43)
+    assert await new.size() == 1
+    assert await new.remove("a") == account(43)
+    assert not await old.contains_key("a")
+    print(f"verified JSON and typed POF migration on v{native._protocol_version}")
+
+
 async def query_controls(session: Session, service: str) -> None:
     cache = await session.get_cache(f"{service}-{uuid4().hex}")
     identity = Extractors.identity()
@@ -468,9 +486,14 @@ def run(fixtures: Path, classpath: Path) -> None:
                         def invoke(cache: str, op: str) -> str:
                             return runner.run(operation(session, cache, op))
 
-                        for service in (["pof", "java"] if wire == "pof" else ["pof"]):
+                        for service in ("pof", "java"):
                             s2.measure(members, "python", f"v{version}", wire, service, invoke, core)
                         if wire == "pof":
+                            legacy = runner.run(connect(port, version, "json"))
+                            try:
+                                runner.run(migration(session, legacy))
+                            finally:
+                                runner.run(legacy.close())
                             runner.run(exchange(session, storage, proxy_member))
                             runner.run(key_events(session, storage, proxy_member))
                             for service in ("pof", "java"):
