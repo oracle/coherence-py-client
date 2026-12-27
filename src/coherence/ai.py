@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2025, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -15,7 +15,7 @@ import numpy as np
 from coherence.aggregator import EntryAggregator
 from coherence.extractor import ValueExtractor
 from coherence.filter import Filter
-from coherence.serialization import _META_CLASS, JavaProxyUnpickler, proxy
+from coherence.serialization import _META_CLASS, proxy
 
 E = TypeVar("E")
 T = TypeVar("T")
@@ -184,10 +184,8 @@ class DocumentChunkHandler(jsonpickle.handlers.BaseHandler):
         return result_dict
 
     def restore(self, obj: Dict[str, Any]) -> DocumentChunk:
-        jpu = JavaProxyUnpickler()
-        d = DocumentChunk("")
-        o = jpu._restore_from_dict(obj, d)
-        return o
+        # Nested records must use the same alias snapshot as the enclosing response.
+        return self.context._restore_from_dict(obj, DocumentChunk(""))
 
 
 class DistanceAlgorithm(ABC):

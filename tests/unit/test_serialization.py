@@ -1,13 +1,14 @@
-# Copyright (c) 2022, 2023 Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
 from decimal import Decimal
 from time import time
 from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
-from coherence import Extractors, Filters
+from coherence import Extractors, Filters, serialization
 from coherence.ai import (
     BinaryQuantIndex,
     BitVector,
@@ -270,3 +271,27 @@ def test_HnswIndex_serialization() -> None:
 
     o = s.deserialize(ser)
     assert isinstance(o, HnswIndex)
+
+
+def test_json_alias_snapshot_owns_attribute_names() -> None:
+    with patch.dict(serialization._attribute_mappings), patch.dict(serialization._attribute_mappings_rev):
+        fields = {"created_at": "createdAt"}
+        mappings(fields)(Task)
+        initial = JSONSerializer()
+        fields["created_at"] = "mutation"
+        task = Task("example")
+        assert JSONSerializer().flatten_to_dict(task)["createdAt"] == task.created_at
+        mappings({"created_at": "newField"})(Task)
+        assert initial.flatten_to_dict(task)["createdAt"] == task.created_at
+        assert initial.deserialize(initial.serialize(task)) == task
+        assert JSONSerializer().flatten_to_dict(task)["newField"] == task.created_at
+
+
+def test_nested_vector_uses_enclosing_aliases() -> None:
+    with patch.dict(serialization._alias_to_type), patch.dict(serialization._type_to_alias):
+        original = JSONSerializer()
+        data = original.serialize(DocumentChunk("example", vector=FloatVector([1.0])))
+        proxy("ai.Float32Vector")(Simple)
+        restored: DocumentChunk = original.deserialize(data)
+        assert isinstance(restored.vector, FloatVector)
+        assert restored.vector.array == [1.0]

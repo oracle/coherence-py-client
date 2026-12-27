@@ -582,3 +582,9 @@ functionality should it be needed.
 
 Also note the `@coherence.serialization.proxy` usage - the value passed is the type alias name that was
 previously defined in the `META-INF/type-aliases.properties`.
+
+Import your decorated types and apply ``@proxy`` and ``@mappings`` before creating a
+session or a standalone ``JSONSerializer``. Each serializer captures the registered
+aliases and field names for both encoding and decoding. Later registrations
+affect only new serializers. Reconnecting an existing session keeps its original
+mappings, including those used for events.

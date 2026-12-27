@@ -9,8 +9,9 @@ import json
 from abc import ABC, abstractmethod
 from decimal import Decimal
 from functools import cache
+from threading import Lock
 from types import MappingProxyType
-from typing import Any, Callable, Dict, Final, Iterable, Optional, Type, TypeVar, cast
+from typing import Any, Callable, Dict, Final, Iterable, Type, TypeVar, cast
 
 import jsonpickle
 
@@ -35,17 +36,30 @@ _JSON_PICKLE_OBJ = "py/object"
 
 MAGIC_BYTE: Final[bytes] = b"\x15"
 
+# Decorators set defaults for future serializers. Capture both directions together.
+_registration_lock = Lock()
 _type_to_alias: Final[Dict[Type[Any], str]] = {}
 """A mapping of proxied Python types to their alias."""
 
 _alias_to_type: Final[Dict[str, Type[Any]]] = {}
 """A mapping of aliases to their proxied Python type."""
 
-_attribute_mappings: Final[Dict[Type[Any], Dict[str, str]]] = {}
+_attribute_mappings: Final[Dict[Type[Any], MappingProxyType[str, str]]] = {}
 """A mapping of object attributes that require a different name when serialized/deserialized."""
 
-_attribute_mappings_rev: Final[Dict[Type[Any], Dict[str, str]]] = {}
+_attribute_mappings_rev: Final[Dict[Type[Any], MappingProxyType[str, str]]] = {}
 """The same mapping as _attribute_mappings, but in reverse for deserialization."""
+
+
+class _JsonBindings:
+    """One snapshot shared by the JSON encoder and decoder, including nested objects."""
+
+    def __init__(self) -> None:
+        with _registration_lock:
+            self.aliases = MappingProxyType(_type_to_alias.copy())
+            self.types = MappingProxyType(_alias_to_type.copy())
+            self.fields = MappingProxyType(_attribute_mappings.copy())
+            self.reverse_fields = MappingProxyType(_attribute_mappings_rev.copy())
 
 
 class Serializer(ABC):
@@ -103,12 +117,15 @@ class Serializer(ABC):
 
 
 class JSONSerializer(Serializer):
+    """Use the aliases and field names registered when this serializer was created."""
+
     SER_FORMAT = "json"
 
     def __init__(self) -> None:
         super().__init__(JSONSerializer.SER_FORMAT)
-        self._pickler = JavaProxyPickler()
-        self._unpickler = JavaProxyUnpickler()
+        bindings = _JsonBindings()
+        self._pickler = JavaProxyPickler(bindings)
+        self._unpickler = JavaProxyUnpickler(bindings=bindings)
 
     def _to_json_from_object(self, obj: object) -> str:
         jsn = jsonpickle.encode(obj, context=self._pickler)
@@ -254,8 +271,9 @@ class JavaProxyPickler(jsonpickle.Pickler):
     MAX_NUMERIC: Final[int] = (2**63) - 1
     MIN_NUMERIC: Final[int] = (-(2**63)) - 1
 
-    def __init__(self) -> None:
+    def __init__(self, bindings: _JsonBindings | None = None) -> None:
         super().__init__(make_refs=False)
+        self._bindings = bindings or _JsonBindings()
 
     def _flatten(self, obj: Any) -> dict[str, str] | None | dict[str, Any] | Decimal:
         if isinstance(obj, PofFrame):
@@ -280,27 +298,21 @@ class JavaProxyPickler(jsonpickle.Pickler):
     def _flatten_obj(self, obj: Any) -> dict[str, str | dict[str, list[dict[str, Any]]]] | None:
         result = super()._flatten_obj(obj)
         object_type = type(obj)
-        alias: Optional[str] = _alias_for(object_type)
+        alias = self._bindings.aliases.get(object_type)
         if alias is not None:
             marker = result.get(_JSON_PICKLE_OBJ, None)
             if marker is not None:
                 actual: dict[str, Any] = {}
                 actual[_META_CLASS] = alias
+                fields = self._bindings.fields.get(object_type)
                 for key, value in result.items():
                     # ignore jsonpickle specific content as well as protected keys
                     if key == _JSON_PICKLE_OBJ or str(key).startswith("_"):
                         continue
 
                     # store the original key/value pair as logic below may change them
-                    key_ = key
+                    key_ = fields.get(key, key) if fields else key
                     value_ = value
-
-                    # check for any attributes that need a different key name when serialized to JSON
-                    mappings_ = _attribute_mappings.get(object_type, None)
-                    if mappings_ is not None:
-                        mapping = mappings_.get(key, None)
-                        if mapping is not None:
-                            key_ = mapping
 
                     # if the value being serialized is a dict, serialize it as a list of key/value pairs
                     if (
@@ -343,12 +355,16 @@ class LargeIntHandler(jsonpickle.handlers.BaseHandler):
 
 
 class JavaProxyUnpickler(jsonpickle.Unpickler):
+    def __init__(self, *args: Any, bindings: _JsonBindings | None = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._bindings = bindings or _JsonBindings()
+
     # noinspection PyUnresolvedReferences
     def _restore(self, obj: Any) -> Any:
         if isinstance(obj, dict):
             metadata: Any = obj.get(_META_CLASS, None)
             if metadata is not None:
-                type_: Optional[Type[Any]] = _type_for(metadata)
+                type_ = self._bindings.types.get(metadata)
                 actual: dict[Any, Any] = {}
                 if type_ is None:
                     if "map" in metadata.lower():
@@ -359,7 +375,7 @@ class JavaProxyUnpickler(jsonpickle.Unpickler):
                 else:
                     type_name = jsonpickle.util.importable_name(type_)
                     actual[_JSON_PICKLE_OBJ] = type_name
-                    rev_map = _attribute_mappings_rev.get(type_name, None)
+                    rev_map = self._bindings.reverse_fields.get(type_)
                     for key, value in obj.items():
                         if key == _META_CLASS:
                             continue
@@ -367,7 +383,7 @@ class JavaProxyUnpickler(jsonpickle.Unpickler):
                         key_ = rev_map.get(key, None) if rev_map is not None else None
                         actual[key_ if key_ is not None else key] = value
 
-                return super().restore(actual, reset=False)
+                return super().restore(actual, reset=False, classes=type_)
 
             # When "@Ordered" set to true which converts to OrderedDict()
             metadata = obj.get(_META_ORDERED, False)
@@ -391,26 +407,6 @@ class JavaProxyUnpickler(jsonpickle.Unpickler):
         return super()._restore(obj)
 
 
-def _alias_for(handled_type: Type[Any]) -> Optional[str]:
-    """
-    Return the alias, if any, for the specified type.
-
-    :param handled_type: the type to check
-    :return: the alias for the type or `None`
-    """
-    return _type_to_alias.get(handled_type, None)
-
-
-def _type_for(alias: str) -> Optional[Type[Any]]:
-    """
-    Return the type, if any, for the specified alias.
-
-    :param alias: the alias to check
-    :return: the type for the alias or `None`
-    """
-    return _alias_to_type.get(alias, None)
-
-
 def _register(handled_type: Type[Any], alias: str) -> None:
     """
     Registers the specified type and alias.
@@ -418,8 +414,9 @@ def _register(handled_type: Type[Any], alias: str) -> None:
     :param handled_type: the type
     :param alias: the alias for the type
     """
-    _type_to_alias[handled_type] = alias
-    _alias_to_type[alias] = handled_type
+    with _registration_lock:
+        _type_to_alias[handled_type] = alias
+        _alias_to_type[alias] = handled_type
 
 
 def _deregister(handled_type: Type[Any], alias: str) -> None:
@@ -429,15 +426,21 @@ def _deregister(handled_type: Type[Any], alias: str) -> None:
     :param handled_type: the type
     :param alias: the alias for the type
     """
-    del _type_to_alias[handled_type]
-    del _alias_to_type[alias]
+    with _registration_lock:
+        del _type_to_alias[handled_type]
+        del _alias_to_type[alias]
 
 
 def mappings(attributes: Dict[str, str]) -> Callable[[Type[Any]], Type[Any]]:
+    """Register Python attribute names and their wire names for future JSON serializers."""
+
     # noinspection PyUnresolvedReferences
     def _do_register(type_: Type[Any]) -> Type[Any]:
-        _attribute_mappings[type_] = attributes
-        _attribute_mappings_rev[jsonpickle.util.importable_name(type_)] = {y: x for x, y in attributes.items()}
+        fields = MappingProxyType(attributes.copy())
+        reverse = MappingProxyType({wire: name for name, wire in fields.items()})
+        with _registration_lock:
+            _attribute_mappings[type_] = fields
+            _attribute_mappings_rev[type_] = reverse
 
         return type_
 
@@ -446,7 +449,7 @@ def mappings(attributes: Dict[str, str]) -> Callable[[Type[Any]], Type[Any]]:
 
 def proxy(alias: str) -> Callable[[Type[Any]], Type[Any]]:
     """A class-level decorator to mark a particular type as having a Java equivalent type known
-    to Coherence.  This decorator accepts a string argument denoting the alias the known type.
+    to Coherence.  Register the alias before creating the session or JSON serializer.
     """
 
     def _do_register(type_: Type[Any]) -> Type[Any]:

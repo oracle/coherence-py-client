@@ -93,6 +93,8 @@ async def measure(call: Callable[[int], Awaitable[Any]], expected: tuple[Any, An
 
 
 async def worker(port: str, name: str, mode: str, version: int) -> None:
+    if mode == "json":
+        proxy("account")(NewAccount)
     options = Options(
         address=f"127.0.0.1:{port}",
         ser_format="json" if mode == "json" else "pof",
@@ -106,8 +108,6 @@ async def worker(port: str, name: str, mode: str, version: int) -> None:
         cache: Any = parent.encoded() if mode == "encoded" else parent
         serializer = session._serializer
         frames = account_frames()
-        if mode == "json":
-            proxy("account")(NewAccount)
         accounts = (NewAccount("EUR", 42, "Ada"), NewAccount("EUR", 43, "Ada"))
         a, b = frames if mode == "encoded" else accounts
         values = ({"a": a, "b": b}, {"a": b, "b": a})
