@@ -29,6 +29,14 @@ public final class TypedMember {
             return "INTEROP RECOVERY " + new RecoveryCommands(factory).execute(line);
         }
         String[] args = line.split(" ");
+        if (args[0].equals("arrays") && args[1].matches("(pof|java)-[a-f0-9]+")) {
+            NamedCache<String, Object> cache = factory.ensureCache(args[1], TypedMember.class.getClassLoader());
+            cache.put("both", new Object[]{0, 1L, null});
+            cache.put("one", new Object[]{1L});
+            cache.put("int", new Object[]{1});
+            cache.put("empty", new Object[0]);
+            return "INTEROP ARRAYS " + cache.size();
+        }
         if (args[0].equals("s4") && args[1].matches("(pof|java)-s4-[a-f0-9-]+")) {
             NamedCache<String, Object> cache = factory.ensureCache(args[1], TypedMember.class.getClassLoader());
             Object result = switch (args[2]) {

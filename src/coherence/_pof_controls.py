@@ -13,7 +13,7 @@ from . import _pof as wire
 from . import filter as f
 from .aggregator import CountAggregator, EntryAggregator
 from .comparator import Comparator, ExtractorComparator, InverseComparator, SafeComparator
-from .extractor import ChainedExtractor, IdentityExtractor, UniversalExtractor, ValueExtractor
+from .extractor import ChainedExtractor, IdentityExtractor, MultiExtractor, UniversalExtractor, ValueExtractor
 from .pof import PofContext, _ObjectWriter
 from .processor import EntryProcessor, ExtractorProcessor
 from .serialization import PofSerializer
@@ -21,6 +21,9 @@ from .serialization import PofSerializer
 _CONTROLS = (f.Filter, ValueExtractor, Comparator, EntryAggregator, EntryProcessor)
 _EMPTY = {IdentityExtractor: 52, f.AlwaysFilter: 61, f.NeverFilter: 80, f.PresentFilter: 84, CountAggregator: 28}
 _COMPARISONS: dict[type[Any], int] = {
+    f.ContainsAllFilter: 65,
+    f.ContainsAnyFilter: 66,
+    f.ContainsFilter: 67,
     f.EqualsFilter: 68,
     f.GreaterEqualsFilter: 69,
     f.GreaterFilter: 70,
@@ -30,6 +33,7 @@ _COMPARISONS: dict[type[Any], int] = {
     f.LessEqualsFilter: 75,
     f.LessFilter: 76,
     f.NotEqualsFilter: 81,
+    f.RegexFilter: 201,
 }
 _COMPOSITES: dict[type[Any], int] = {
     f.AllFilter: 60,
@@ -39,6 +43,11 @@ _COMPOSITES: dict[type[Any], int] = {
     f.OrFilter: 83,
     f.XorFilter: 86,
 }
+
+
+@dataclass(frozen=True)
+class _Char:
+    code: int
 
 
 @dataclass(frozen=True)
@@ -61,9 +70,27 @@ def _control(value: Any, query: bool) -> wire.UserType:
     cls = type(value)
     if cls in _EMPTY:
         return _record(_EMPTY[cls])
+    if cls in (f.LikeFilter, f.RegexFilter) and type(value.value) is not str:
+        raise wire.UnsupportedType(f"{cls.__name__} requires a string pattern")
+    if cls is f.LikeFilter:
+        escape = value.escapeChar
+        if type(escape) is not str or len(escape) != 1 or ord(escape) > 0xFFFF or 0xD800 <= ord(escape) <= 0xDFFF:
+            raise wire.UnsupportedType("LikeFilter escape must be one non-surrogate Java char")
+        if type(value.ignoreCase) is not bool:
+            raise wire.UnsupportedType("LikeFilter ignore_case must be a bool")
+        fields: list[tuple[int, object]] = [(0, value.extractor), (1, value.value)]
+        if value.ignoreCase:
+            fields.append((2, wire.Compact(True)))
+        if ord(escape):
+            fields.append((3, _Char(ord(escape))))
+        return wire.UserType(77, 0, tuple(fields))
     if cls in _COMPARISONS:
         # writeObject keeps boxed types, including small integers, false and null.
-        operand = _Set(list(value.value)) if cls is f.InFilter else value.value
+        operand = value.value
+        if cls in (f.InFilter, f.ContainsAllFilter, f.ContainsAnyFilter):
+            if not isinstance(operand, (set, frozenset, list, tuple)):
+                raise wire.UnsupportedType(f"{cls.__name__} requires a collection of operands")
+            operand = _Set(list(operand))
         return _record(_COMPARISONS[cls], value.extractor, operand)
     if cls in _COMPOSITES:
         return _record(_COMPOSITES[cls], _ObjectArray(value.filters))
@@ -81,9 +108,13 @@ def _control(value: Any, query: bool) -> wire.UserType:
     if cls is UniversalExtractor:
         if value.params:
             raise wire.UnsupportedType("Unsupported POF UniversalExtractor with parameters")
+        if not isinstance(value.name, str) or not value.name.strip():
+            raise wire.UnsupportedType("UniversalExtractor requires a nonempty property or method name")
         return _record(192, value.name)
-    if cls is ChainedExtractor:
-        return _record(50, _ObjectArray(value.extractors))
+    if cls in (ChainedExtractor, MultiExtractor):
+        if not value.extractors or not all(isinstance(e, ValueExtractor) for e in value.extractors):
+            raise wire.UnsupportedType(f"{cls.__name__} requires one or more extractors")
+        return _record(50 if cls is ChainedExtractor else 54, _ObjectArray(value.extractors))
     if cls is ExtractorProcessor:
         return _record(95, value.extractor)
     if cls is ExtractorComparator:
@@ -106,6 +137,13 @@ class _ControlWriter(_ObjectWriter):
         if isinstance(value, _CONTROLS):
             # Only records constructed by the mappings above may use reserved IDs.
             wire._Writer.write(self, _control(value, self.query and depth == 0), depth)
+        elif isinstance(value, _Char):
+            self.consume(depth)
+            if value.code <= 22 or value.code == 0xFFFF:
+                self.compact(wire.Int32(-1 if value.code == 0xFFFF else value.code))
+            else:
+                self.packed(-14)  # T_CHAR, one UTF-8 character without a length
+                self.append(chr(value.code).encode("utf-8"))
         elif isinstance(value, _ObjectArray):
             self.consume(depth)
             self.packed(-24)  # T_ARRAY, distinct from T_COLLECTION

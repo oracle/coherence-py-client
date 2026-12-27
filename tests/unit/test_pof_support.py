@@ -70,16 +70,7 @@ def test_published_profile_matches_the_recorded_runs() -> None:
 def excluded() -> dict[str, dict[str, Any]]:
     always = Filters.always()
     return {
-        "Filters": {
-            "contains": Filters.contains("tags", "x"),
-            "array_contains": Filters.array_contains("tags", "x"),
-            "contains_all": Filters.contains_all("tags", {"x"}),
-            "array_contains_all": Filters.array_contains_all("tags", {"x"}),
-            "contains_any": Filters.contains_any("tags", {"x"}),
-            "array_contains_any": Filters.array_contains_any("tags", {"x"}),
-            "regex": Filters.regex("name", "A.*"),
-            "like": Filters.like("name", "A%"),
-        },
+        "Filters": {},
         "Processors": {
             "conditional_put": Processors.conditional_put(always, "x"),
             "conditional_put_all": Processors.conditional_put_all(always, {"a": "x"}),
@@ -137,7 +128,6 @@ def test_exclusions_fail_during_request_construction(version: int) -> None:
 def test_other_unsupported_shapes_are_explicit() -> None:
     for control in (
         PredicateFilter("name", None),
-        Extractors.extract("name,score"),
         Processors.extract().when(Filters.always()),
         Processors.extract().and_then(Processors.extract()),
         Aggregators.count().and_then(Aggregators.count()),

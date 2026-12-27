@@ -20,7 +20,7 @@ from coherence.cache_service_messages_v1_pb2 import (
 )
 from coherence.client import NamedCacheClient, NamedCacheClientV1
 from coherence.comparator import SafeComparator
-from coherence.filter import MapEventFilter
+from coherence.filter import MapEventFilter, PredicateFilter
 from coherence.serialization import JSONSerializer, PofSerializer, Serializer
 from coherence.util import RequestFactory, RequestFactoryV1
 from tests.pof_controls import controls
@@ -160,8 +160,8 @@ async def test_unsupported_control_fails_before_dispatch(version: int) -> None:
     client._session._wait_for_ready = AsyncMock()
     client._request_factory = factories(PofSerializer())[version]
     api: Any = NamedCacheClientV1 if version else NamedCacheClient
-    with pytest.raises(_pof.UnsupportedType, match="RegexFilter"):
-        await api.entries(client, Filters.negate(Filters.regex("owner", "A.*")))
+    with pytest.raises(_pof.UnsupportedType, match="PredicateFilter"):
+        await api.entries(client, Filters.negate(PredicateFilter("owner", lambda v: True)))
     with pytest.raises(_pof.UnsupportedType, match="SumAggregator"):
         await api.aggregate(client, Aggregators.sum("balance"))
     with pytest.raises(_pof.UnsupportedType, match="UniversalExtractor"):

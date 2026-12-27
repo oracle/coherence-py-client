@@ -35,6 +35,28 @@ An unimplemented v1 handshake permits v0. A rejected POF handshake fails.
 Unknown serializer names and a POF context on a JSON session raise
 ``ValueError``. Java serialization is a storage option in this matrix.
 
+Query filters and projections
+-----------------------------
+
+The collection and array containment builders use the same Java filters.
+Supply explicit numeric widths. For example, ``Int32(1)`` and ``Int64(1)``
+are distinct. An empty operand set matches every collection with
+``contains_all`` and none with ``contains_any``. Use ``array_contains_any``
+for at least one matching element of a Java object array.
+
+``Filters.regex`` uses Java full-string matching. ``Filters.like`` uses
+the Python builder's escape character (the digit ``"0"`` by default).
+Pass ``"\0"`` for Java's no-escape default. Only single, non-surrogate Java
+characters are supported as escapes.
+
+``Processors.extract("owner,balance")`` returns a list in extractor order,
+for example ``["Ada", Int64(42)]``. A null field contributes ``None``.
+In the Account fixture a missing entry yields ``[None, None]``, while
+requesting an unknown property of an existing Account raises a server error.
+Use a sequence of extractors in ``MultiExtractor`` for nested properties.
+Parameterized universal extractors and ``PredicateFilter`` (including Python
+callbacks) are rejected locally. Server method policies still apply.
+
 Result and control limits
 -------------------------
 
@@ -80,9 +102,7 @@ Result and control limits
   ``MapEventFilter`` is for subscriptions. In a continuous view the predicate
   is the underlying membership condition. The view constructs both event
   masks and owns its subscriptions.
-* Unsupported extensions include ``PredicateFilter``, parameterized and
-  multi-extractors (`#350 <https://github.com/oracle/coherence-py-client/issues/350>`_),
-  composite aggregators and grouped, reduced or recorded results
+* Unsupported extensions include composite aggregators and grouped, reduced or recorded results
   (`#351 <https://github.com/oracle/coherence-py-client/issues/351>`_),
   processor composition, conditional wrappers, manipulators and updaters
   (`#352 <https://github.com/oracle/coherence-py-client/issues/352>`_),
