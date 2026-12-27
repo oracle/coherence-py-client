@@ -28,6 +28,7 @@ from tests.aggregation_controls import aggregation_controls
 from tests.cache_views import cache_views
 from tests.conformance import matrix
 from tests.conformance.overlap import overlap
+from tests.encoded_near import encoded_near
 from tests.near_fills import near_fills
 from tests.near_invalidation import java_writer, near_invalidation
 from tests.near_lifecycle import near_lifecycle
@@ -501,6 +502,12 @@ def run(fixtures: Path, classpath: Path) -> None:
                         s2.measure(members, "python-encoded", f"v{version}", "pof", service, forward, core)
                         runner.run(pof_frames.controls(framed, service, frames[0]))
                     runner.run(pof_frames.front_and_reconnect(framed, frames[0]))
+                    peer = runner.run(pof_frames.frame_session(port, version))
+                    try:
+                        for service in ("pof", "java"):
+                            runner.run(encoded_near(framed, peer, service))
+                    finally:
+                        runner.run(peer.close())
                 finally:
                     runner.run(framed.close())
                 for wire in ["pof", "json"]:

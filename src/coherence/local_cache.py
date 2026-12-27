@@ -24,6 +24,8 @@ class NearCacheOptions:
         high_units_memory: int = 0,
         prune_factor: float = 0.80,
         mode: Literal["update", "invalidate"] = "update",
+        *,
+        encoded: bool = False,
     ) -> None:
         """
         Constructs a new NearCacheOptions.  These options, when present, will configure
@@ -44,6 +46,8 @@ class NearCacheOptions:
          prune_factor parameter
         :param mode: "update" refreshes resident values on full events (v1 JSON).
          "invalidate" evicts changed entries and requires a positive capacity.
+        :param encoded: Cache POF frames for encoded() reads instead of typed
+         values. Requires a POF session and invalidate mode.
         :param prune_factor: the prune factor defines the target cache
          size after exceeding the high_units or high_units_memory
          high-water mark
@@ -53,6 +57,10 @@ class NearCacheOptions:
             raise ValueError("values for high_units and high_units_memory must be positive")
         if mode not in ("update", "invalidate"):
             raise ValueError("mode must be 'update' or 'invalidate'")
+        if not isinstance(encoded, bool):
+            raise TypeError("encoded must be a boolean")
+        if encoded and mode != "invalidate":
+            raise ValueError("Encoded near caching requires mode='invalidate'")
         if mode == "invalidate" and not (high_units > 0 or high_units_memory > 0):
             raise ValueError("invalidate mode requires a positive high_units or high_units_memory")
         if ttl is None and high_units == 0 and high_units_memory == 0:
@@ -71,6 +79,12 @@ class NearCacheOptions:
         self._high_units_memory = high_units_memory
         self._prune_factor = prune_factor
         self._mode = mode
+        self._encoded = encoded
+
+    @property
+    def encoded(self) -> bool:
+        """Whether the front is reserved for encoded POF reads."""
+        return self._encoded
 
     @property
     def mode(self) -> Literal["update", "invalidate"]:
@@ -86,7 +100,9 @@ class NearCacheOptions:
         return (
             f"NearCacheOptions(ttl={self.ttl}ms, high-units={self.high_units}"
             f", high-units-memory={self.high_unit_memory}"
-            f", prune-factor={self.prune_factor:.2f}" + (", mode=invalidate)" if self.mode == "invalidate" else ")")
+            f", prune-factor={self.prune_factor:.2f}"
+            + (", mode=invalidate" if self.mode == "invalidate" else "")
+            + (", encoded=True)" if self.encoded else ")")
         )
 
     def __eq__(self, other: Any) -> bool:
@@ -102,6 +118,7 @@ class NearCacheOptions:
         if isinstance(other, NearCacheOptions):
             return (
                 self.mode == other.mode
+                and self.encoded == other.encoded
                 and self.ttl == other.ttl
                 and self.high_units == other.high_units
                 and self.high_unit_memory == other.high_unit_memory

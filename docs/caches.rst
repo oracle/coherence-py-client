@@ -60,8 +60,28 @@ fresh value, so changing the result cannot change later reads. Use keys
 with a stable serialized identity. A Python set or dictionary can collapse
 equal keys such as ``True`` and ``1`` before the client receives them.
 Use individual calls to distinguish these keys. Missing and null values
-stay out of the near cache. In invalidate mode, ``get_or_default`` returns
+stay out of the typed near cache. In invalidate mode, ``get_or_default`` returns
 the default only for a missing mapping.
+
+For encoded POF reads, reserve the front for the original serialized frames
+when creating the cache. Use a POF session with invalidate mode on v0 or v1.
+
+.. code-block:: python
+
+   near = NearCacheOptions(mode="invalidate", encoded=True, high_units_memory=1_048_576)
+   cache = await session.get_cache("accounts", CacheOptions(near_cache_options=near))
+   raw = cache.encoded()
+   frame = await raw.get("ada")
+   print(cache.near_cache_stats.bytes)
+
+All encoded handles on this cache share the same entries, listener and
+statistics. A hit returns an owned ``PofFrame``. The byte budget includes
+the framed key and value. A stored null uses the two-byte frame ``15 64``
+and can be cached. A miss returns ``None`` and stays out of the front.
+Typed reads go to the server without updating these statistics. Writes
+through either API invalidate affected entries. Forwarding an unregistered
+value requires a server that can store its bytes without converting them.
+The default ``encoded=False`` reserves the front for typed reads.
 
 When requesting the same cache again from a session, reuse the same
 configuration, including the default expiry and near-cache options.
