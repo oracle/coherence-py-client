@@ -23,6 +23,7 @@ from coherence.comparator import SafeComparator
 from coherence.event import MapEvent, MapListener
 from coherence.filter import MapEventFilter
 from coherence.serialization import proxy
+from tests.cache_views import cache_views
 from tests.pof_controls import verify_controls
 from tests.pof_listeners import view_events
 from tests.pof_types import Key, NewAccount, new_context, register_key
@@ -458,6 +459,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                             for service in ("pof", "java"):
                                 runner.run(subscription_recovery(session, writer, service))
                                 runner.run(repair_queries(session, writer, service))
+                                runner.run(cache_views(session, writer, service))
                                 if wire == "pof":
                                     runner.run(view_events(session, writer, service))
                         finally:

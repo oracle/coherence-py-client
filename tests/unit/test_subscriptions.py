@@ -88,8 +88,8 @@ class Wire:
             ack.uid = "wrong" if wrong else request.uid
         self.inbox.put_nowait(response)
 
-    async def event(self, *ids: int, cache_id: int = 1) -> None:
-        key = self.serializer.serialize("a")
+    async def event(self, *ids: int, cache_id: int = 1, key_value: str = "a") -> None:
+        key = self.serializer.serialize(key_value)
         value = self.serializer.serialize("value")
         if self.version:
             message = MapEventMessage(id=1, key=key, newValue=value, filterIds=ids)
