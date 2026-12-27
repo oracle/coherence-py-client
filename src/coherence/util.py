@@ -34,6 +34,7 @@ from .messages_pb2 import (
     AddIndexRequest,
     AggregateRequest,
     ClearRequest,
+    ContainsEntryRequest,
     ContainsKeyRequest,
     ContainsValueRequest,
     DestroyRequest,
@@ -561,6 +562,15 @@ class RequestFactory:
         )
         return r
 
+    def contains_entry_request(self, key: K, value: V) -> ContainsEntryRequest:
+        return ContainsEntryRequest(
+            scope=self._scope,
+            cache=self._cache_name,
+            format=self._serializer.format,
+            key=self._serializer.serialize_key(key),
+            value=self._serializer.serialize(value),
+        )
+
     def contains_key_request(self, key: K) -> ContainsKeyRequest:
         r = ContainsKeyRequest(
             scope=self._scope,
@@ -1024,6 +1034,15 @@ class RequestFactoryV1:
 
         return UnaryDispatcher(
             self.request_timeout, self.create_proxy_request(named_cache_request), BoolValueTransformer(self._serializer)
+        )
+
+    def contains_entry_request(self, key: K, value: V) -> UnaryDispatcher[bool]:
+        request = self._create_named_cache_request(
+            BinaryKeyAndValue(key=self._serializer.serialize_key(key), value=self._serializer.serialize(value)),
+            NamedCacheRequestType.ContainsEntry,
+        )
+        return UnaryDispatcher(
+            self.request_timeout, self.create_proxy_request(request), BoolValueTransformer(self._serializer)
         )
 
     def contains_key_request(self, key: K) -> UnaryDispatcher[bool]:

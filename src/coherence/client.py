@@ -562,6 +562,14 @@ class NamedMap(abc.ABC, Generic[K, V]):
         """
 
     @abc.abstractmethod
+    async def contains_entry(self, key: K, value: V) -> bool:
+        """Ask the server whether this key is currently mapped to this value.
+
+        A missing key returns False even when testing for a null value.
+        This operation bypasses any local near cache.
+        """
+
+    @abc.abstractmethod
     async def contains_key(self, key: K) -> bool:
         """
         Returns `true` if the specified key is mapped a value within the cache.
@@ -1196,6 +1204,11 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         return v.value
 
     @_pre_call_cache
+    async def contains_entry(self, key: K, value: V) -> bool:
+        request = self._request_factory.contains_entry_request(key, value)
+        return (await self._client_stub.containsEntry(request)).value
+
+    @_pre_call_cache
     async def contains_value(self, value: V) -> bool:
         r = self._request_factory.contains_value_request(value)
         v = await self._client_stub.containsValue(r)
@@ -1548,6 +1561,12 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
 
     async def _contains_remote(self, key: K) -> bool:
         dispatcher: UnaryDispatcher[bool] = self._request_factory.contains_key_request(key)
+        await dispatcher.dispatch(self._stream_handler)
+        return dispatcher.result()
+
+    @_pre_call_cache
+    async def contains_entry(self, key: K, value: V) -> bool:
+        dispatcher = self._request_factory.contains_entry_request(key, value)
         await dispatcher.dispatch(self._stream_handler)
         return dispatcher.result()
 

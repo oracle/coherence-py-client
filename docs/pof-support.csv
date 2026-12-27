@@ -5,6 +5,7 @@ NamedMap,name session options active destroyed released,Yes,Yes,Local handle met
 NamedMap,get get_or_default get_all,Yes,Yes,Typed results. Only returned keys appear in bulk reads.
 NamedMap,put put_if_absent put_all replace remove,Yes,Yes,Previous value or None for single writes. No bulk result.
 NamedMap,remove_mapping replace_mapping,Yes,Yes,Boolean condition result
+NamedMap,contains_entry,Yes,Yes,Single server-side key and value comparison. Bypasses near caching.
 NamedMap,contains_key contains_value is_empty is_ready size,Yes,Yes,Boolean or integer metadata. is_ready requires proxy support.
 NamedMap,entries keys values,Yes,Yes,Unfiltered paging or query stream. See sorting restrictions below.
 NamedMap,invoke invoke_all,Yes,Yes,Only mapped processors with decodable results
