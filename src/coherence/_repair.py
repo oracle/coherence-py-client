@@ -7,16 +7,18 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from copy import deepcopy
-from typing import Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, TypeVar
 
-from . import _TIMEOUT_CONTEXT_VAR, _pof
+from . import _pof
 from . import filter as f
-from .client import NamedMap
 from .entry import MapEntry
 from .extractor import ChainedExtractor, IdentityExtractor, UniversalExtractor
 from .serialization import Serializer
+
+if TYPE_CHECKING:
+    from .client import NamedMap
 
 K = TypeVar("K")
 V = TypeVar("V")
@@ -65,6 +67,10 @@ def _validate(node: f.Filter, ancestors: tuple[int, ...] = ()) -> None:
         raise ValueError(f"Unsupported view predicate: {type(node).__name__}")
 
 
+class ViewCapacityError(BufferError):
+    """The matching result cannot fit in the view. Retrying would not restore completeness."""
+
+
 class RepairQuery(Generic[K, V]):
     """Read an entire view or the matches among dirty keys using the same server predicate.
 
@@ -73,13 +79,22 @@ class RepairQuery(Generic[K, V]):
     """
 
     def __init__(
-        self, cache: NamedMap[K, V], predicate: f.Filter, *, max_entries: int = 10_000, max_dirty_keys: int = 1_000
+        self,
+        cache: NamedMap[K, V],
+        predicate: f.Filter,
+        *,
+        max_entries: int = 10_000,
+        max_dirty_keys: int = 1_000,
+        max_bytes: int = 64 * 1024 * 1024,
+        reserve_pending: Callable[[int], None] | None = None,
     ) -> None:
         if max_entries < 1 or max_dirty_keys < 1:
             raise ValueError("View capacity must be positive")
         self._cache = cache
         self._serializer: Serializer = cache.session._serializer
         self._max_entries = max_entries
+        self._max_bytes = max_bytes
+        self._reserve_pending = reserve_pending
         self._max_dirty_keys = max_dirty_keys
         self._predicate = deepcopy(predicate)
         _validate(self._predicate)
@@ -133,6 +148,8 @@ class RepairQuery(Generic[K, V]):
 
     async def read(self, keys: Iterable[K] | None = None) -> dict[bytes, MapEntry[K, V]]:
         """Stage matches by serialized key. None requests a full scan, an empty batch does no I/O."""
+        from . import _TIMEOUT_CONTEXT_VAR
+
         timeout = _TIMEOUT_CONTEXT_VAR.get(self._cache.session.options.request_timeout_seconds)
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
@@ -162,6 +179,7 @@ class RepairQuery(Generic[K, V]):
             matches: dict[bytes, MapEntry[K, V]] = {}
             try:
                 count = 0
+                resident = 0
                 async for entry in stream:
                     count += 1
                     if count % 64 == 0:
@@ -175,7 +193,14 @@ class RepairQuery(Generic[K, V]):
                     if frame in matches:
                         raise ValueError("Duplicate view key")
                     if len(matches) >= self._max_entries:
-                        raise BufferError("View entry limit exceeded")
+                        raise ViewCapacityError("View entry limit exceeded")
+                    size = len(frame) + entry._value_size
+                    if requested is None:
+                        resident += size
+                        if resident > self._max_bytes:
+                            raise ViewCapacityError("View byte limit exceeded")
+                    elif self._reserve_pending is not None:
+                        self._reserve_pending(size)
                     matches[frame] = entry
             finally:
                 close = getattr(stream, "aclose", None)

@@ -27,6 +27,7 @@ from .local_cache import CacheStats as CacheStats
 from .local_cache import NearCacheOptions as NearCacheOptions
 from .processor import Processors as Processors
 from .view import CacheView as CacheView
+from .view import ViewMetrics as ViewMetrics
 from .view import ViewStatus as ViewStatus
 
 # default logging configuration for coherence

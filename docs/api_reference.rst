@@ -28,6 +28,11 @@ CacheView
 .. autoclass:: coherence.CacheView
     :members:
 
+ViewMetrics
+-----------
+.. autoclass:: coherence.ViewMetrics
+    :members:
+
 ViewStatus
 ----------
 .. autoclass:: coherence.ViewStatus

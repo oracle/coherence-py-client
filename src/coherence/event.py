@@ -416,7 +416,12 @@ class _MapEventsManager(Generic[K, V], ABC):
         if self._closed:
             return
         self._closed = True
-        self._disconnect()
+        if self._paused:
+            # A view waiting for the channel must also see a terminal release.
+            for invalidate in tuple(self._gap_handlers):
+                invalidate()
+        else:
+            self._disconnect()
         self._ready.set()  # wake waiters to report closure
         self._key_map.clear()
         self._filter_map.clear()

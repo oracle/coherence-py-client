@@ -6,6 +6,7 @@
 
 import asyncio
 from typing import Any, AsyncIterator
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
@@ -13,6 +14,7 @@ from pymitter import EventEmitter
 
 from coherence import CacheView, Filters, NamedMap, ViewStatus, request_timeout
 from coherence.event import MapLifecycleEvent
+from coherence.proxy_service_messages_v1_pb2 import ProxyResponse
 from tests.unit.test_repair import Transport
 from tests.unit.test_subscriptions import Wire
 
@@ -29,8 +31,23 @@ class Source:
         self.cache._events_manager = self.manager
         self.ids: list[int] = []
 
-    def open(self, **limits: int) -> asyncio.Task[CacheView[Any, Any]]:
+    def open(self, **limits: Any) -> asyncio.Task[CacheView[Any, Any]]:
         return asyncio.create_task(NamedMap.view(self.cache, Filters.always(), **limits))
+
+    async def ready(self, **options: Any) -> CacheView[Any, Any]:
+        opening = self.open(**options)
+        await self.subscribe()
+        self.row("a", 1)
+        self.rows.finish()
+        return await opening
+
+    async def close_view(self, view: CacheView[Any, Any]) -> None:
+        closing = asyncio.create_task(view.close())
+        await self.unsubscribe()
+        await asyncio.wait_for(closing, 1)
+        assert view._operation is None
+        assert view._worker is not None
+        assert view._worker.done()
 
     async def subscribe(self) -> None:
         for lite, mask in [(True, 0x14), (False, 0x29)]:
@@ -189,7 +206,7 @@ async def test_dirty_again_while_repairing_and_gap_during_live_recheck(source: S
     await source.query()
     assert await view.get("a") == 3
     source.manager._disconnect()
-    assert view.status == ViewStatus.FAILED
+    assert view.status == ViewStatus.RECOVERING
     with pytest.raises(ConnectionError):
         await view.snapshot()
     await view.close()
@@ -347,3 +364,332 @@ async def test_cancelling_close_keeps_cleanup_alive_and_propagates_cancellation(
     await view.close()
     assert view._worker is not None
     assert view._worker.cancelled()
+
+
+async def test_recovery_waits_for_both_acks_and_dirty_repair(source: Source) -> None:
+    view = await source.ready()
+    original = view.metrics
+    manager = source.manager
+    wire = source.events
+    manager._disconnect()
+    assert not view.ready
+    assert not view.metrics.resident_entries
+    assert not view.metrics.resident_bytes
+    waiting = asyncio.create_task(view.wait_ready())
+    abandon = asyncio.create_task(view.wait_ready())
+    await asyncio.sleep(0)
+    abandon.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await abandon
+    for read in (view.snapshot(), view.size(), view.get("a"), view.contains_key("a")):
+        with pytest.raises(ConnectionError, match="recovering"):
+            await read
+    if wire.version:
+        wire.session.format = "json"
+        wire.cache._ensure_cache = AsyncMock()
+        wire.handler._proxy_stub = MagicMock()
+        wire.handler._proxy_stub.subChannel.return_value = MagicMock(write=wire.write, read=wire.inbox.get)
+    restoring = asyncio.create_task(manager._reconnect())
+    if wire.version:
+        init = await asyncio.wait_for(wire.writes.get(), 1)
+        reply = ProxyResponse(id=init.id)
+        reply.init.protocolVersion = 1
+        wire.inbox.put_nowait(reply)
+    else:
+        wire.respond(await wire.next())
+    for index, fid in enumerate(source.ids):
+        request = await wire.next()
+        assert request.filterId == fid
+        assert request.lite == (index == 0)
+        assert not source.rows.sent.is_set()
+        assert not waiting.done()
+        wire.respond(request)
+    await restoring
+    await source.query()
+    source.row("a", 2)
+    await wire.event(source.ids[1])
+    await asyncio.sleep(0)
+    source.rows.finish()
+    await source.query()
+    assert not waiting.done()
+    assert view.metrics.pending_keys == 1
+    assert view.metrics.resync_count == 0
+    source.row("a", 3)
+    source.rows.finish()
+    await asyncio.wait_for(waiting, 1)
+    metrics = view.metrics
+    assert metrics.generation == original.generation + 1
+    assert original.resync_count == 0
+    assert metrics.resync_count == 1
+    assert metrics.last_error == "View subscription interrupted"
+    assert metrics.resident_entries == 1
+    assert metrics.pending_keys == metrics.pending_bytes == 0
+    assert metrics.queue_high_water == 1
+    assert await view.get("a") == 3
+    await source.close_view(view)
+
+
+async def test_truncate_during_reload_discards_stale_results(source: Source) -> None:
+    view = await source.ready()
+    old = await view.snapshot()
+    for _ in range(2):
+        source.manager._emitter.emit(MapLifecycleEvent.TRUNCATED.value, "events")
+        assert not view.ready
+        await source.query()
+        assert view.metrics.resync_count == 0
+    source.row("new", 99)
+    source.rows.finish()
+    await asyncio.wait_for(view.wait_ready(), 1)
+    assert view.metrics.resync_count == 1
+    assert await view.get("new") == 99
+    assert not await view.contains_key("a")
+    assert old[0].value == 1
+    await source.close_view(view)
+
+
+async def test_periodic_reload_finds_silent_loss_and_stops_on_close(source: Source) -> None:
+    view = await source.ready(verify_interval_seconds=0.1)
+    await source.query()
+    assert not view.ready
+    source.row("a", 2)
+    source.rows.finish()
+    await asyncio.wait_for(view.wait_ready(), 1)
+    assert await view.get("a") == 2
+    assert view.metrics.resync_count == 1
+    assert view.metrics.last_error is None
+    await source.close_view(view)
+
+
+async def test_failed_live_batch_and_failed_reload_count_once(source: Source) -> None:
+    view = await source.ready()
+    await source.events.event(source.ids[1])
+    await source.query()
+    source.row("a", 2)
+    source.rows.finish(ConnectionError("repair failed"))
+    await source.query()
+    assert not view.ready
+    source.rows.finish(ConnectionError("reload failed"))
+    await source.query()
+    assert view.metrics.resync_count == 0
+    source.row("b", 3)
+    source.rows.finish()
+    await asyncio.wait_for(view.wait_ready(), 1)
+    assert view.metrics.last_error == "reload failed"
+    assert view.metrics.resync_count == 1
+    assert await view.get("b") == 3
+    assert not await view.contains_key("a")
+    await source.close_view(view)
+
+
+async def test_pending_budget_counts_duplicates_once_and_staged_rows(source: Source) -> None:
+    encode = source.events.serializer.serialize
+    key_size = len(encode("a"))
+    size = key_size + len(encode(1))
+    view = await source.ready(max_pending_bytes=key_size + size)
+    assert view.metrics.resident_bytes == size
+    for _ in range(4):
+        await source.events.event(source.ids[1])
+    await source.query()
+    assert view.metrics.pending_keys == 1
+    assert view.metrics.pending_bytes == key_size
+    source.row("a", 1234)  # The oversized row aborts consumption before completion.
+    await source.query()
+    assert not view.ready
+    assert view.metrics.last_error == "Pending view byte limit exceeded"
+    source.row("a", 1234)
+    source.rows.finish()
+    await asyncio.wait_for(view.wait_ready(), 1)
+    assert view.metrics.resident_bytes == key_size + len(encode(1234))
+    assert view.metrics.pending_bytes == 0
+    assert view.metrics.resync_count == 1
+    await source.close_view(view)
+
+
+async def test_resident_byte_overflow_never_publishes_partial_image(source: Source) -> None:
+    view = await source.ready(max_bytes=6)
+    source.manager._emitter.emit(MapLifecycleEvent.TRUNCATED.value, "events")
+    await source.query()
+    source.row("a", 12345)
+    source.rows.finish()
+    await source.unsubscribe()
+    with pytest.raises(BufferError, match="byte limit"):
+        await view.wait_ready()
+    assert view.status == ViewStatus.FAILED
+    assert view.metrics.resident_entries == 0
+    assert view.metrics.resync_count == 0
+    await view.close()
+
+
+async def test_recovery_has_one_deadline_while_disconnected(source: Source) -> None:
+    view = await source.ready(recovery_timeout_seconds=0.1)
+    source.manager._disconnect()
+    with pytest.raises(TimeoutError):
+        async with asyncio.timeout(1):
+            await view.wait_ready()
+    assert view.status == ViewStatus.FAILED
+    assert view.metrics.resync_count == 0
+    await view.close()
+
+
+async def test_release_while_disconnected_is_terminal(source: Source) -> None:
+    view = await source.ready()
+    source.manager._disconnect()
+    waiter = asyncio.create_task(view.wait_ready())
+    await asyncio.sleep(0)
+    source.manager._close()
+    with pytest.raises(RuntimeError, match="closed"):
+        await asyncio.wait_for(waiter, 1)
+    assert view.status == ViewStatus.CLOSED
+    await view.close()
+
+
+async def test_prolonged_churn_exhausts_bounded_recovery(source: Source, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(CacheView, "_MAX_ATTEMPTS", 2)
+    monkeypatch.setattr(CacheView, "_MAX_ROUNDS", 1)
+    view = await source.ready()
+    await source.events.event(source.ids[1])
+    for attempt in range(3):
+        if attempt:
+            await source.query()
+            await source.events.event(source.ids[1])
+            await asyncio.sleep(0)
+            source.rows.finish()
+        await source.query()
+        await source.events.event(source.ids[1])
+        await asyncio.sleep(0)
+        source.rows.finish()
+    await source.unsubscribe()
+    assert view.status == ViewStatus.FAILED
+    with pytest.raises(ConnectionError, match="exhausted.*sustained changes"):
+        await view.wait_ready()
+    assert view.metrics.resync_count == 0
+    await view.close()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"verify_interval_seconds": float("nan")},
+        {"verify_interval_seconds": -1},
+        {"recovery_timeout_seconds": float("inf")},
+        {"recovery_timeout_seconds": 0},
+        {"max_bytes": False},
+        {"max_pending_bytes": 0},
+    ],
+)
+async def test_invalid_recovery_limits_fail_before_subscribing(source: Source, options: Any) -> None:
+    with pytest.raises(ValueError):
+        await source.open(**options)
+
+
+async def test_live_chunk_rechecks_keep_committed_value_and_bytes(source: Source) -> None:
+    view = await source.ready()
+    before = view.metrics
+    for key in ["a", *map(str, range(256))]:
+        await source.events.event(source.ids[1], key_value=key)
+    await source.query()
+    source.row("a", 12345)
+    source.rows.finish()
+    await source.query()
+    for _ in range(3):
+        await source.events.event(source.ids[0])
+    await asyncio.sleep(0)
+    assert view.metrics.pending_keys == 257
+    assert view.metrics.queue_high_water == 257
+    assert view.metrics.resident_bytes == before.resident_bytes
+    assert await view.get("a") == 1
+    source.row("255", 2)
+    source.rows.finish()
+    await source.query()
+    assert view.metrics.pending_keys == 1
+    # Clean keys publish together once every chunk succeeds. Only "a" needs a new answer.
+    assert await view.get("255") == 2
+    assert view.metrics.resident_bytes == before.resident_bytes * 2 + 2
+    assert await view.get("a") == 1
+    # A delayed delete must not evict an entry that has already been reinserted.
+    source.row("a", 345)
+    source.rows.finish()
+    async with asyncio.timeout(1):
+        while view.metrics.pending_keys:
+            await asyncio.sleep(0)
+    assert await view.get("a") == 345
+    assert await view.get("255") == 2
+    assert view.metrics.resync_count == 0
+    assert view.metrics.pending_bytes == 0
+    assert view.metrics.resident_bytes == before.resident_bytes * 2 + 4
+    await source.close_view(view)
+
+
+async def test_new_key_overflow_recovers_without_eviction(source: Source) -> None:
+    view = await source.ready(max_dirty_keys=1)
+    await source.events.event(source.ids[0])
+    await source.query()
+    await source.events.event(source.ids[1], key_value="b")
+    await source.query()
+    assert view.status == ViewStatus.RECOVERING
+    assert view.metrics.last_error == "Dirty key limit exceeded"
+    source.row("a", 2)
+    source.row("b", 3)
+    source.rows.finish()
+    await asyncio.wait_for(view.wait_ready(), 1)
+    assert view.metrics.queue_high_water == 1
+    assert await view.size() == 2
+    await source.close_view(view)
+
+
+async def test_live_request_timeout_rebuilds_and_releases_route(source: Source) -> None:
+    view = await source.ready()
+    source.events.session.options.request_timeout_seconds = 0.15
+    await source.events.event(source.ids[1])
+    await source.query()
+    await source.query()
+    assert view.status == ViewStatus.RECOVERING
+    assert view.metrics.last_error == "Live view repair timed out"
+    source.row("a", 4)
+    source.rows.finish()
+    await asyncio.wait_for(view.wait_ready(), 1)
+    assert await view.get("a") == 4
+    assert view.metrics.resync_count == 1
+    await source.close_view(view)
+
+
+async def test_failed_last_chunk_withdraws_without_applying_first_chunk(source: Source) -> None:
+    view = await source.ready()
+    for key in ["a", *map(str, range(256))]:
+        await source.events.event(source.ids[1], key_value=key)
+    await source.query()
+    source.row("a", 2)
+    source.rows.finish()
+    await source.query()
+    assert await view.get("a") == 1
+    source.rows.finish(ConnectionError("last chunk lost"))
+    await source.query()
+    assert not view.ready
+    assert view.metrics.resident_bytes == 0
+    assert view.metrics.last_error == "last chunk lost"
+    with pytest.raises(ConnectionError, match="recovering"):
+        await view.get("a")
+    source.row("b", 3)
+    source.rows.finish()
+    await asyncio.wait_for(view.wait_ready(), 1)
+    assert await view.get("b") == 3
+    assert not await view.contains_key("a")
+    await source.close_view(view)
+
+
+async def test_batch_at_capacity_counts_removals_before_insertions(source: Source) -> None:
+    view = await source.ready(max_entries=1, max_bytes=6)
+    await source.events.event(source.ids[1], key_value="b")
+    await source.events.event(source.ids[0])
+    await source.query()
+    source.row("b", 2)
+    source.rows.finish()
+    async with asyncio.timeout(1):
+        while view.metrics.pending_keys:
+            await asyncio.sleep(0)
+    assert await view.get("b") == 2
+    assert not await view.contains_key("a")
+    assert view.metrics.resident_entries == 1
+    assert view.metrics.resident_bytes == 6
+    assert view.metrics.resync_count == 0
+    await source.close_view(view)

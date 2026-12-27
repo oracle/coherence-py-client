@@ -58,18 +58,79 @@ timeout covers this entire sequence. No partial result is returned on failure.
 ``max_entries`` bounds the number of matching rows. ``max_dirty_keys`` bounds
 distinct keys awaiting recheck, including those in a query. Restricted queries
 use batches of up to 256 keys. If a key cannot be used in a restriction,
-the view scans the original filtered result once for the batch. Exceeding either
-limit raises ``BufferError`` without evicting matches.
+the view scans the original filtered result once for the batch.
 
 After opening, reads are local and eventually consistent. They use the last
-complete result while the server rechecks changed keys. Use a fresh server
+complete result while the server rechecks changed keys. Once all chunks in a
+batch succeed, clean answers are published together. Keys that changed again
+keep their previous values until a subsequent check. Use a fresh server
 query when you need the current backing result. ``contains_key`` distinguishes
 an absent entry from a stored ``None``. Values and snapshots are copied.
 A snapshot is a tuple of ``MapEntry`` objects so keys such as ``True`` and
 ``1`` can remain distinct.
 
-Check ``view.status`` for availability. On a stream gap, truncate, failed query
-or capacity error, the view becomes ``ViewStatus.FAILED``. Local reads and
-``await view.wait_ready()`` raise the cause. Close the view and create a fresh
-one to rebuild. Exiting the context or calling ``await view.close()`` releases
-only this view's subscriptions. Other views and the source cache stay open.
+Recovery and periodic reconciliation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+After a detected stream gap, truncate or failed live repair, the view
+immediately enters ``ViewStatus.RECOVERING``. Local reads raise
+``ConnectionError``. The cache restores lost subscriptions and waits for
+acknowledgements before the view runs a fresh query. Changes during the
+reload are reconciled before reads resume. Ordinary updates, clear and expiry
+use the same filtered rechecks as initialization. Duplicate or delayed events
+cannot supply a stale value directly.
+
+``await view.wait_ready()`` waits for a complete image. An acknowledged write
+can still precede its event. Cancelling a waiter leaves the view running.
+Each recovery has at most five attempts with exponential backoff within a
+single deadline (``recovery_timeout_seconds``, default 30). Exhausting that
+budget or exceeding resident capacity puts the view in ``ViewStatus.FAILED``.
+Reads and waiters then raise the failure. Close the failed view before opening
+a fresh one.
+
+The server has no replay position. A silently missed event can leave a view
+stale, including after an acknowledged reconnect (see
+`Coherence issue 231 <https://github.com/oracle/coherence/issues/231>`_).
+Periodic reconciliation is off by default. Set ``verify_interval_seconds``
+to request a full reload after each interval measured from the last successful
+load. It temporarily suspends reads and adds server work even on a quiet cache.
+Neither retry delays nor periodic reloads guarantee event delivery.
+
+.. code-block:: python
+
+    async with await cache.view(predicate, verify_interval_seconds=60) as view:
+        await view.wait_ready()
+        stats = view.metrics
+        print(stats.resident_entries, stats.resync_count, stats.last_error)
+
+Destroying or releasing the source cache or closing its session closes the
+view. A new cache with the same name needs a new view. Exiting the context or
+calling ``await view.close()`` repeatedly is safe and leaves other views and
+the source cache open.
+
+Capacity and metrics
+~~~~~~~~~~~~~~~~~~~~
+
+A view keeps all matching entries. The defaults are 10,000 entries and
+64 MiB (``max_bytes``) per published or replacement image. Exceeding either
+limit raises ``BufferError`` without evicting matches. Pending repairs are
+limited to 1,000 distinct keys and 8 MiB (``max_pending_bytes``). Overflow
+or more than 64 consecutive repair rounds triggers recovery on a live view.
+During initial load, exceeding a limit fails creation.
+
+``view.ready`` reports current availability. ``view.metrics`` returns an
+immutable snapshot with these fields.
+
+* ``status`` and ``generation`` identify the current state and generation.
+  Generation starts at one and advances when an image is retired.
+* ``resident_entries`` and ``resident_bytes`` describe the published image.
+  Both are zero while unavailable.
+* ``pending_keys`` counts queued and in-flight keys once each, even on repeated
+  writes. ``queue_high_water`` is the lifetime peak of this count.
+* ``pending_bytes`` counts queued and in-flight key identities and staged
+  repair rows. Byte budgets use serialized key identities and wire value sizes.
+  Python object overhead, transport buffers and caller copies are excluded.
+* ``resync_count`` counts successful full replacements, including periodic
+  reloads. Initial load, ordinary repairs and failed attempts do not increment it.
+* ``last_error`` retains the latest recovery error or terminal failure message
+  after a successful rebuild. Initially it is ``None``.
