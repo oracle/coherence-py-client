@@ -6,7 +6,7 @@
 
 Java numbers have explicit widths, including inside maps. Bare Python int and float
 are ambiguous. Float32 rounds to IEEE binary32, Float64 uses binary64. Decimal,
-temporal, reference and sparse encodings are outside this subset. User types are
+temporal, reference and sparse encodings are outside the typed value subset. User types are
 inert indexed records. The caller must select POF before invoking the framed codec.
 """
 
@@ -26,8 +26,9 @@ _MAX_DEPTH = 64
 # com.tangosol.io.pof.PofConstants
 _INT16, _INT32, _INT64 = -1, -2, -3
 _FLOAT32, _FLOAT64 = -5, -6
-_BOOLEAN, _OCTET, _BINARY, _STRING = -11, -12, -13, -15
-_COLLECTION, _UNIFORM_ARRAY, _MAP = -22, -25, -28
+_DECIMALS = {-8: (7, 96), -9: (16, 384), -10: (34, 6144)}  # precision, maximum scale
+_BOOLEAN, _OCTET, _BINARY, _CHAR, _STRING = -11, -12, -13, -14, -15
+_COLLECTION, _ARRAY, _UNIFORM_ARRAY, _MAP = -22, -24, -25, -28
 _FALSE, _TRUE, _EMPTY_STRING, _EMPTY_COLLECTION, _NULL = -33, -34, -35, -36, -37
 _POS_INFINITY, _NEG_INFINITY, _NAN = -38, -39, -40
 _MINUS_ONE, _ZERO, _TWENTY_TWO = -41, -42, -64
@@ -329,6 +330,14 @@ class _Reader(_Budget):
             raise PofError(f"Packed integer exceeds {bits} bits")
         return ~magnitude if negative else magnitude
 
+    def decimal_parts(self, tag: int) -> tuple[int, int]:
+        precision, maximum = _DECIMALS[tag]
+        unscaled = self.packed(128)
+        scale = self.packed()
+        if abs(unscaled) >= 10**precision or not 1 - maximum <= scale <= maximum:
+            raise PofError("Invalid POF decimal precision or scale")
+        return unscaled, scale
+
     def count(self, slots: int = 1) -> int:
         count = self.packed()
         if count < 0:
@@ -443,6 +452,29 @@ class _Reader(_Budget):
                 raise PofError("Property indexes must be nonnegative and strictly increasing")
             yield index, self.read(depth + 1), start
             previous = index
+
+
+class _FrameReader(_Reader):
+    """Validate additional wire shapes without enabling typed cache bindings."""
+
+    def read_value(self, tag: int, depth: int) -> object:
+        # Keep intermediate map keys distinct from strings, numbers and collections.
+        if tag == _ARRAY:
+            return tuple(self.read(depth + 1) for _ in range(self.count()))
+        if tag in _DECIMALS:
+            return self.decimal_parts(tag)
+        if tag == _CHAR:
+            # One UTF-8 BMP scalar with no length prefix. Never consume a fourth byte.
+            first = self.byte()
+            if 0x80 <= first < 0xC2 or first >= 0xF0:
+                raise PofError("Invalid POF character")
+            extra = 0 if first < 0x80 else 1 if first < 0xE0 else 2
+            try:
+                char = (bytes([first]) + self.take(extra)).decode("utf-8")
+            except UnicodeDecodeError as error:
+                raise PofError("Invalid POF character") from error
+            return tag, char
+        return super().read_value(tag, depth)
 
 
 def encode_raw(value: object) -> bytes:

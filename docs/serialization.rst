@@ -118,6 +118,13 @@ start with another ``15``. Validation checks structure, leaving schema
 compatibility to the application. Ordinary Python ``bytes`` remain a
 logical byte array. Frames cannot be used as keys or JSON values.
 
+Frames also preserve Java object arrays, individual characters (one
+UTF-8 encoded BMP scalar) and decimal32, decimal64 and decimal128 values,
+including inside portable records. The validator checks decimal precision
+and scale without converting the number to a Python float. It rejects
+surrogates and overlong character encodings. These forwarding rules do
+not add new typed cache bindings or register server-side classes.
+
 * ``get`` returns ``None`` on a miss. A stored null is a frame with bytes
   ``15 64``. A present value with an empty payload is invalid.
 * ``put`` returns the previous frame, or ``None`` for an empty response
