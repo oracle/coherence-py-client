@@ -32,7 +32,13 @@ from .processor import EntryProcessor, ExtractorProcessor
 from .serialization import PofSerializer
 
 _CONTROLS = (f.Filter, ValueExtractor, Comparator, EntryAggregator, EntryProcessor, ai.BinaryQuantIndex)
-_EMPTY = {IdentityExtractor: 52, f.AlwaysFilter: 61, f.NeverFilter: 80, f.PresentFilter: 84, CountAggregator: 28}
+_EMPTY: dict[type[Any], int] = {
+    IdentityExtractor: 52,
+    f.AlwaysFilter: 61,
+    f.NeverFilter: 80,
+    f.PresentFilter: 84,
+    CountAggregator: 28,
+}
 _COMPARISONS: dict[type[Any], int] = {
     f.ContainsAllFilter: 65,
     f.ContainsAnyFilter: 66,
@@ -78,7 +84,7 @@ def _record(type_id: int, *fields: object) -> wire.UserType:
     return wire.UserType(type_id, 0, tuple(enumerate(fields)))
 
 
-_EXTRACTING_AGGREGATORS = {
+_EXTRACTING_AGGREGATORS: dict[type[Any], int] = {
     a.AverageAggregator: 20,
     a.SumAggregator: 23,
     a.DistinctValuesAggregator: 29,
@@ -390,14 +396,10 @@ class ResultReader(_ObjectReader):
     """Additional result shapes, scoped to server operations, never cache values."""
 
     def read_value(self, tag: int, depth: int) -> object:
-        if tag == -24:  # T_ARRAY (TopNAggregator)
+        if tag == wire._ARRAY:  # TopNAggregator
             return [self.read(depth + 1) for _ in range(self.count())]
-        if tag in (-8, -9, -10):  # T_DECIMAL32, T_DECIMAL64, T_DECIMAL128
-            precision, maximum = {-8: (7, 96), -9: (16, 384), -10: (34, 6144)}[tag]
-            unscaled = self.packed(128)
-            scale = self.packed()
-            if abs(unscaled) >= 10**precision or not 1 - maximum <= scale <= maximum:
-                raise wire.PofError("Invalid POF decimal precision or scale")
+        if tag in wire._DECIMALS:
+            unscaled, scale = self.decimal_parts(tag)
             # Construct directly so the caller's decimal context never rounds the result.
             return Decimal((int(unscaled < 0), tuple(map(int, str(abs(unscaled)))), -scale))
         return super().read_value(tag, depth)

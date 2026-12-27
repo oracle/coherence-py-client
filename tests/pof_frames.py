@@ -5,6 +5,7 @@
 """Use the Java S1 inputs without registering or constructing an Account."""
 
 import asyncio
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -77,6 +78,20 @@ async def controls(session: Session, service: str, first: PofFrame) -> None:
     assert await cache.get("octets") == PofFrame(wire.encode(first.data))
     assert await parent.get("octets") == first.data
 
+    # Java Object[]{1L, 0L}, three widths of BigDecimal, and a boxed character.
+    path = Path(__file__).parent / "fixtures/pof/AggregationFixtures.hex"
+    values = {
+        key: PofFrame(bytes.fromhex(data))
+        for key, data in (line.split() for line in path.read_text().splitlines())
+        if key in ("topResult", "sumResult", "averageResult", "largeResult")
+    }
+    assert len(values) == 4
+    values["char"] = PofFrame(bytes.fromhex("154dc2a3"))
+    await cache.put_all(values)
+    assert {e.key: e.value async for e in await cache.get_all(set(values))} == values
+    assert await cache.put("char", values["topResult"]) == values["char"]
+    assert await cache.get("char") == values["topResult"]
+
     await cache.put("a", first)
     if session._protocol_version:
         try:
@@ -130,7 +145,7 @@ async def front_and_reconnect(session: Session, first: PofFrame) -> None:
     parent: Any = await session.get_cache(f"pof-{uuid4().hex}", opts)
     cache = parent.encoded()
     changes: asyncio.Queue[str] = asyncio.Queue()
-    listener = MapListener().on_any(lambda event: changes.put_nowait(event.description))
+    listener: MapListener[Any, Any] = MapListener().on_any(lambda event: changes.put_nowait(event.description))
     await parent.add_map_listener(listener, lite=True)
     await parent.put("a", "resident")
     assert await asyncio.wait_for(changes.get(), 5) == "insert"

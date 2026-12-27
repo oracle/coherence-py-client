@@ -5,6 +5,7 @@
 """Conformance, ownership and transport boundaries for preframed POF values."""
 
 from dataclasses import FrozenInstanceError
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,6 +22,7 @@ from coherence.event import MapListener
 from coherence.pof import PofContext, PofError
 from coherence.serialization import JSONSerializer, PofSerializer, _FrameSerializer
 from coherence.util import RequestFactory, RequestFactoryV1
+from tests.pof_controls import controls
 from tests.pof_frames import account_frames
 from tests.pof_types import Key, NewAccount, register_key
 from tests.unit.pof_manifest import load_manifest
@@ -40,6 +42,100 @@ def test_java_frames(vector: dict[str, Any]) -> None:
 def test_java_invalid_frames(vector: dict[str, Any]) -> None:
     with pytest.raises(PofError):
         PofFrame(bytes.fromhex(vector["framedHex"]))
+
+
+def supplemental_frames() -> dict[str, bytes]:
+    serializer = PofSerializer()
+    frames = {f"Control/{k}": serializer.serialize_control(v, query=True) for k, v in controls().items()}
+    for path in sorted((Path(__file__).parents[1] / "fixtures/pof").glob("*Fixtures.hex")):
+        for line in path.read_text().splitlines():
+            name, data = line.split()
+            frames[f"{path.stem}/{name}"] = bytes.fromhex(data)
+    return frames
+
+
+SUPPLEMENTAL = supplemental_frames()
+
+
+@pytest.mark.parametrize("case", SUPPLEMENTAL)
+def test_forward_supplemental_frames(case: str) -> None:
+    data = SUPPLEMENTAL[case]
+    assert bytes(PofFrame(data)) == data
+
+
+def packed(number: int) -> bytes:
+    writer = wire._Writer()
+    writer.packed(number, 128)
+    return bytes(writer.data)
+
+
+@pytest.mark.parametrize("tag,precision,maximum", [(0x47, 7, 96), (0x48, 16, 384), (0x49, 34, 6144)])
+def test_frame_decimal_bounds(tag: int, precision: int, maximum: int) -> None:
+    def frame(n: int, scale: int) -> bytes:
+        return bytes([0x15, tag]) + packed(n) + packed(scale)
+
+    limit = 10**precision
+    for n in (1 - limit, 0, limit - 1):
+        for scale in (1 - maximum, maximum):
+            data = frame(n, scale)
+            assert bytes(PofFrame(data)) == data
+    for n, scale in [(-limit, 0), (limit, 0), (1, -maximum), (1, maximum + 1)]:
+        with pytest.raises(PofError, match="decimal"):
+            PofFrame(frame(n, scale))
+
+
+@pytest.mark.parametrize("code", [0, 127, 128, 0x7FF, 0x800, 0x20AC, 0xFFFF])
+def test_frame_character(code: int) -> None:
+    # A character has no length prefix. Its next byte starts the next tagged value.
+    data = b"\x15\x57\x02\x4d" + chr(code).encode() + b"\x64"
+    assert bytes(PofFrame(data)) == data
+
+
+@pytest.mark.parametrize(
+    "root",
+    [
+        "4d",
+        "4d80",
+        "4dc080",
+        "4dc2",
+        "4dc241",
+        "4de08080",
+        "4deda080",
+        "4de282",
+        "4df09f8c8d",
+        "4700",
+        "48800000",
+        "49008000",
+        "49" + "ff" * 19 + "0100",
+        "57",
+        "5740",
+        "57016464",
+        "570264",
+        "57014dff",
+        "570150",
+        "57014700",
+    ],
+)
+def test_invalid_structural_frames(root: str) -> None:
+    with pytest.raises(PofError):
+        PofFrame(bytes.fromhex("15" + root))
+
+
+def test_frame_array_limits_and_typed_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
+    for root in ("5700", "4d61", "47a21302"):
+        data = bytes.fromhex("15" + root)
+        assert bytes(PofFrame(data)) == data
+        with pytest.raises(wire.UnsupportedType):
+            PofSerializer().deserialize(data)
+
+    # Unknown user type 10003 with an Object[] of a collection, char and decimal.
+    data = bytes.fromhex("15939c010000570355014d614dc2a347a2130240")
+    assert bytes(PofFrame(data)) == data
+    with pytest.raises(wire.LimitError):
+        PofFrame(b"\x15" + b"\x57\x01" * 65 + b"\x64")
+    monkeypatch.setattr(wire, "_MAX_VALUES", 5)
+    with pytest.raises(wire.LimitError):
+        PofFrame(data)
 
 
 def test_owned_bytes_and_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -159,7 +255,7 @@ async def test_guards_before_dispatch(version: int) -> None:
         await view.put_all({"a": FIRST, "b": FIRST.data})
     with pytest.raises(PofError):
         await view.get(FIRST)
-    listener = MapListener()
+    listener: MapListener[Any, Any] = MapListener()
     await cache.add_map_listener(listener)
     with pytest.raises(OperationNotSupportedError, match="full listeners"):
         await view.put("a", FIRST)

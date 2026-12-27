@@ -99,7 +99,7 @@ class PofFrame:
         if memoryview(data).nbytes > _pof._MAX_BYTES + len(_pof._MARKER):
             raise _pof.LimitError("POF byte limit exceeded")
         owned = bytes(data)
-        _pof._Reader(owned, framed=True).root()
+        _pof._FrameReader(owned, framed=True).root()
         object.__setattr__(self, "data", owned)
 
     def __bytes__(self) -> bytes:
