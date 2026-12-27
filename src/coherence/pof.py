@@ -82,6 +82,29 @@ class Evolvable:
         return updated
 
 
+@dataclass(frozen=True, slots=True, init=False, repr=False)
+class PofFrame:
+    """One owned, externally framed POF value for cache.encoded().
+
+    Validate the complete supported wire structure without an application
+    context. The encoded bytes are immutable and contain the 0x15 marker.
+    """
+
+    data: bytes
+
+    def __init__(self, data: bytes | bytearray | memoryview):
+        if not isinstance(data, (bytes, bytearray, memoryview)):
+            raise TypeError("PofFrame requires bytes, bytearray or memoryview")
+        if memoryview(data).nbytes > _pof._MAX_BYTES + len(_pof._MARKER):
+            raise _pof.LimitError("POF byte limit exceeded")
+        owned = bytes(data)
+        _pof._Reader(owned, framed=True).root()
+        object.__setattr__(self, "data", owned)
+
+    def __bytes__(self) -> bytes:
+        return self.data
+
+
 class _Properties:
     def __init__(self) -> None:
         self._schema: list[tuple[int, type[Any], bool]] = []
@@ -207,7 +230,7 @@ class PofContext:
         """Register one exact class. IDs 0 through 999 are reserved for Coherence."""
         _number("Application type ID", type_id, 1000)
         _number("Implementation version", version)
-        if not isinstance(cls, type) or cls.__module__ in ("builtins", _pof.__name__):
+        if not isinstance(cls, type) or issubclass(cls, PofFrame) or cls.__module__ in ("builtins", _pof.__name__):
             raise PofError("Expected an application class")
         if not callable(read) or not callable(write):
             raise PofError("Expected reader and writer callbacks")

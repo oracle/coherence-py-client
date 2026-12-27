@@ -13,6 +13,7 @@ from typing import Final
 # expose these symbols in top-level namespace
 from .aggregator import Aggregators as Aggregators
 from .client import CacheOptions as CacheOptions
+from .client import EncodedCache as EncodedCache
 from .client import NamedCache as NamedCache
 from .client import NamedMap as NamedMap
 from .client import Options as Options
@@ -25,6 +26,7 @@ from .extractor import Extractors as Extractors
 from .filter import Filters as Filters
 from .local_cache import CacheStats as CacheStats
 from .local_cache import NearCacheOptions as NearCacheOptions
+from .pof import PofFrame as PofFrame
 from .processor import Processors as Processors
 from .view import CacheView as CacheView
 from .view import ViewMetrics as ViewMetrics

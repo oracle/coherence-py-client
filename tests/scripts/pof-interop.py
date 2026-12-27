@@ -23,6 +23,7 @@ from coherence.comparator import SafeComparator
 from coherence.event import MapEvent, MapListener
 from coherence.filter import MapEventFilter
 from coherence.serialization import proxy
+from tests import pof_frames
 from tests.cache_views import cache_views
 from tests.near_fills import near_fills
 from tests.near_invalidation import java_writer, near_invalidation
@@ -446,7 +447,20 @@ def run(fixtures: Path, classpath: Path) -> None:
         mapping.write(config, encoding="utf-8")
         with s2.cluster(cp, "grpc.client.interop.TypedMember") as members:
             storage, proxy_member, port = members
+            frames = pof_frames.account_frames()
             for version in [0, 1]:
+                framed = runner.run(pof_frames.frame_session(port, version))
+                try:
+
+                    def forward(name: str, op: str) -> str:
+                        return runner.run(pof_frames.operation(framed, name, op, frames))
+
+                    for service in ("pof", "java"):
+                        s2.measure(members, "python-encoded", f"v{version}", "pof", service, forward, core)
+                        runner.run(pof_frames.controls(framed, service, frames[0]))
+                    runner.run(pof_frames.front_and_reconnect(framed, frames[0]))
+                finally:
+                    runner.run(framed.close())
                 for wire in ["pof", "json"]:
                     session = runner.run(connect(port, version, wire))
                     try:
