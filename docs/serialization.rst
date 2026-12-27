@@ -43,18 +43,18 @@ Native POF (experimental)
 
 Use a proxy configured for ``pof``. For application types, agree on type IDs,
 versions, field indexes and field types with every reader before writing data.
-The following example uses an explicit Java Long. The wire types in
-``coherence._pof`` are internal and may change.
+Import the value types from ``coherence.pof``. The following example uses
+a Java Long for a balance beyond the exact integer range of a double.
 
 .. code-block:: python
 
-    from coherence import Options, Session, _pof
+    from coherence import Options, Session, pof
 
     async def example():
         session = await Session.create(Options(ser_format="pof"))
         try:
             cache = await session.get_cache("balances")
-            balance = _pof.Int64(9007199254740993)
+            balance = pof.Int64(9007199254740993)
             await cache.put("Ada", balance)
             assert await cache.get("Ada") == balance
         finally:
@@ -64,19 +64,30 @@ Supported wire values
 ~~~~~~~~~~~~~~~~~~~~~
 
 * ``None``, booleans, Unicode strings, Python ``bytes`` for Java byte arrays,
-  ``Binary`` for Java Binary and ``Octet`` for unsigned bytes.
+  ``pof.Binary(b"abc")`` for Java Binary and ``pof.Octet(255)`` for one
+  unsigned byte. The same bytes in a Binary and a byte array have different
+  wire types.
 * Signed ``Int16``, ``Int32`` and ``Int64``, plus IEEE 754 ``Float32`` and
   ``Float64``. Float32 rounds to binary32. Use these wrappers for numbers,
   including keys and nested values. Bare Python integers and floats are
   rejected because the Java width would be ambiguous.
-* ``Int32Array``, lists and dictionaries with hashable keys. Use scalar keys
+* ``pof.Int32Array((1, 2))`` for a Java int array, lists and dictionaries with hashable keys. Use scalar keys
   for interoperability. Map iteration order affects the encoded bytes.
 * Indexed ``UserType`` records with a type ID, a version and strictly increasing
   property indexes. Without a context, records remain data. The client never
   imports a class named in the payload. For example, the Java interoperability fixture uses
-  ``_pof.UserType(10002, 2, ((0, "Ada"), (1, _pof.Int64(42)), (2, "EUR")))``.
+  ``pof.UserType(10002, 2, ((0, "Ada"), (1, pof.Int64(42)), (2, "EUR")))``.
 * Compact constants for small integers, booleans, empty strings and
-  collections, NaN and infinities retain their compact representation.
+  collections, NaN and infinities retain their ``pof.Compact`` representation.
+  A compact constant cannot identify the boxed numeric width of a cache key.
+
+For example, a list can contain both a Long and a Java int array.
+
+.. code-block:: python
+
+    from coherence.pof import Int32Array, Int64
+
+    values = [Int64(42), Int32Array((1, 2, 3))]
 
 The codec limits each raw root to 16 MiB, 100,000 values and 64 levels below
 the root. A missing entry and a serialized null can both return ``None``.
@@ -156,13 +167,13 @@ For example, with an Integer-valued cache opened in a POF session,
 
 .. code-block:: python
 
-    from coherence import Aggregators, Extractors, Filters, Processors, _pof
+    from coherence import Aggregators, Extractors, Filters, Processors, pof
     from coherence.event import MapListener
     from coherence.filter import MapEventFilter
 
     async def inspect(cache):
         identity = Extractors.identity()
-        above = Filters.greater(identity, _pof.Int32(10))
+        above = Filters.greater(identity, pof.Int32(10))
         subset = Filters.for_keys(above, ["a", "b"])
         rows = [(e.key, e.value) async for e in await cache.entries(subset)]
         count = await cache.aggregate(Aggregators.count(), filter=above)
@@ -172,7 +183,7 @@ For example, with an Integer-valued cache opened in a POF session,
         listener = MapListener().on_any(lambda event: print(event.key, event.new))
         await cache.add_map_listener(listener, updates)
         try:
-            await cache.put("a", _pof.Int32(42))
+            await cache.put("a", pof.Int32(42))
         finally:
             await cache.remove_map_listener(listener, updates)
         return rows, count, value
@@ -206,9 +217,9 @@ are outside this subset.
 .. code-block:: python
 
     async def example_keys(cache):
-        from coherence import _pof
+        from coherence import pof
 
-        values = {_pof.Int32(1): "Integer", _pof.Int64(1): "Long", True: "Boolean"}
+        values = {pof.Int32(1): "Integer", pof.Int64(1): "Long", True: "Boolean"}
         await cache.put_all(values)
         rows = await cache.get_all(set(values))
         assert {entry.key: entry.value async for entry in rows} == values

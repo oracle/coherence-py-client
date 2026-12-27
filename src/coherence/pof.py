@@ -2,7 +2,7 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Explicit classic PortableObject bindings. Only application-supplied callbacks construct objects."""
+"""Public POF value types, encoded frames and classic PortableObject bindings."""
 
 from __future__ import annotations
 
@@ -10,8 +10,18 @@ from dataclasses import dataclass, is_dataclass, replace
 from typing import Any, Callable, Self, TypeVar, cast
 
 from . import _pof
+from ._pof import Binary as Binary
+from ._pof import Compact as Compact
+from ._pof import Float32 as Float32
+from ._pof import Float64 as Float64
+from ._pof import Int16 as Int16
+from ._pof import Int32 as Int32
+from ._pof import Int32Array as Int32Array
+from ._pof import Int64 as Int64
+from ._pof import Octet as Octet
 from ._pof import PofError as PofError
 from ._pof import UnsupportedType as UnsupportedType
+from ._pof import UserType as UserType
 
 T = TypeVar("T")
 _Schema = tuple[tuple[int, type[Any], bool], ...]
@@ -22,15 +32,15 @@ _NATIVE = (
     bytes,
     list,
     dict,
-    _pof.Int16,
-    _pof.Int32,
-    _pof.Int64,
-    _pof.Float32,
-    _pof.Float64,
-    _pof.Octet,
-    _pof.Binary,
-    _pof.Int32Array,
-    _pof.Compact,
+    Int16,
+    Int32,
+    Int64,
+    Float32,
+    Float64,
+    Octet,
+    Binary,
+    Int32Array,
+    Compact,
 )
 
 
@@ -137,10 +147,10 @@ class PofReader(_Properties):
         if field is None:
             return default
         value = field[0]
-        if isinstance(value, _pof.Compact) and kind is not _pof.Compact:
+        if isinstance(value, Compact) and kind is not Compact:
             value = value.value
-            if not boxed and kind is _pof.Int64 and isinstance(value, _pof.Int32):
-                value = _pof.Int64(value.value)
+            if not boxed and kind is Int64 and isinstance(value, Int32):
+                value = Int64(value.value)
         if value is None and default is None:
             return None
         if type(value) is not kind:
@@ -151,10 +161,10 @@ class PofReader(_Properties):
         return self._read(index, str, None)
 
     def read_int32(self, index: int) -> int:
-        return self._read(index, _pof.Int32, _pof.Int32(0)).value
+        return self._read(index, Int32, Int32(0)).value
 
     def read_int64(self, index: int) -> int:
-        return self._read(index, _pof.Int64, _pof.Int64(0)).value
+        return self._read(index, Int64, Int64(0)).value
 
     def read_boolean(self, index: int) -> bool:
         return self._read(index, bool, False)
@@ -178,7 +188,7 @@ class PofWriter(_Properties):
         if not self._fields or value is not None:
             self._fields.append((index, value))
 
-    def _integer(self, index: int, value: int, kind: type[_pof.Int32] | type[_pof.Int64]) -> None:
+    def _integer(self, index: int, value: int, kind: type[Int32] | type[Int64]) -> None:
         self._claim(index, kind)
         if type(value) is not int:
             raise PofError(f"Expected integer at property {index}")
@@ -187,13 +197,13 @@ class PofWriter(_Properties):
         if not self._fields or not -1 <= value <= 22:
             self._fields.append((index, kind(value)))
         elif value:
-            self._fields.append((index, _pof.Compact(_pof.Int32(value))))
+            self._fields.append((index, Compact(Int32(value))))
 
     def write_int32(self, index: int, value: int) -> None:
-        self._integer(index, value, _pof.Int32)
+        self._integer(index, value, Int32)
 
     def write_int64(self, index: int, value: int) -> None:
-        self._integer(index, value, _pof.Int64)
+        self._integer(index, value, Int64)
 
     def write_boolean(self, index: int, value: bool) -> None:
         self._claim(index, bool)
@@ -202,7 +212,7 @@ class PofWriter(_Properties):
         if not self._fields:
             self._fields.append((index, value))
         elif value:
-            self._fields.append((index, _pof.Compact(value)))
+            self._fields.append((index, Compact(value)))
 
     def write_object(self, index: int, value: T | None, cls: type[T]) -> None:
         """Write a boxed or registered value without primitive default elision."""
@@ -280,7 +290,7 @@ class _ValueReader(_pof._Reader):
         if type_id in _VECTOR_IDS:
             from ._pof_ai import read_value
 
-            return read_value(cast(_pof.UserType, record))
+            return read_value(cast(UserType, record))
         return record
 
 
@@ -340,7 +350,7 @@ class _ObjectWriter(_ValueWriter):
     def write(self, value: object, depth: int = 0) -> None:
         item = self._context._by_class.get(type(value))
         if item is None:
-            if isinstance(value, _pof.UserType):
+            if isinstance(value, UserType):
                 raise UnsupportedType("Raw records cannot bypass POF class registration")
             if type(value) not in _NATIVE and not isinstance(value, (_VectorValue, _pof._RawArray)):
                 raise UnsupportedType(f"Unregistered POF class {type(value).__name__}")
