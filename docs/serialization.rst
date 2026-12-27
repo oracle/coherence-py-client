@@ -14,6 +14,28 @@ serializer marker ``0x15``, so the marker alone cannot identify the format.
 See :doc:`pof-support` for the operation matrix and JSON migration example,
 and :doc:`pof-profile` for measured application codec calls and client costs.
 
+Rolling out a schema change
+---------------------------
+
+Keep field indexes and widths stable. For example, the interoperability
+fixture uses Account type 10002 with owner at index 0 and a 64-bit balance
+at index 1. Version 2 adds currency at index 2. A version 1 editor reads
+the existing evolvable object and calls ``account.with_changes(balance=43)``.
+The retained data version stays at 2. A separate Java version 2 reader
+checks the new balance and the original EUR currency. Reconstructing a
+version 1 object from just the fields it knows loses the extra data.
+
+Deploy compatible readers before enabling new writers. Test old and new
+readers against the actual cache service, including nulls and missing
+entries. To return to JSON, open a new default session in the same scope.
+Verify server aliases and lossless conversion for every stored type before
+switching writers back. If the older representation would discard fields,
+keep POF writers or migrate the data explicitly.
+
+These checks cover Python with Java fixtures on gRPC v0 and v1.
+CE 14.1.1 has no gRPC test lane. Joint client compatibility is tracked
+separately in `Coherence issue 219 <https://github.com/oracle/coherence/issues/219>`_.
+
 .. _native-pof:
 
 Native POF (experimental)

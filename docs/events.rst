@@ -50,3 +50,27 @@ from the old stream and clears near-cache entries before allowing reads.
 The worker can queue up to 1,024 events. If that queue fills, the client logs
 the overflow and restarts the stream. Events missed during a gap cannot be
 replayed. Recheck the backing cache before relying on state derived from events.
+
+Checking a filtered result after a gap
+--------------------------------------
+
+A view subscribes first to lite removal events (mask ``0x14``, deleted
+or left the predicate) and then to full upserts (``0x29``, inserted,
+entered or stayed in the result). A public listener can share this stream.
+Closing one view leaves the other views and the public listener active.
+A shared full subscription can supply values to a lite listener. Keep
+removal logic independent of those values.
+
+A callback can run before a view finishes rechecking the key. After a
+detected gap, use ``await view.wait_ready()`` to wait for a fresh image.
+To check convergence, pause writes, allow pending repairs to finish and
+compare the snapshot with a filtered server query from another session.
+An empty event poll or a subscription acknowledgement alone cannot prove
+that no update was lost.
+
+Some older v0 servers can acknowledge a restored subscription and miss
+removals during rapid reconnects. Check the
+`server fix for issue 231 <https://github.com/oracle/coherence/issues/231#issuecomment-8111055870>`_
+against the actual build you deploy. Optional periodic reconciliation
+can refresh a view after a silent gap. It cannot recover individual
+callbacks. See :doc:`querying` for the cost and availability trade-offs.

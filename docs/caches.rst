@@ -186,3 +186,29 @@ The following example demonstrates the value that near caching can provide:
 .. literalinclude:: ../examples/near_caching.py
     :language: python
     :linenos:
+
+Using a near cache and a filtered view together
+-----------------------------------------------
+
+Use a near cache for repeated key lookups and a :doc:`view <querying>`
+for repeated reads of a filtered result. They have separate memory budgets.
+A key can occupy both, and evicting it from the near cache leaves the view
+intact. Opening a view fails if the complete result exceeds its entry or
+byte limit. Close unused views to release their data and registrations.
+
+In the Python interoperability test, 100 sequential reads of an unchanged
+score required one remote get with invalidation and 100 without it. This
+counts key reads only. Each view also performs an initial server query and
+may issue repair queries as scores change. Compare the hit counts and
+resident bytes with the cost of those queries for your workload.
+
+For an uncached check, open another session in the same scope and format,
+get the same named cache without near-cache options and read through it.
+To roll back, move traffic to that handle, close the views, remove your
+listeners and release the old handle. Destroying the cache would delete
+the shared data. The following example uses the second session to check
+the filtered result after each change.
+
+.. literalinclude:: ../examples/views/live_scores.py
+    :language: python
+    :start-at: import argparse

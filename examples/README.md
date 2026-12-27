@@ -10,7 +10,7 @@ python3 -m pip install coherence-client
 Be sure a Coherence gRPC proxy is available for the examples to work against.
 
 ```bash
-docker run -d -p 1408:1408 ghcr.io/oracle/coherence-ce:22.06.11
+docker run -d -p 1408:1408 phx.ocir.io/odx-stateservice/coherence-ce:26.10
 ```
 
 > [!NOTE]
@@ -20,6 +20,25 @@ docker run -d -p 1408:1408 ghcr.io/oracle/coherence-ce:22.06.11
 > python3 -m pip install sentence-transformers
 > ```
 
+
+### Run the live scores example from this checkout
+
+[Live scores](views/live_scores.py) opens a bounded view and a public listener.
+A second session moves Ada into, within and out of the result. Each step
+compares the local image with a new server query. Run these commands from
+the repository root with the development client installed via `poetry install`.
+
+```bash
+poetry run python examples/views/live_scores.py
+poetry run python examples/views/live_scores.py --uncached
+poetry run python examples/views/live_scores.py --pof
+poetry run python examples/views/live_scores.py --pof --uncached
+```
+
+The default uses JSON and an invalidating near cache. `--uncached` disables
+the near cache for key reads. The filtered view remains active. `--pof`
+requires a proxy that supports POF and uses experimental typed integers.
+Each run uses a unique cache and removes its own score.
 
 ### The Examples
 * [basics.py](basics.py) - basic CRUD operations
