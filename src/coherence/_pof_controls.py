@@ -7,14 +7,16 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any, Sequence
 
 from . import _pof as wire
+from . import aggregator as a
 from . import filter as f
 from .aggregator import CountAggregator, EntryAggregator
 from .comparator import Comparator, ExtractorComparator, InverseComparator, SafeComparator
 from .extractor import ChainedExtractor, IdentityExtractor, MultiExtractor, UniversalExtractor, ValueExtractor
-from .pof import PofContext, _ObjectWriter
+from .pof import PofContext, _ObjectReader, _ObjectWriter
 from .processor import EntryProcessor, ExtractorProcessor
 from .serialization import PofSerializer
 
@@ -65,11 +67,74 @@ def _record(type_id: int, *fields: object) -> wire.UserType:
     return wire.UserType(type_id, 0, tuple(enumerate(fields)))
 
 
+_EXTRACTING_AGGREGATORS = {
+    a.AverageAggregator: 20,
+    a.SumAggregator: 23,
+    a.DistinctValuesAggregator: 29,
+    a.ReducerAggregator: 250,
+}
+
+
+def _timeout(value: int) -> object:
+    if type(value) not in (int, a.Timeout) or not -1 <= value < 2**63:
+        raise wire.UnsupportedType("Invalid POF priority timeout")
+    return wire.Compact(wire.Int32(int(value))) if value <= 22 else wire.Int64(int(value))
+
+
+def _aggregate(value: Any) -> wire.UserType:
+    cls = type(value)
+    if cls in (*_EXTRACTING_AGGREGATORS, a.MaxAggregator, a.MinAggregator, a.GroupAggregator, a.TopAggregator):
+        if not isinstance(getattr(value, "extractor", None), ValueExtractor):
+            raise wire.UnsupportedType(f"Invalid POF extractor for {cls.__name__}")
+    # AbstractAggregator writes a primitive parallel flag, then the extractor.
+    if cls in _EXTRACTING_AGGREGATORS:
+        return _record(_EXTRACTING_AGGREGATORS[cls], False, value.extractor)
+    if cls in (a.MaxAggregator, a.MinAggregator):
+        return _record(24 if cls is a.MaxAggregator else 25, False, value.extractor, None)
+    if cls is a.TopAggregator:
+        n = value.results
+        if type(n) is not int or not 1 <= n < 2**31:
+            raise wire.UnsupportedType("Expected a positive POF top count")
+        if value.comparator is not None and not isinstance(value.comparator, Comparator):
+            raise wire.UnsupportedType("Expected a POF top comparator")
+        size = wire.Int32(n)
+        return _record(
+            252,
+            False,
+            value.extractor,
+            value.comparator if value.comparator is not None else SafeComparator(),
+            wire.Compact(size) if n <= 22 else size,
+        )
+    if cls is a.CompositeAggregator:
+        if not value.aggregators or not all(isinstance(item, EntryAggregator) for item in value.aggregators):
+            raise wire.UnsupportedType("Invalid POF composite aggregator")
+        return _record(26, _ObjectArray(value.aggregators))
+    if cls is a.GroupAggregator and isinstance(value.aggregator, EntryAggregator):
+        if isinstance(value.extractor, MultiExtractor):
+            raise wire.UnsupportedType("POF group keys must be hashable, not multi-extractor lists")
+        if value.filter is not None and not isinstance(value.filter, f.Filter):
+            raise wire.UnsupportedType("Invalid POF group filter")
+        return _record(34, value.extractor, value.aggregator, value.filter)
+    if cls is a.PriorityAggregator and isinstance(value.aggregator, EntryAggregator):
+        if type(value.scheduling_priority) is not a.Schedule:
+            raise wire.UnsupportedType("Invalid POF scheduling priority")
+        fields: list[tuple[int, object]] = [(0, wire.Int32(value.scheduling_priority.value))]
+        for index, timeout in enumerate((value.execution_timeout_in_millis, value.request_timeout_in_millis), 1):
+            encoded = _timeout(timeout)
+            if timeout:
+                fields.append((index, encoded))
+        fields.append((10, value.aggregator))
+        return wire.UserType(39, 0, tuple(fields))
+    raise wire.UnsupportedType(f"No POF control mapping for {cls.__name__}")
+
+
 def _control(value: Any, query: bool) -> wire.UserType:
     # Match exact builders. An unsupported subclass can carry additional state.
     cls = type(value)
     if cls in _EMPTY:
         return _record(_EMPTY[cls])
+    if isinstance(value, EntryAggregator):
+        return _aggregate(value)
     if cls in (f.LikeFilter, f.RegexFilter) and type(value.value) is not str:
         raise wire.UnsupportedType(f"{cls.__name__} requires a string pattern")
     if cls is f.LikeFilter:
@@ -179,3 +244,27 @@ def encode_control(value: object, context: PofContext | None, *, query: bool) ->
     writer = _ControlWriter(context or PofContext(), query)
     writer.write(value)
     return wire._MARKER + bytes(writer.data)
+
+
+class ResultReader(_ObjectReader):
+    """Additional result shapes, scoped to server operations, never cache values."""
+
+    def read_value(self, tag: int, depth: int) -> object:
+        if tag == -24:  # T_ARRAY (TopNAggregator)
+            return [self.read(depth + 1) for _ in range(self.count())]
+        if tag in (-8, -9, -10):  # T_DECIMAL32, T_DECIMAL64, T_DECIMAL128
+            precision, maximum = {-8: (7, 96), -9: (16, 384), -10: (34, 6144)}[tag]
+            unscaled = self.packed(128)
+            scale = self.packed()
+            if abs(unscaled) >= 10**precision or not 1 - maximum <= scale <= maximum:
+                raise wire.PofError("Invalid POF decimal precision or scale")
+            # Construct directly so the caller's decimal context never rounds the result.
+            return Decimal((int(unscaled < 0), tuple(map(int, str(abs(unscaled)))), -scale))
+        return super().read_value(tag, depth)
+
+    def read_record(self, type_id: int, version: int, depth: int) -> object:
+        if type_id in (11, 17):  # NullImplementation.getSet() and getMap()
+            if version or self.packed() != -1:
+                raise wire.PofError("Invalid POF empty result")
+            return [] if type_id == 11 else {}
+        return super().read_record(type_id, version, depth)

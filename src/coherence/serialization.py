@@ -71,6 +71,10 @@ class Serializer(ABC):
     def deserialize(self, value: bytes) -> T:  # type: ignore
         """documentation"""
 
+    def deserialize_result(self, value: bytes) -> Any:
+        """Decode a result returned by a server operation."""
+        return self.deserialize(value)
+
     def serialize_control(self, control: object, *, query: bool = False) -> bytes:
         """Serialize a server operation separately from application values."""
         from .filter import ArrayFilter, InKeySetFilter, MapEventFilter, NotFilter
@@ -184,6 +188,11 @@ class PofSerializer(Serializer):
         from ._pof_controls import encode_control
 
         return encode_control(control, self._context, query=query)
+
+    def deserialize_result(self, value: bytes) -> Any:
+        from ._pof_controls import ResultReader
+
+        return ResultReader(self._context or PofContext(), value).root()
 
     def serialize_key(self, key: object) -> bytes:
         self._check_key(key)

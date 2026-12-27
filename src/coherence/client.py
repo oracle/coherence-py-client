@@ -1223,7 +1223,7 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     ) -> Optional[R]:
         r = self._request_factory.aggregate_request(aggregator, keys, filter)
         results = await self._client_stub.aggregate(r)
-        value: Any = self._request_factory.serializer.deserialize(results.value)
+        value: Any = self._request_factory.serializer.deserialize_result(results.value)
         # for compatibility with 22.06
         if isinstance(aggregator, SumAggregator) and isinstance(value, str):
             return cast(R, float(value))

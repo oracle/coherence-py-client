@@ -180,8 +180,9 @@ class BoolValueTransformer(ResponseTransformer[bool]):
 
 
 class BytesValueTransformer(ResponseTransformer[Optional[T]]):
-    def __init__(self, serializer: Serializer):
+    def __init__(self, serializer: Serializer, *, control_result: bool = False):
         super().__init__(serializer)
+        self._control_result = control_result
 
     def transform(self, response: NamedCacheResponse) -> Optional[T]:
         bytes_value = BytesValue()
@@ -189,7 +190,11 @@ class BytesValueTransformer(ResponseTransformer[Optional[T]]):
             raise ValueError("Expected BytesValue for binary result")
         if not bytes_value.value:
             return None
-        result: T = self.serializer.deserialize(bytes_value.value)
+        result: T = (
+            self.serializer.deserialize_result(bytes_value.value)
+            if self._control_result
+            else self.serializer.deserialize(bytes_value.value)
+        )
         return result
 
 
@@ -1143,7 +1148,7 @@ class RequestFactoryV1:
         return UnaryDispatcher(
             self.request_timeout,
             self.create_proxy_request(named_cache_request),
-            BytesValueTransformer(self._serializer),
+            BytesValueTransformer(self._serializer, control_result=True),
         )
 
     def _query_request(self, filter: Filter | None, comparator: Comparator | None = None) -> QueryRequest:

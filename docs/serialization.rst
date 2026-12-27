@@ -83,7 +83,7 @@ the root. A missing entry and a serialized null can both return ``None``.
 Use ``contains_key`` to check for an entry when the distinction matters.
 
 The live tests cover single and bulk puts and gets, including previous values.
-The codec does not support decimal or temporal forms, object references,
+Cache values do not support decimal or temporal forms, object references,
 sparse arrays or Java's nested ``@PortableType`` inheritance layout.
 POF supports invalidating near caches on v0 and v1. Set
 ``NearCacheOptions(mode="invalidate", high_units=1000)`` and pass it
@@ -178,7 +178,7 @@ For example, with an Integer-valued cache opened in a POF session,
         return rows, count, value
 
 * The supported extractors are identity, universal without arguments, and
-  chained and multi-extractors. Processors support extraction and aggregators support count.
+  chained and multi-extractors. Processors support extraction. See :doc:`pof-support` for aggregate results.
   Results retain their POF types, including Integer for count.
 * Filters support always, never, present, comparisons, null tests, membership,
   collection and array containment, like, regex, between, all, any, and, or, xor and negation. Use ``Filters.for_keys`` only

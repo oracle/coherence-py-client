@@ -88,17 +88,8 @@ def excluded() -> dict[str, dict[str, Any]]:
             "script": Processors.script("example", "js"),
         },
         "Aggregators": {
-            "max": Aggregators.max("score"),
-            "min": Aggregators.min("score"),
-            "sum": Aggregators.sum("score"),
-            "average": Aggregators.average("score"),
-            "distinct": Aggregators.distinct("name"),
-            "top": Aggregators.top(2),
-            "group_by": Aggregators.group_by("name", Aggregators.count()),
-            "priority": Aggregators.priority(Aggregators.count()),
             "script": Aggregators.script("js", "example"),
             "record": Aggregators.record(),
-            "reduce": Aggregators.reduce("name"),
         },
         "AI": {
             "SimilaritySearch": SimilaritySearch("vector", FloatVector([1.0]), 1),
@@ -130,7 +121,6 @@ def test_other_unsupported_shapes_are_explicit() -> None:
         PredicateFilter("name", None),
         Processors.extract().when(Filters.always()),
         Processors.extract().and_then(Processors.extract()),
-        Aggregators.count().and_then(Aggregators.count()),
     ):
         with pytest.raises(UnsupportedType, match=type(control).__name__):
             PofSerializer().serialize_control(control)
