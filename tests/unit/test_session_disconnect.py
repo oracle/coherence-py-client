@@ -69,6 +69,8 @@ async def test_disconnect_expires_without_another_state_change(intermediate: boo
     state = State.READY
     session.channel.get_state.side_effect = lambda connect: state
     waiting = asyncio.Event()
+    shutdown = asyncio.Event()
+    session.close.side_effect = shutdown.set
 
     async def advance(previous: State) -> None:
         nonlocal state
@@ -78,7 +80,7 @@ async def test_disconnect_expires_without_another_state_change(intermediate: boo
             state = State.CONNECTING
         else:
             waiting.set()
-            await asyncio.Event().wait()
+            await shutdown.wait()
 
     session.channel.wait_for_state_change = advance
     await asyncio.wait_for(watch_channel_state(session), 1)

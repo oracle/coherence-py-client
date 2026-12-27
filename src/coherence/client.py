@@ -2129,8 +2129,6 @@ class Session:
         if self._ready_enabled:
             interceptors.append(_InterceptorStreamStream(self))
 
-        self._tasks: Set[Task[None]] = set()
-
         options: Sequence[tuple[str, Any]] = [
             ("grpc.min_reconnect_backoff_ms", 1100),
             ("grpc.max_reconnect_backoff_ms", 3000),
@@ -2161,9 +2159,10 @@ class Session:
 
         self._handshake = _Handshake(self)
 
-        watch_task: Task[None] = asyncio.create_task(watch_channel_state(self))
-        self._tasks.add(watch_task)
         self._emitter: EventEmitter = EventEmitter()
+        self._state_change: Task[None] | None = None
+        self._close_lock = asyncio.Lock()
+        self._watch_task = asyncio.create_task(watch_channel_state(self))
         self._channel.get_state(True)  # trigger connect
 
     @staticmethod
@@ -2402,31 +2401,34 @@ class Session:
                 )
                 raise TimeoutError(s)
 
-    # noinspection PyUnresolvedReferences
     async def close(self) -> None:
-        """
-        Close the `Session`
-        """
-        if not self._closed:
-            self._closed = True
-            for client in self._caches.values():
-                if isinstance(client, _NearCacheClient):
-                    client._stop_near_cache()
-            self._emitter.emit(SessionLifecycleEvent.CLOSED.value)
-            tasks = self._tasks.difference({asyncio.current_task()})
-            for task in tasks:
-                task.cancel()
-            await asyncio.gather(*tasks, return_exceptions=True)
-            self._tasks.clear()
+        """Close the session and drain its gRPC connectivity watch."""
+        # Keep cache release in the calling task (possibly a listener) and
+        # make concurrent callers wait for shutdown to finish.
+        async with self._close_lock:
+            try:
+                if not self._closed:
+                    self._closed = True
+                    for client in self._caches.values():
+                        if isinstance(client, _NearCacheClient):
+                            client._stop_near_cache()
+                    self._emitter.emit(SessionLifecycleEvent.CLOSED.value)
+                    if self._watch_task is not asyncio.current_task():
+                        self._watch_task.cancel()
+                        await asyncio.gather(self._watch_task, return_exceptions=True)
 
-            caches_copy: dict[str, NamedCache[Any, Any]] = self._caches.copy()
-            for cache in caches_copy.values():
-                await cache.release()
-
-            self._caches.clear()
-
-            await self._channel.close()  # TODO: consider grace period?
-            self._channel = None
+                    for cache in self._caches.copy().values():
+                        await cache.release()
+                    self._caches.clear()
+            finally:
+                if self._channel is not None:
+                    await self._channel.close()
+                    self._channel = None
+                # SHUTDOWN resolves pending gRPC watches. A cancelled close
+                # caller must leave the notification available to the next one.
+                if self._state_change is not None:
+                    await asyncio.shield(self._state_change)
+                    self._state_change = None
 
     def _setup_event_handlers(self, client: NamedCacheClient[K, V] | NamedCacheClientV1[K, V]) -> None:
         this: Session = self
@@ -2560,16 +2562,16 @@ async def watch_channel_state(session: Session) -> None:
             # Wait on the state we processed. A new state may already have arrived
             # while lifecycle callbacks were running.
             COH_LOG.debug("Waiting for state change from [%s]", state)
-            if deadline is None:
-                await channel.wait_for_state_change(state)
-                continue
-
             try:
                 # A pending state change can complete without yielding to the timer.
-                if loop.time() >= deadline:
+                if deadline is not None and loop.time() >= deadline:
                     raise TimeoutError
                 async with asyncio.timeout_at(deadline):
-                    await channel.wait_for_state_change(state)
+                    # Cancelling the Python waiter leaves a native watch outstanding.
+                    # Keep it alive across watcher cancellation and disconnect timeout.
+                    session._state_change = asyncio.create_task(channel.wait_for_state_change(state))
+                    await asyncio.shield(session._state_change)
+                    session._state_change = None
             except TimeoutError:
                 COH_LOG.error(f"Session [{session.session_id}] unable to reconnect within {timeout} seconds. Closing.")
                 await session.close()
