@@ -3,6 +3,8 @@
 # https://oss.oracle.com/licenses/upl.
 
 import asyncio
+import json
+from dataclasses import dataclass
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -12,13 +14,14 @@ from google.protobuf.wrappers_pb2 import BytesValue
 
 from coherence import CacheOptions, NearCacheOptions, Options, Session
 from coherence import _pof as pof
+from coherence import serialization
 from coherence.cache_service_messages_v1_pb2 import MapEventMessage, NamedCacheResponse
 from coherence.client import OperationNotSupportedError, StreamHandler, _Handshake, _initialize_subchannel
 from coherence.common_messages_v1_pb2 import OptionalValue
 from coherence.event import MapEvent, SessionLifecycleEvent
 from coherence.proxy_service_messages_v1_pb2 import InitResponse, ProxyRequest, ProxyResponse
 from coherence.serialization import JSONSerializer, PofSerializer, SerializerRegistry
-from coherence.util import RequestFactory, RequestFactoryV1
+from coherence.util import NamedCacheRequest, RequestFactory, RequestFactoryV1, V1PutRequest
 
 
 def test_serializer_selection() -> None:
@@ -263,3 +266,75 @@ async def test_rejected_cache_subchannel_is_closed() -> None:
         assert not handler._background_tasks
     finally:
         await handler.close()
+
+
+@pytest.mark.asyncio
+async def test_scoped_json_aliases_survive_reconnect() -> None:
+    @dataclass
+    class Order:
+        order_id: int
+
+    @dataclass
+    class Replacement:
+        order_id: int
+
+    def scoped(scope: str, field: str) -> Session:
+        serialization.proxy(scope)(Order)
+        serialization.mappings({"order_id": field})(Order)
+        return Session(Options(scope=scope))
+
+    async def check(session: Session, scope: str, field: str) -> None:
+        serializer = session._serializer
+        reply = ProxyResponse(id=2, init=InitResponse(protocolVersion=1, version="26.10"))
+        first, reconnect = wire(reply), wire(reply)
+        stub: Any = session.channel
+        stub.subChannel.side_effect = [first, reconnect]
+        factory = RequestFactoryV1("orders", 1, session.scope, serializer, lambda: 1.0)
+        handler = StreamHandler(session, factory, MagicMock())
+        try:
+            for stream in (first, reconnect):
+                assert await handler.stream is stream
+                init = stream.write.await_args.args[0].init
+                assert (init.scope, init.format) == (scope, "json")
+                put = factory.put_request(Order(1), Order(2))
+                handler.register_observer(put)
+                await handler.send_proxy_request(put._request)
+                handler.deregister_observer(put)
+                request, payload = NamedCacheRequest(), V1PutRequest()
+                assert stream.write.await_args.args[0].message.Unpack(request)
+                assert request.message.Unpack(payload)
+                assert json.loads(payload.key[1:]) == {"@class": scope, field: 1}
+                assert json.loads(payload.value[1:]) == {"@class": scope, field: 2}
+                legacy = RequestFactory("orders", session.scope, serializer)
+                listener = legacy.map_listener_request(True, key=Order(1))
+                assert (listener.scope, listener.format, listener.key) == (scope, "json", payload.key)
+                event: MapEvent[Any, Any] = MapEvent(
+                    MagicMock(), MapEventMessage(id=1, key=payload.key, newValue=payload.value), serializer
+                )
+                assert (event.key, event.new) == (Order(1), Order(2))
+                if stream is first:
+                    handler._stream = None
+        finally:
+            await handler.close()
+
+    with (
+        patch.dict(serialization._type_to_alias),
+        patch.dict(serialization._alias_to_type),
+        patch.dict(serialization._attribute_mappings),
+        patch.dict(serialization._attribute_mappings_rev),
+        patch("coherence.client.grpc.aio.insecure_channel") as channel,
+        patch("coherence.client.ProxyServiceStub", side_effect=lambda connection: connection),
+        patch("coherence.client.watch_channel_state", new_callable=AsyncMock),
+    ):
+        channel.side_effect = [MagicMock(close=AsyncMock()), MagicMock(close=AsyncMock())]
+        east = scoped("east", "orderId")
+        west = scoped("west", "id")
+        try:
+            # Rebind the original alias and change the fields before either channel opens.
+            serialization.proxy("east")(Replacement)
+            serialization.mappings({"order_id": "later"})(Order)
+            assert JSONSerializer().restore_to_object({"@class": "east", "order_id": 3}) == Replacement(3)
+            await asyncio.gather(check(east, "east", "orderId"), check(west, "west", "id"))
+        finally:
+            await east.close()
+            await west.close()
