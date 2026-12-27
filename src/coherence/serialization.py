@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, Final, Iterable, Type, TypeVar, cast
 import jsonpickle
 
 from . import _pof
-from .pof import PofContext, PofFrame
+from .pof import PofContext, PofFrame, _ValueReader, _ValueWriter, _VectorValue
 
 T = TypeVar("T", covariant=True)
 
@@ -179,10 +179,16 @@ class PofSerializer(Serializer):
         self._context = context._snapshot() if context is not None else None
 
     def serialize(self, obj: object) -> bytes:
-        return self._context._encode(obj) if self._context is not None else _pof.encode(obj)
+        if self._context is not None:
+            return self._context._encode(obj)
+        writer = _ValueWriter()
+        writer.write(obj)
+        return _pof._MARKER + bytes(writer.data)
 
     def deserialize(self, value: bytes) -> T:  # type: ignore
-        return cast(T, self._context._decode(value) if self._context is not None else _pof.decode(value))
+        return cast(
+            T, self._context._decode(value) if self._context is not None else _ValueReader(value, framed=True).root()
+        )
 
     def serialize_control(self, control: object, *, query: bool = False) -> bytes:
         from ._pof_controls import encode_control
@@ -218,6 +224,8 @@ class PofSerializer(Serializer):
         # constants lose boxed type information (notably Integer vs Long).
         if key is None or isinstance(key, (bytes, list, dict, _pof.Compact, _pof.Int32Array)):
             raise _pof.UnsupportedType(f"Unsupported POF cache key: {type(key).__name__}")
+        if isinstance(key, _VectorValue):
+            raise _pof.UnsupportedType("AI vectors and documents cannot be used as POF cache keys")
         if isinstance(key, _pof.UserType) and key.type_id < 1000:
             raise _pof.UnsupportedType("Reserved POF types cannot be used as application keys")
         try:

@@ -110,6 +110,14 @@ class Binary:
 
 
 @dataclass(frozen=True, slots=True)
+class _RawArray:
+    """Java raw primitive array. The enclosing schema supplies the element width."""
+
+    data: bytes
+    width: int
+
+
+@dataclass(frozen=True, slots=True)
 class Int32Array:
     values: tuple[int, ...]
 
@@ -223,6 +231,13 @@ class _Writer(_Budget):
             self.packed(_UNIFORM_ARRAY)
             self.packed(_OCTET)
             self.blob(value)
+        elif isinstance(value, _RawArray):
+            count = len(value.data) // value.width
+            self.consume(depth + 1, count)
+            self.packed(_UNIFORM_ARRAY)
+            self.packed(_OCTET)
+            self.packed(count)
+            self.append(value.data)
         elif isinstance(value, Int32Array):
             self.packed(_UNIFORM_ARRAY)
             self.packed(_INT32)
@@ -399,6 +414,20 @@ class _Reader(_Budget):
         raise UnsupportedType(f"Unsupported POF type {tag}")
 
     def read_record(self, type_id: int, version: int, depth: int) -> object:
+        if type_id in (930, 935):
+            # writeLongArray/writeFloatArray(raw=true) tag both arrays as octets
+            # but count words, not bytes. Even the unbound frame reader must
+            # consume the whole array before continuing with the next field.
+            if version or self.packed() != 0 or self.packed() != _UNIFORM_ARRAY or self.packed() != _OCTET:
+                raise PofError("Invalid raw POF vector")
+            self.consume(depth + 1)
+            count = self.count()
+            self.consume(depth + 2, count)
+            width = 8 if type_id == 930 else 4
+            array = _RawArray(self.take(count * width), width)
+            if self.packed() != -1:
+                raise PofError("Unexpected POF vector property")
+            return UserType(type_id, version, ((0, array),))
         fields = tuple((index, value) for index, value, _ in self.properties(depth))
         return UserType(type_id, version, fields)
 

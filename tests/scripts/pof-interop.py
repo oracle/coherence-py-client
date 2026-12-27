@@ -38,6 +38,7 @@ from tests.processor_controls import processor_controls, register_item
 from tests.query_controls import query_filters
 from tests.repair_queries import repair_queries
 from tests.unit.pof_manifest import load_manifest
+from tests.vector_controls import vector_controls
 from tests.view_recovery import periodic_and_session_close, view_recovery
 
 
@@ -438,6 +439,8 @@ def run(fixtures: Path, classpath: Path) -> None:
         for path in deps.split(os.pathsep)
         if Path(path).name.startswith("coherence-") and Path(path).name[len("coherence-") :][:1].isdigit()
     ]
+    # The 14.1.2 core has no AI classes or POF registrations.
+    vectors_available = not core.startswith("coherence-14.1.2")
     spec = importlib.util.spec_from_file_location("s2", fixtures / "live/run.py")
     assert spec and spec.loader
     s2: Any = importlib.util.module_from_spec(spec)
@@ -451,13 +454,19 @@ def run(fixtures: Path, classpath: Path) -> None:
                 for source in ("InteropBarriers", "InteropReferenceCache", "RecoveryCommands")
             ),
             Path("tests/fixtures/pof/TypedMember.java"),
-            *sorted(Path("tests/fixtures/pof").glob("*Fixtures.java")),
+            *(
+                src
+                for src in sorted(Path("tests/fixtures/pof").glob("*Fixtures.java"))
+                if vectors_available or src.stem != "VectorFixtures"
+            ),
         ]
         cp = s2.compile_fixture(deps, temp, extra)
         verify_controls(
             subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ControlFixtures"], text=True, timeout=60)
         )
         for vectors in sorted(Path("tests/fixtures/pof").glob("*Fixtures.hex")):
+            if not vectors_available and vectors.stem == "VectorFixtures":
+                continue
             output = subprocess.check_output(
                 ["java", "-cp", cp, f"grpc.client.interop.{vectors.stem}"], text=True, timeout=60
             )
@@ -517,6 +526,8 @@ def run(fixtures: Path, classpath: Path) -> None:
                                 runner.run(listener_controls(session, service))
                                 runner.run(aggregation_controls(session, service))
                                 runner.run(processor_controls(session, service))
+                                if vectors_available:
+                                    runner.run(vector_controls(session, service))
                         writer = runner.run(connect(port, version, wire))
                         try:
                             runner.run(java_writer(session, storage))
