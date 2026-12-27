@@ -154,3 +154,12 @@ def test_cache_options_eq() -> None:
     assert options == options
     assert options == options2
     assert options != options3
+
+
+def test_cache_options_compare_both_fields_symmetrically() -> None:
+    near = NearCacheOptions(high_units=10)
+    configured = CacheOptions(100, near)
+    assert configured == CacheOptions(100, NearCacheOptions(high_units=10))
+    for other in (CacheOptions(100), CacheOptions(200, near), CacheOptions(100, NearCacheOptions(high_units=20))):
+        assert configured != other
+        assert other != configured

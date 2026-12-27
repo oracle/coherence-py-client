@@ -163,6 +163,14 @@ class _Handshake:
         return self._proxy_member_id
 
 
+async def _wait_for_cache(cache: NamedCacheClient[Any, Any] | NamedCacheClientV1[Any, Any]) -> None:
+    if not cache.active:
+        raise RuntimeError(f"Cache [{cache.name}] has been {'released' if cache.released else 'destroyed'}.")
+    await cache._session._wait_for_ready()
+    if isinstance(cache, NamedCacheClientV1):
+        await cache._events_manager._wait_ready()
+
+
 @no_type_check
 def _pre_call_cache(func):
     def inner(self, *args, **kwargs):
@@ -172,16 +180,7 @@ def _pre_call_cache(func):
         return func(self, *args, **kwargs)
 
     async def inner_async(self, *args, **kwargs):
-        if not self.active:
-            raise RuntimeError(
-                "Cache [{}] has been {}.".format(self.name, "released" if self.released else "destroyed")
-            )
-
-        # noinspection PyProtectedMember
-        await self._session._wait_for_ready()
-        if isinstance(self, NamedCacheClientV1):
-            await self._events_manager._wait_ready()
-
+        await _wait_for_cache(self)
         return await func(self, *args, **kwargs)
 
     if iscoroutinefunction(func):
@@ -240,11 +239,7 @@ class CacheOptions:
             return True
 
         if isinstance(other, CacheOptions):
-            return (
-                self.default_expiry == other.default_expiry and True
-                if self.near_cache_options is None
-                else self.near_cache_options == other.near_cache_options
-            )
+            return self.default_expiry == other.default_expiry and self.near_cache_options == other.near_cache_options
 
         return False
 
@@ -1113,7 +1108,11 @@ class NamedCacheClientV1(NamedCache[K, V]):
         self._session: Session = session
         self._cache_options: Optional[CacheOptions] = cache_options
         self._default_expiry: int = cache_options.default_expiry if cache_options is not None else 0
-        self._near_cache: Optional[LocalCache[K, V]] = None
+        near_options = cache_options.near_cache_options if cache_options is not None else None
+        self._near_cache: Optional[LocalCache[K, V]] = (
+            LocalCache(cache_name, near_options) if near_options is not None else None
+        )
+        self._near_generation = 0
         self._near_cache_listener: Optional[MapListener[K, V]] = None
         self._near_cache_lock: asyncio.Lock = asyncio.Lock()
 
@@ -1124,9 +1123,25 @@ class NamedCacheClientV1(NamedCache[K, V]):
         self._stream_handler: StreamHandler = StreamHandler(session, self._request_factory, self._events_manager)
         self._setup_event_handlers()
 
-        near_options: Optional[NearCacheOptions] = None if cache_options is None else cache_options.near_cache_options
-        if near_options is not None:
-            self._near_cache = LocalCache(cache_name, near_options)
+        if self._near_cache is not None:
+            self._events_manager._gap_handlers.add(self._invalidate_near_cache)
+
+    def _invalidate_near_cache(self) -> None:
+        if self._near_cache is not None:
+            self._near_generation += 1
+            self._near_cache._invalidate()
+
+    def _stop_near_cache(self) -> None:
+        if self._near_cache is not None:
+            self._near_cache_listener = None
+            self._events_manager._gap_handlers.discard(self._invalidate_near_cache)
+            self._invalidate_near_cache()
+
+    def _near_token(self) -> int | None:
+        # A token covers the whole front. Truncate can retire it without a stream change.
+        if self._near_cache_listener is None or not self._events_manager._ready.is_set():
+            return None
+        return self._near_generation
 
     async def _post_create(self) -> None:
         near: Optional[LocalCache[K, V]] = self._near_cache
@@ -1144,8 +1159,9 @@ class NamedCacheClientV1(NamedCache[K, V]):
                     # processing a remove
                     await near.remove(event.key)
 
-            self._near_cache_listener = _InternalListener(synchronous=True).on_any(callback)  # type: ignore
-            await self.add_map_listener(self._near_cache_listener)
+            listener = _InternalListener[K, V](synchronous=True).on_any(callback)  # type: ignore
+            await self.add_map_listener(listener)
+            self._near_cache_listener = listener
 
     def _setup_event_handlers(self) -> None:
         """
@@ -1159,33 +1175,26 @@ class NamedCacheClientV1(NamedCache[K, V]):
         # noinspection PyProtectedMember
         def on_destroyed(name: str) -> None:
             if name == cache_name and not this.destroyed:
+                this._stop_near_cache()
                 this._events_manager._close()
                 this._destroyed = True
                 emitter.emit(MapLifecycleEvent.DESTROYED.value, name)
 
-        # noinspection PyProtectedMember
         def on_released(name: str) -> None:
             if name == cache_name and not this.released:
+                this._stop_near_cache()
                 this._events_manager._close()
                 this._released = True
                 emitter.emit(MapLifecycleEvent.RELEASED.value, name)
 
         def on_truncated(name: str) -> None:
             if name == cache_name:
+                this._invalidate_near_cache()
                 emitter.emit(MapLifecycleEvent.TRUNCATED.value, name)
 
         internal_emitter.on(MapLifecycleEvent.DESTROYED.value, on_destroyed)
         internal_emitter.on(MapLifecycleEvent.RELEASED.value, on_released)
         internal_emitter.on(MapLifecycleEvent.TRUNCATED.value, on_truncated)
-
-        near: Optional[LocalCache[K, V]] = this._near_cache
-        if near is not None:
-            # setup lifecycle callbacks to clear the near cache
-            async def do_clear() -> None:
-                await near.clear()
-
-            self.on(MapLifecycleEvent.TRUNCATED, do_clear)  # type: ignore
-            self.on(MapLifecycleEvent.DESTROYED, do_clear)  # type: ignore
 
     @property
     def cache_id(self) -> int:
@@ -1229,36 +1238,30 @@ class NamedCacheClientV1(NamedCache[K, V]):
 
         self.cache_id = dispatcher.result()
         self._request_factory.cache_id = self.cache_id
-        if self._near_cache is not None:
-            async with self._near_cache_lock:
-                await self._near_cache.clear()
 
-    @_pre_call_cache
     async def get(self, key: K) -> Optional[V]:
-        near_cache: Optional[LocalCache[K, V]] = self._near_cache
-
-        # check the near cache first
-        if near_cache is not None:
+        # Capture eligibility before waiting for either the session or the subscriptions.
+        token = self._near_token()
+        await _wait_for_cache(self)
+        near = self._near_cache
+        if near is not None and token is not None:
             async with self._near_cache_lock:
-                result: Optional[V] = await near_cache.get(key)
-                if result is not None:
+                if token == self._near_token():
+                    result = await near.get(key)
+                    if result is not None:
+                        return result
+                    start = cur_time_millis()
+                    dispatcher = self._request_factory.get_request(key)
+                    await dispatcher.dispatch(self._stream_handler)
+                    result = dispatcher.result()
+                    if result is not None and token == self._near_token():
+                        await near.put(key, result)
+                        near.stats._register_misses_millis(cur_time_millis() - start)
                     return result
 
-                start: int = cur_time_millis()
-                dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.get_request(key)
-                await dispatcher.dispatch(self._stream_handler)
-                result = dispatcher.result()
-
-                if result is not None:
-                    await near_cache.put(key, result)
-                    # noinspection PyProtectedMember
-                    near_cache.stats._register_misses_millis(cur_time_millis() - start)
-        else:
-            dispatcher = self._request_factory.get_request(key)
-            await dispatcher.dispatch(self._stream_handler)
-            result = dispatcher.result()
-
-        return result
+        dispatcher = self._request_factory.get_request(key)
+        await dispatcher.dispatch(self._stream_handler)
+        return dispatcher.result()
 
     @_pre_call_cache
     async def put(self, key: K, value: V, ttl: Optional[int] = None) -> Optional[V]:
@@ -1300,77 +1303,49 @@ class NamedCacheClientV1(NamedCache[K, V]):
         else:
             await self._events_manager._remove_key_listener(listener, listener_for)
 
-    @_pre_call_cache
     async def get_or_default(self, key: K, default_value: Optional[V] = None) -> Optional[V]:
         if self._near_cache is not None:
             value = await self.get(key)
             return value if value is not None else default_value
+        await _wait_for_cache(self)
         dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.get_request(key, default_value)
         await dispatcher.dispatch(self._stream_handler)
         return dispatcher.result()
 
-    # noinspection PyProtectedMember
-    @_pre_call_cache
     async def get_all(self, keys: set[K]) -> AsyncIterator[MapEntry[K, V]]:
-        near_cache: Optional[LocalCache[K, V]] = self._near_cache
-        result: dict[K, V]
-
-        # check the near cache first
-        if near_cache is not None:
+        token = self._near_token()
+        await _wait_for_cache(self)
+        near = self._near_cache
+        if near is not None and token is not None:
             async with self._near_cache_lock:
-                result = await near_cache.get_all(keys)
-                if result is not None:
-                    if len(result) == len(keys):
-                        # all keys were found, return an AsyncIterator
-                        # over those results
-                        async def async_iter() -> AsyncIterator[MapEntry[K, V]]:
-                            for key, value in result.items():
-                                yield MapEntry(key, value)
+                if token == self._near_token():
+                    return await self._near_get_all(near, keys, token)
 
-                        return async_iter()
-                    else:
-                        # some keys are present within the near cache; make
-                        # a remote call to obtain the keys that are missing.
-                        stats: CacheStats = near_cache.stats
-                        remote_keys: set[K] = keys.difference(result)
-                        start: int = cur_time_millis()
-                        dispatcher: StreamingDispatcher[MapEntry[K, V]] = self._request_factory.get_all_request(
-                            remote_keys
-                        )
-                        await dispatcher.dispatch(self._stream_handler)
-                        stats._register_misses_millis(cur_time_millis() - start)
+        dispatcher: StreamingDispatcher[MapEntry[K, V]] = self._request_factory.get_all_request(keys)
+        await dispatcher.dispatch(self._stream_handler)
+        return dispatcher
 
-                        # we could return a composite AsyncIterator that would
-                        # yield the local keys followed by the results from the
-                        # remote call, but doing could result in additional
-                        # remote calls if there are concurrent get_all() calls
-                        # that start the same time.  Instead, populate the
-                        # near cache while locked and then return results
-                        # This is not the most memory efficient, but it makes
-                        # the stats more likely to make sense to the user.
-                        remote_entries: list[MapEntry[K, V]] = []
-                        async for entry in dispatcher:
-                            await near_cache.put(entry.key, entry.value)
-                            remote_entries.append(entry)
-
-                        stats._register_misses_millis(cur_time_millis() - start)
-
-                        # noinspection PyProtectedMember
-                        async def async_iter() -> AsyncIterator[MapEntry[K, V]]:
-                            for key, value in result.items():
-                                yield MapEntry(key, value)
-                            for remote_entry in remote_entries:
-                                yield remote_entry
-
-                        return async_iter()
-                else:
-                    dispatcher = self._request_factory.get_all_request(keys)
-                    await dispatcher.dispatch(self._stream_handler)
-                    return dispatcher
-        else:
-            dispatcher = self._request_factory.get_all_request(keys)
+    async def _near_get_all(self, near: LocalCache[K, V], keys: set[K], token: int) -> AsyncIterator[MapEntry[K, V]]:
+        local = await near.get_all(keys)
+        missing = keys.difference(local)
+        remote: list[MapEntry[K, V]] = []
+        if missing:
+            start = cur_time_millis()
+            dispatcher: StreamingDispatcher[MapEntry[K, V]] = self._request_factory.get_all_request(missing)
             await dispatcher.dispatch(self._stream_handler)
-            return dispatcher
+            async for entry in dispatcher:
+                if token == self._near_token():
+                    await near.put(entry.key, entry.value)
+                remote.append(entry)
+            near.stats._register_misses_millis(cur_time_millis() - start)
+
+        async def entries() -> AsyncIterator[MapEntry[K, V]]:
+            for key, value in local.items():
+                yield MapEntry(key, value)
+            for item in remote:
+                yield item
+
+        return entries()
 
     @_pre_call_cache
     async def put_all(self, kv_map: dict[K, V], ttl: Optional[int] = 0) -> None:
@@ -1381,8 +1356,7 @@ class NamedCacheClientV1(NamedCache[K, V]):
     async def clear(self) -> None:
         dispatcher: Dispatcher = self._request_factory.clear_request()
         await dispatcher.dispatch(self._stream_handler)
-        if self._near_cache is not None:
-            await self._near_cache.clear()
+        self._invalidate_near_cache()
 
     async def destroy(self) -> None:
         if not self._stream_handler._closed:
@@ -1403,21 +1377,18 @@ class NamedCacheClientV1(NamedCache[K, V]):
 
     async def release(self) -> None:
         if self.active:
+            self._stop_near_cache()
             await self._stream_handler.close()
             self._internal_emitter.once(MapLifecycleEvent.RELEASED.value)
             self._internal_emitter.emit(MapLifecycleEvent.RELEASED.value, self.name)
-
-            if self._near_cache is not None:
-                await self._near_cache.release()
 
     @_pre_call_cache
     async def truncate(self) -> None:
         dispatcher: Dispatcher = self._request_factory.truncate_request()
         await dispatcher.dispatch(self._stream_handler)
 
-        # clear the near cache as the lifecycle listeners are not synchronous
-        if self._near_cache is not None:
-            await self._near_cache.clear()
+        # A local truncate may complete before its lifecycle notification.
+        self._invalidate_near_cache()
 
     @_pre_call_cache
     async def remove(self, key: K) -> Optional[V]:
@@ -1443,14 +1414,12 @@ class NamedCacheClientV1(NamedCache[K, V]):
         await dispatcher.dispatch(self._stream_handler)
         return dispatcher.result()
 
-    @_pre_call_cache
     async def contains_key(self, key: K) -> bool:
-        near_cache: Optional[LocalCache[K, V]] = self._near_cache
-
-        # check the near cache first
-        if near_cache is not None:
-            result: Optional[V] = await near_cache.get(key)
-            if result is not None:
+        token = self._near_token()
+        await _wait_for_cache(self)
+        near = self._near_cache
+        if near is not None and token is not None and token == self._near_token():
+            if await near.get(key) is not None:
                 return True
 
         dispatcher: UnaryDispatcher[bool] = self._request_factory.contains_key_request(key)
@@ -2181,6 +2150,8 @@ class Session:
             raise OperationNotSupportedError("POF near caches require filter listener support")
 
         async with self._lock:
+            if self._closed:
+                raise RuntimeError("Session has been closed.")
             c = self._caches.get(name)
             if c is None:
                 if self._protocol_version == 0:
@@ -2200,6 +2171,10 @@ class Session:
                         await c.release()
                         raise
 
+                # Closing the session can race the initial ensure or subscription ACK.
+                if self._closed:
+                    await c.release()
+                    raise RuntimeError("Session has been closed.")
                 self._setup_event_handlers(c)
                 self._caches.update({name: c})
             else:
@@ -2273,6 +2248,9 @@ class Session:
         """
         if not self._closed:
             self._closed = True
+            for client in self._caches.values():
+                if isinstance(client, NamedCacheClientV1):
+                    client._stop_near_cache()
             self._emitter.emit(SessionLifecycleEvent.CLOSED.value)
             tasks = self._tasks.difference({asyncio.current_task()})
             for task in tasks:
@@ -2293,12 +2271,12 @@ class Session:
         this: Session = self
 
         def on_destroyed(name: str) -> None:
-            if name in this._caches:
+            if this._caches.get(name) is client:
                 del this._caches[name]
             self._emitter.emit(MapLifecycleEvent.DESTROYED.value, name)
 
         def on_released(name: str) -> None:
-            if name in this._caches:
+            if this._caches.get(name) is client:
                 del this._caches[name]
             self._emitter.emit(MapLifecycleEvent.RELEASED.value, name)
 
