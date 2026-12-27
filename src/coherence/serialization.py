@@ -192,6 +192,9 @@ class PofSerializer(Serializer):
     def deserialize_result(self, value: bytes) -> Any:
         from ._pof_controls import ResultReader
 
+        # The converting v1 proxy can omit the result bytes for a null processor result.
+        if value == b"":
+            return None
         return ResultReader(self._context or PofContext(), value).root()
 
     def serialize_key(self, key: object) -> bytes:

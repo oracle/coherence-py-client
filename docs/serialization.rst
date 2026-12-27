@@ -178,7 +178,7 @@ For example, with an Integer-valued cache opened in a POF session,
         return rows, count, value
 
 * The supported extractors are identity, universal without arguments, and
-  chained and multi-extractors. Processors support extraction. See :doc:`pof-support` for aggregate results.
+  chained and multi-extractors. See :doc:`pof-support` for processors and aggregate results.
   Results retain their POF types, including Integer for count.
 * Filters support always, never, present, comparisons, null tests, membership,
   collection and array containment, like, regex, between, all, any, and, or, xor and negation. Use ``Filters.for_keys`` only

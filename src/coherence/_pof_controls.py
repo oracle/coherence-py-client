@@ -13,9 +13,18 @@ from typing import Any, Sequence
 from . import _pof as wire
 from . import aggregator as a
 from . import filter as f
+from . import processor as p
 from .aggregator import CountAggregator, EntryAggregator
 from .comparator import Comparator, ExtractorComparator, InverseComparator, SafeComparator
-from .extractor import ChainedExtractor, IdentityExtractor, MultiExtractor, UniversalExtractor, ValueExtractor
+from .extractor import (
+    ChainedExtractor,
+    CompositeUpdater,
+    IdentityExtractor,
+    MultiExtractor,
+    UniversalExtractor,
+    UniversalUpdater,
+    ValueExtractor,
+)
 from .pof import PofContext, _ObjectReader, _ObjectWriter
 from .processor import EntryProcessor, ExtractorProcessor
 from .serialization import PofSerializer
@@ -128,6 +137,91 @@ def _aggregate(value: Any) -> wire.UserType:
     raise wire.UnsupportedType(f"No POF control mapping for {cls.__name__}")
 
 
+@dataclass(frozen=True)
+class _Operand:
+    value: object
+    versionable: bool = False
+
+
+@dataclass(frozen=True)
+class _Entries:
+    entries: dict[object, object]
+    versionable: bool = False
+
+
+def _flag(value: object) -> bool:
+    if type(value) is not bool:
+        raise wire.UnsupportedType("Expected a boolean processor option")
+    return value
+
+
+def _with_flags(type_id: int, fields: list[object], *flags: bool) -> wire.UserType:
+    # Java writeBoolean omits false and uses the compact true constant after property zero.
+    items = list(enumerate(fields))
+    items.extend((i, wire.Compact(True)) for i, flag in enumerate(flags, len(fields)) if _flag(flag))
+    return wire.UserType(type_id, 0, tuple(items))
+
+
+def _processor(value: Any) -> wire.UserType:
+    cls = type(value)
+    if cls is p.NullProcessor:
+        return _record(16)
+    if cls is p.PreloadRequest:
+        return _record(98)
+    if cls is p.TouchProcessor:
+        return _record(105)
+    if cls is p.CompositeProcessor:
+        if not value.processors or not all(isinstance(child, EntryProcessor) for child in value.processors):
+            raise wire.UnsupportedType("Expected a nonempty processor sequence")
+        return _record(90, _ObjectArray(value.processors))
+    if cls in (p.ConditionalProcessor, p.ConditionalPut, p.ConditionalPutAll, p.ConditionalRemove):
+        if not isinstance(value.filter, f.Filter) or isinstance(value.filter, f.MapEventFilter):
+            raise wire.UnsupportedType("Expected a processor predicate")
+        if cls is p.ConditionalPut:
+            return _with_flags(92, [value.filter, _Operand(value.value)], value.return_)
+        if cls is p.ConditionalPutAll:
+            return _record(93, value.filter, _Entries(value.entries))
+        if cls is p.ConditionalRemove:
+            # Unlike ConditionalPut, ConditionalRemove writes a boxed Boolean.
+            return _record(94, value.filter, _flag(value.return_value))
+        if isinstance(value.processor, EntryProcessor):
+            return _record(91, value.filter, value.processor)
+    if cls is p.VersionedPut:
+        return _with_flags(101, [_Operand(value.value, True)], value.allowInsert, value.return_current)
+    if cls is p.VersionedPutAll:
+        return _with_flags(102, [_Entries(value.entries, True)], value.allowInsert, value.return_current)
+    if cls is p.UpdaterProcessor:
+        if type(value.updater) not in (UniversalUpdater, CompositeUpdater):
+            raise wire.UnsupportedType("Unsupported POF updater")
+        return _record(100, value.updater, _Operand(value.value))
+    if cls in (p.NumberIncrementor, p.NumberMultiplier):
+        if value.manipulator is not None and type(value.manipulator) not in (CompositeUpdater, p.PropertyManipulator):
+            raise wire.UnsupportedType("Unsupported POF manipulator")
+        increment = cls is p.NumberIncrementor
+        number = value.increment if increment else value.multiplier
+        if type(number) not in (wire.Int16, wire.Int32, wire.Int64, wire.Float32, wire.Float64):
+            raise wire.UnsupportedType("Expected a boxed POF numeric operand")
+        return _with_flags(
+            96 if increment else 97,
+            [value.manipulator, number],
+            value.postInc if increment else value.postMultiplication,
+        )
+    raise wire.UnsupportedType(f"No POF control mapping for {cls.__name__}")
+
+
+def _manipulator(value: Any) -> wire.UserType:
+    if type(value) is CompositeUpdater:
+        if isinstance(value.extractor, ValueExtractor) and type(value.updater) is UniversalUpdater:
+            return _record(51, value.extractor, value.updater)
+    if type(value) is UniversalUpdater:
+        if isinstance(value.name, str) and value.name and "(" not in value.name:
+            return _record(193, value.name)
+    if type(value) is p.PropertyManipulator:
+        if isinstance(value.property_name, str) and value.property_name and "(" not in value.property_name:
+            return _with_flags(99, [value.property_name], value.useIsPrefix)
+    raise wire.UnsupportedType(f"Unsupported POF manipulator {type(value).__name__}")
+
+
 def _control(value: Any, query: bool) -> wire.UserType:
     # Match exact builders. An unsupported subclass can carry additional state.
     cls = type(value)
@@ -182,6 +276,8 @@ def _control(value: Any, query: bool) -> wire.UserType:
         return _record(50 if cls is ChainedExtractor else 54, _ObjectArray(value.extractors))
     if cls is ExtractorProcessor:
         return _record(95, value.extractor)
+    if isinstance(value, EntryProcessor):
+        return _processor(value)
     if cls is ExtractorComparator:
         return _record(44, value.extractor)
     if cls is InverseComparator:
@@ -197,9 +293,47 @@ class _ControlWriter(_ObjectWriter):
     def __init__(self, context: PofContext, query: bool):
         super().__init__(context)
         self.query = query
+        self._operand = False
+
+    def _write_operand(self, value: object, depth: int, versionable: bool = False) -> None:
+        if versionable:
+            item = self._context._by_class.get(type(value))
+            if item is None or not item.versionable:
+                raise wire.UnsupportedType("Expected an explicitly registered Java Versionable value")
+        # Do not allow nested controls as application data.
+        self._operand = True
+        try:
+            super().write(value, depth)
+        finally:
+            self._operand = False
+
+    def _write_entries(self, operand: _Entries, depth: int) -> None:
+        if not isinstance(operand.entries, dict):
+            raise wire.UnsupportedType("Expected a POF processor map")
+        self.consume(depth)
+        self.packed(wire._MAP)
+        self.packed(len(operand.entries))
+        seen: set[bytes] = set()
+        for key, value in operand.entries.items():
+            PofSerializer._check_key(key)
+            start = len(self.data)
+            self._write_operand(key, depth + 1)
+            encoded = bytes(self.data[start:])
+            if encoded in seen:
+                raise wire.PofError("Duplicate POF processor key")
+            seen.add(encoded)
+            self._write_operand(value, depth + 1, operand.versionable)
 
     def write(self, value: object, depth: int = 0) -> None:
-        if isinstance(value, _CONTROLS):
+        if self._operand:
+            super().write(value, depth)
+        elif isinstance(value, _Operand):
+            self._write_operand(value.value, depth, value.versionable)
+        elif isinstance(value, _Entries):
+            self._write_entries(value, depth)
+        elif isinstance(value, (CompositeUpdater, UniversalUpdater, p.PropertyManipulator)):
+            wire._Writer.write(self, _manipulator(value), depth)
+        elif isinstance(value, _CONTROLS):
             # Only records constructed by the mappings above may use reserved IDs.
             wire._Writer.write(self, _control(value, self.query and depth == 0), depth)
         elif isinstance(value, _Char):

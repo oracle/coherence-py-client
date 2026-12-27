@@ -34,6 +34,7 @@ from tests.near_lifecycle import near_lifecycle
 from tests.pof_controls import verify_controls
 from tests.pof_listeners import view_events
 from tests.pof_types import Key, NewAccount, new_context, register_key
+from tests.processor_controls import processor_controls, register_item
 from tests.query_controls import query_filters
 from tests.repair_queries import repair_queries
 from tests.unit.pof_manifest import load_manifest
@@ -418,6 +419,7 @@ async def connect(port: str, version: int, wire: str) -> Session:
     context = new_context() if wire == "pof" else None
     if context is not None:
         register_key(context)
+        register_item(context)
     options = Options(address=f"127.0.0.1:{port}", ser_format=wire, pof_context=context)
     assert options.address == f"127.0.0.1:{port}"
     session = await Session.create(options) if version else Session(options)
@@ -470,6 +472,9 @@ def run(fixtures: Path, classpath: Path) -> None:
         )
         assert types is not None and key_type is not None
         types.append(key_type)
+        item_type = ET.parse("tests/fixtures/pof/processor-pof-config.xml").find(".//{*}user-type")
+        assert item_type is not None
+        types.append(item_type)
         ET.register_namespace("", "http://xmlns.oracle.com/coherence/coherence-pof-config")
         ET.register_namespace("xsi", "http://www.w3.org/2001/XMLSchema-instance")
         mapping.write(config, encoding="utf-8")
@@ -511,6 +516,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                                 runner.run(query_filters(session, service, storage))
                                 runner.run(listener_controls(session, service))
                                 runner.run(aggregation_controls(session, service))
+                                runner.run(processor_controls(session, service))
                         writer = runner.run(connect(port, version, wire))
                         try:
                             runner.run(java_writer(session, storage))

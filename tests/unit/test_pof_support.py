@@ -68,23 +68,11 @@ def test_published_profile_matches_the_recorded_runs() -> None:
 
 
 def excluded() -> dict[str, dict[str, Any]]:
-    always = Filters.always()
     return {
         "Filters": {},
         "Processors": {
-            "conditional_put": Processors.conditional_put(always, "x"),
-            "conditional_put_all": Processors.conditional_put_all(always, {"a": "x"}),
-            "conditional_remove": Processors.conditional_remove(always),
-            "versioned_put": Processors.versioned_put("x"),
-            "versioned_put_all": Processors.versioned_put_all({"a": "x"}),
-            "increment": Processors.increment("score", 1),
-            "multiply": Processors.multiply("score", 2),
-            "update": Processors.update("name", "x"),
             "invoke_accessor": Processors.invoke_accessor("getName"),
             "invoke_mutator": Processors.invoke_mutator("setName", "x"),
-            "nop": Processors.nop(),
-            "preload": Processors.preload(),
-            "touch": Processors.touch(),
             "script": Processors.script("example", "js"),
         },
         "Aggregators": {
@@ -116,11 +104,6 @@ def test_exclusions_fail_during_request_construction(version: int) -> None:
                     factory.remove_index_request(control)
 
 
-def test_other_unsupported_shapes_are_explicit() -> None:
-    for control in (
-        PredicateFilter("name", None),
-        Processors.extract().when(Filters.always()),
-        Processors.extract().and_then(Processors.extract()),
-    ):
-        with pytest.raises(UnsupportedType, match=type(control).__name__):
-            PofSerializer().serialize_control(control)
+def test_predicate_callback_is_unsupported() -> None:
+    with pytest.raises(UnsupportedType, match="PredicateFilter"):
+        PofSerializer().serialize_control(PredicateFilter("name", None))
