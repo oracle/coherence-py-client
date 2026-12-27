@@ -28,6 +28,10 @@ def options(expiry: int = 0) -> CacheOptions:
 @pytest_asyncio.fixture
 async def front() -> AsyncIterator[Any]:
     session = MagicMock(scope="", closed=False)
+    session._watch_task = asyncio.get_running_loop().create_future()
+    session._state_change = None
+    session._close_lock = asyncio.Lock()
+    session._channel.close = AsyncMock()
     session._wait_for_ready = AsyncMock()
     session.options.request_timeout_seconds = 2
     session._emitter = EventEmitter()
@@ -198,8 +202,6 @@ async def test_gap_during_session_wait_does_not_hit_new_generation(front: Any) -
 async def test_session_close_invalidates_before_session_callbacks(front: Any) -> None:
     session = front.session
     session._closed = False
-    session._tasks = set()
-    session._channel.close = AsyncMock()
     session._caches = {front.name: front}
     await front._near_cache.put("a", "old")
     stats = front.near_cache_stats
@@ -231,8 +233,6 @@ async def test_late_release_does_not_forget_recreated_handle(front: Any) -> None
 async def test_session_closed_during_initial_ack_never_publishes_handle(front: Any) -> None:
     session = front.session
     session._closed = False
-    session._tasks = set()
-    session._channel.close = AsyncMock()
     session._protocol_version = 1
     session._serializer = JSONSerializer()
     session._lock = asyncio.Lock()
