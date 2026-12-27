@@ -475,6 +475,9 @@ class _MapEventsManager(Generic[K, V], ABC):
             if self._recovery is asyncio.current_task():
                 self._recovery = None
 
+    def _has_full_listener(self) -> bool:
+        return any(not group.options[0] for groups in (self._key_map, self._filter_map) for group in groups.values())
+
     def _key_identity(self, key: K) -> object:
         return self._serializer.serialize_key(key) if self._serializer.format == "pof" else key
 

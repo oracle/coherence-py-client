@@ -59,11 +59,11 @@ from .filter import Filter
 from .local_cache import CacheStats, NearCacheOptions
 from .messages_pb2 import PageRequest
 from .nslookup import AsyncNSLookup
-from .pof import PofContext
+from .pof import PofContext, PofFrame
 from .processor import EntryProcessor
 from .proxy_service_messages_v1_pb2 import ProxyRequest, ProxyResponse
 from .proxy_service_v1_pb2_grpc import ProxyServiceStub
-from .serialization import Serializer, SerializerRegistry
+from .serialization import Serializer, SerializerRegistry, _FrameSerializer
 from .services_pb2_grpc import NamedCacheServiceStub
 from .util import (
     Dispatcher,
@@ -281,6 +281,12 @@ class NamedMap(abc.ABC, Generic[K, V]):
     """
 
     _events_manager: _MapEventsManager[K, V]
+
+    def encoded(self) -> EncodedCache[K]:
+        """Access preframed values on a POF cache without changing the typed handle."""
+        if not isinstance(self, (NamedCacheClient, NamedCacheClientV1)):
+            raise OperationNotSupportedError("Encoded values require a gRPC cache")
+        return EncodedCache(self)
 
     async def view(
         self,
@@ -767,6 +773,83 @@ class NamedCache(NamedMap[K, V]):
          if the implementation supports `None` values
 
         """
+
+
+class EncodedCache(Generic[K]):
+    """POF-only value forwarding on an existing cache. Keys retain their normal serializer.
+
+    Reads bypass the near cache. Writes fence local entries and require that no
+    full listener or view on this handle is consuming typed values. The parent
+    cache owns the connection, scope, lifecycle and subscription recovery.
+    """
+
+    def __init__(self, cache: NamedCacheClient[K, Any] | NamedCacheClientV1[K, Any]):
+        if cache._serializer.format != "pof":
+            raise OperationNotSupportedError("Encoded values require a POF session")
+        self._cache = cache
+        self._serializer = _FrameSerializer(cache._serializer)
+        self._v0 = RequestFactory(cache.name, cache.session.scope, self._serializer)
+
+    def _v1(self, cache: NamedCacheClientV1[K, Any]) -> RequestFactoryV1:
+        # Use the cache ID negotiated by the most recent successful restore.
+        return RequestFactoryV1(
+            cache.name, cache.cache_id, cache.session.scope, self._serializer, cache._events_manager._timeout
+        )
+
+    async def get(self, key: K) -> PofFrame | None:
+        """Return the stored frame, including a POF null, or None for a missing entry."""
+        cache = self._cache
+        await _wait_for_cache(cache)
+        if isinstance(cache, NamedCacheClientV1):
+            request: UnaryDispatcher[PofFrame | None] = self._v1(cache).get_request(key)
+            await request.dispatch(cache._stream_handler)
+            return request.result()
+        reply = await cache._client_stub.get(self._v0.get_request(key))
+        return PofFrame(reply.value) if reply.present else None
+
+    async def get_all(self, keys: set[K]) -> AsyncIterator[MapEntry[K, PofFrame]]:
+        """Stream present entries with typed keys and owned frames. Missing keys are omitted."""
+        cache = self._cache
+        await _wait_for_cache(cache)
+        if isinstance(cache, NamedCacheClientV1):
+            request: StreamingDispatcher[MapEntry[K, PofFrame]] = self._v1(cache).get_all_request(keys)
+            await request.dispatch(cache._stream_handler)
+            return request
+        stream = cache._client_stub.getAll(self._v0.get_all_request(keys))
+        return _Stream(self._serializer, stream, _entry_producer)
+
+    async def _before_write(self) -> None:
+        await _wait_for_cache(self._cache)
+        if self._cache._events_manager._has_full_listener():
+            raise OperationNotSupportedError("Use a separate handle without full listeners for encoded POF writes")
+
+    async def put(self, key: K, value: PofFrame, ttl: int | None = None) -> PofFrame | None:
+        """Return the proxy's previous frame, or None when the previous field is empty."""
+        await self._before_write()
+        cache = self._cache
+        expiry = cache._default_expiry if ttl is None else ttl
+        if isinstance(cache, NamedCacheClientV1):
+            request: UnaryDispatcher[PofFrame | None] = self._v1(cache).put_request(key, value, expiry)
+            with Mutation(cache._near_cache, (key,)):
+                await request.dispatch(cache._stream_handler)
+                return request.result()
+        put = self._v0.put_request(key, value, expiry)
+        with Mutation(cache._near_cache, (key,)):
+            reply = await cache._client_stub.put(put)
+            return PofFrame(reply.value) if reply.value else None
+
+    async def put_all(self, entries: dict[K, PofFrame], ttl: int = 0) -> None:
+        """Write a batch of preframed values with no previous-value results."""
+        await self._before_write()
+        cache = self._cache
+        if isinstance(cache, NamedCacheClientV1):
+            request = self._v1(cache).put_all_request(entries, ttl)
+            with Mutation(cache._near_cache, entries):
+                await request.dispatch(cache._stream_handler)
+        else:
+            put = self._v0.put_all_request(entries, ttl)
+            with Mutation(cache._near_cache, entries):
+                await cache._client_stub.putAll(put)
 
 
 class _NearCacheClient(NamedCache[K, V]):

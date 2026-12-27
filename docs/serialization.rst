@@ -64,6 +64,54 @@ POF supports invalidating near caches on v0 and v1. Set
 ``NearCacheOptions(mode="invalidate", high_units=1000)`` and pass it
 through ``CacheOptions``. Update mode remains unsupported for POF.
 
+Forwarding encoded values
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``cache.encoded()`` on a POF map or cache to forward existing frames
+without a value class registration. Keys use the session's typed serializer.
+The following example uses the Java Account v2 fixture (type 10002).
+
+.. code-block:: python
+
+    from coherence import PofFrame
+
+    async def forward(source, destination):
+        raw = source.encoded()
+        frame = await raw.get("a")
+        if frame is None:
+            return None
+        assert isinstance(frame, PofFrame)
+        return await destination.encoded().put("a", frame)
+
+    account = PofFrame(bytes.fromhex("15929c0102004e0341646101422a024e0345555240"))
+
+``PofFrame`` takes ownership of immutable bytes, copying mutable input.
+Use ``bytes(frame)`` or ``frame.data`` to read them. Validation requires one
+external marker and one complete root in the supported subset, with the
+same limits as the typed reader. A root with type ID 21 can legitimately
+start with another ``15``. Validation checks structure, leaving schema
+compatibility to the application. Ordinary Python ``bytes`` remain a
+logical byte array. Frames cannot be used as keys or JSON values.
+
+* ``get`` returns ``None`` on a miss. A stored null is a frame with bytes
+  ``15 64``. A present value with an empty payload is invalid.
+* ``put`` returns the previous frame, or ``None`` for an empty response
+  field. A converting v1 proxy can return ``15 64`` for a first insert.
+  The put result alone cannot prove previous membership.
+* ``get_all`` streams typed keys and frames, omitting missing entries.
+  ``put_all`` accepts a dictionary of typed keys to frames.
+* Reads bypass the near cache. Writes invalidate affected entries and
+  require a handle without full listeners or active views. For independent
+  forwarding, use a separate session. The parent cache controls release,
+  destruction and recovery.
+
+Forwarding does not invoke a Python application value reader or writer.
+Server-side conversion depends on the storage serializer. Matching POF
+storage can preserve the frame even when an application type is unknown.
+Java storage requires a compatible registered type. Verify both logical
+bytes and application codec calls on the proxy and storage members before
+claiming server-side pass-through.
+
 POF queries and listeners
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 

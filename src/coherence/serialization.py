@@ -15,7 +15,7 @@ from typing import Any, Callable, Dict, Final, Iterable, Optional, Type, TypeVar
 import jsonpickle
 
 from . import _pof
-from .pof import PofContext
+from .pof import PofContext, PofFrame
 
 T = TypeVar("T", covariant=True)
 
@@ -197,6 +197,31 @@ class PofSerializer(Serializer):
             raise _pof.UnsupportedType("POF cache keys must be hashable") from error
 
 
+class _FrameSerializer(Serializer):
+    """Value-only adapter. Never change the parent serializer or resolve an application value."""
+
+    def __init__(self, keys: Serializer):
+        super().__init__("pof")
+        self._keys = keys
+
+    def serialize_key(self, key: object) -> bytes:
+        return self._keys.serialize_key(key)
+
+    def serialize_keys(self, keys: Iterable[object]) -> list[bytes]:
+        return self._keys.serialize_keys(keys)
+
+    def deserialize_key(self, data: bytes) -> Any:
+        return self._keys.deserialize_key(data)
+
+    def serialize(self, obj: object) -> bytes:
+        if type(obj) is not PofFrame:
+            raise TypeError("Encoded values must be PofFrame instances")
+        return obj.data
+
+    def deserialize(self, value: bytes) -> Any:
+        return PofFrame(value)
+
+
 class SerializerRegistry:
     # Keep codec state local to the session, especially the JSON pickler.
     _factories: MappingProxyType[str, Callable[[], Serializer]] = MappingProxyType(
@@ -233,6 +258,8 @@ class JavaProxyPickler(jsonpickle.Pickler):
         super().__init__(make_refs=False)
 
     def _flatten(self, obj: Any) -> dict[str, str] | None | dict[str, Any] | Decimal:
+        if isinstance(obj, PofFrame):
+            raise TypeError("PofFrame requires a POF cache and encoded()")
         if isinstance(obj, int):
             if obj > self.MAX_NUMERIC or obj < self.MIN_NUMERIC:
                 return {_META_CLASS: _BIG_INT_ALIAS, "value": str(obj)}
