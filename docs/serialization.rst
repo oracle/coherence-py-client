@@ -105,6 +105,16 @@ logical byte array. Frames cannot be used as keys or JSON values.
   forwarding, use a separate session. The parent cache controls release,
   destruction and recovery.
 
+.. warning::
+
+   On gRPC v1, ``put_all`` rejects nonzero TTLs (including -1) with
+   ``ValueError`` before sending JSON, typed POF or encoded values.
+   Affected proxies can acknowledge the write while storing nulls
+   (`Java #234 <https://github.com/oracle/coherence/issues/234>`_).
+   The default bulk TTL remains supported. Use individual ``put`` calls
+   if you need expiry. These are separate operations. v0 accepts a
+   single TTL for the batch.
+
 Forwarding does not invoke a Python application value reader or writer.
 Server-side conversion depends on the storage serializer. Matching POF
 storage can preserve the frame even when an application type is unknown.

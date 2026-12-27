@@ -483,7 +483,8 @@ class NamedMap(abc.ABC, Generic[K, V]):
         Copies all mappings from the specified map to this map
 
         :param map: the map to copy from
-        :param ttl: the time to live for the map entries
+        :param ttl: the time to live for the map entries. Only v0 supports nonzero bulk expiry.
+        :raises ValueError: if a nonzero TTL is requested on v1, where proxies can store nulls
         """
 
     @abc.abstractmethod
@@ -839,7 +840,7 @@ class EncodedCache(Generic[K]):
             return PofFrame(reply.value) if reply.value else None
 
     async def put_all(self, entries: dict[K, PofFrame], ttl: int = 0) -> None:
-        """Write a batch of preframed values with no previous-value results."""
+        """Write a batch with no previous-value results. Nonzero bulk expiry requires v0."""
         await self._before_write()
         cache = self._cache
         if isinstance(cache, NamedCacheClientV1):

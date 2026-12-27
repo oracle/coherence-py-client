@@ -14,13 +14,13 @@ from pymitter import EventEmitter
 
 from coherence import CacheOptions, PofFrame
 from coherence import _pof as wire
-from coherence.cache_service_messages_v1_pb2 import NamedCacheRequest, NamedCacheResponse, PutRequest
+from coherence.cache_service_messages_v1_pb2 import NamedCacheRequest, NamedCacheResponse, PutAllRequest, PutRequest
 from coherence.client import NamedCacheClient, NamedCacheClientV1, OperationNotSupportedError
 from coherence.common_messages_v1_pb2 import OptionalValue
 from coherence.event import MapListener
 from coherence.pof import PofContext, PofError
 from coherence.serialization import JSONSerializer, PofSerializer, _FrameSerializer
-from coherence.util import RequestFactoryV1
+from coherence.util import RequestFactory, RequestFactoryV1
 from tests.pof_frames import account_frames
 from tests.pof_types import Key, NewAccount, register_key
 from tests.unit.pof_manifest import load_manifest
@@ -94,6 +94,28 @@ def test_no_application_value_codec_even_when_registered() -> None:
     assert codec.serialize(FIRST) == FIRST.data
     assert codec.deserialize(SECOND.data) == SECOND
     never.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "serializer,value",
+    [(JSONSerializer(), 42), (PofSerializer(), wire.Int32(42)), (_FrameSerializer(PofSerializer()), FIRST)],
+)
+@pytest.mark.parametrize("ttl", [2000, -1])
+def test_bulk_expiry_guard(serializer: Any, value: Any, ttl: int) -> None:
+    values = {"b": value, "c": value}
+    # Both a positive TTL and the never-expire sentinel take the unsafe v1 path.
+    v1 = RequestFactoryV1("cache", 1, "", serializer, lambda: 1)
+    with pytest.raises(ValueError, match="v1 put_all"):
+        v1.put_all_request(values, ttl)
+    for default in (None, 0):
+        request = NamedCacheRequest()
+        dispatcher: Any = v1.put_all_request(values, default)
+        assert dispatcher._request.message.Unpack(request)
+        bulk = PutAllRequest()
+        assert request.message.Unpack(bulk)
+        assert bulk.ttl == 0 and [e.value for e in bulk.entries] == [serializer.serialize(value)] * 2
+    v0 = RequestFactory("cache", "", serializer).put_all_request(values, ttl)
+    assert v0.ttl == ttl and [e.value for e in v0.entry] == [serializer.serialize(value)] * 2
 
 
 def test_v1_empty_and_missing_are_distinct() -> None:

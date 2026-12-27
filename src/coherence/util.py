@@ -926,6 +926,10 @@ class RequestFactoryV1:
         )
 
     def put_all_request(self, kv_map: dict[K, V], ttl: Optional[int] = 0) -> Dispatcher:
+        # oracle/coherence#234: the non-default v1 expiry path can acknowledge a
+        # successful batch while storing nulls, regardless of the value format.
+        if ttl is not None and ttl != 0:
+            raise ValueError("gRPC v1 put_all cannot safely apply a nonzero TTL. Use individual put calls with TTL.")
         request: NamedCacheRequest = self._create_named_cache_request(
             V1PutAllRequest(
                 entries=list(

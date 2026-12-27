@@ -78,6 +78,17 @@ async def controls(session: Session, service: str, first: PofFrame) -> None:
     assert await parent.get("octets") == first.data
 
     await cache.put("a", first)
+    if session._protocol_version:
+        try:
+            await cache.put_all({"a": null, "b": first}, ttl=2000)
+        except ValueError as error:
+            assert "v1 put_all" in str(error)
+        else:
+            raise AssertionError("Unsafe v1 expiring batch was accepted")
+        assert await cache.get("a") == first and not await parent.contains_key("b")
+    else:
+        await cache.put_all({"a": first, "b": first}, ttl=60000)
+        assert await cache.get("a") == await cache.get("b") == first
     for value in (
         PofFrame(bytes.fromhex("15939c010040")),
         PofFrame(wire.encode(wire.UserType(10002, 2, ((0, "Ada"), (1, "invalid"), (2, "EUR"))))),
