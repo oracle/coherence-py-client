@@ -95,6 +95,7 @@ async def test_partial_bulk_waits_for_terminal_and_checks_each_key(front: Any, o
             raise ConnectionError("after rows")
 
     stream = reply(None)
+    stream.aclose = AsyncMock()
     stream.__aiter__ = MagicMock(side_effect=lambda *_: rows())
     front._request_factory.get_all_request = MagicMock(return_value=stream)
     task = asyncio.create_task(front.get_all({"hot", "a", "b", "c"}))
@@ -113,6 +114,10 @@ async def test_partial_bulk_waits_for_terminal_and_checks_each_key(front: Any, o
                 await task
         else:
             assert {e.key: e.value async for e in await task} == {"hot": 1, "a": 10, "b": 20}
+    if outcome == "success":
+        stream.aclose.assert_not_awaited()
+    else:
+        stream.aclose.assert_awaited_once()
     front._request_factory.get_all_request.assert_called_once_with({"a", "b", "c"})
     assert front.near_cache_stats.size == (2 if outcome == "success" else 1)
     assert not await front._near_cache.contains_key("a")

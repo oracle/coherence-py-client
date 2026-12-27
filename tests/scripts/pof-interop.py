@@ -25,6 +25,7 @@ from coherence.filter import MapEventFilter
 from coherence.serialization import proxy
 from tests.cache_views import cache_views
 from tests.near_fills import near_fills
+from tests.near_invalidation import java_writer, near_invalidation
 from tests.near_lifecycle import near_lifecycle
 from tests.pof_controls import verify_controls
 from tests.pof_listeners import view_events
@@ -420,6 +421,10 @@ def run(fixtures: Path, classpath: Path) -> None:
     with tempfile.TemporaryDirectory() as temp, asyncio.Runner() as runner:
         extra = [
             s2.MAIN / "java/grpc/client/interop/PortableFixtures.java",
+            *(
+                s2.MAIN / f"java/grpc/client/interop/recovery/{source}.java"
+                for source in ("InteropBarriers", "InteropReferenceCache", "RecoveryCommands")
+            ),
             Path("tests/fixtures/pof/TypedMember.java"),
             Path("tests/fixtures/pof/ControlFixtures.java"),
         ]
@@ -459,7 +464,9 @@ def run(fixtures: Path, classpath: Path) -> None:
                                 runner.run(listener_controls(session, service))
                         writer = runner.run(connect(port, version, wire))
                         try:
+                            runner.run(java_writer(session, storage))
                             for service in ("pof", "java"):
+                                runner.run(near_invalidation(session, writer, service))
                                 runner.run(subscription_recovery(session, writer, service))
                                 runner.run(repair_queries(session, writer, service))
                                 runner.run(cache_views(session, writer, service))

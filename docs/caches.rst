@@ -28,17 +28,41 @@ Here are some examples:
   # any entry inserted into this cache, unless overridden by a put call
   # with a custom ttl, will have a default ttl of 2000
   options: CacheOptions = CacheOptions(2000)
-  cache: NamedCache[int, Person] = await session.get_cache("person", options)
+  cache: NamedCache[int, Person] = await session.get_cache("person", cache_options)
 
 Near Caches
 ===========
 
-A near cache stores entries locally after a read. The Python client uses
-a full listener to refresh resident values on update and remove them on
-delete. Entries that have never been read stay out of the near cache.
+A near cache stores entries locally after a read. Enable it with
+``CacheOptions(near_cache_options=...)``. Choose how to handle changes
+from the server with ``NearCacheOptions.mode``.
 
-Near caching requires the v1 protocol and JSON serialization. With v0,
-near-cache options have no effect. POF clients reject near-cache options.
+* ``"update"`` is the default. With v1 and JSON, a full listener refreshes
+  resident entries on update and removes them on delete. For compatibility,
+  v0 ignores this configuration for JSON. POF clients reject update mode.
+* ``"invalidate"`` works with JSON or POF on v0 and v1. The client waits
+  for an acknowledged all-entry lite subscription before returning the
+  cache. An insert, update, deletion or server expiry evicts the key.
+  The next read fetches it again. A shared full listener does not change
+  this behavior. Set a positive entry or byte limit, even with a local TTL.
+
+.. code-block:: python
+
+   from coherence import CacheOptions, NearCacheOptions
+
+   near = NearCacheOptions(mode="invalidate", high_units=1_000, ttl=30_000)
+   cache = await session.get_cache("people", CacheOptions(near_cache_options=near))
+   person = await cache.get("ada")
+   print(cache.near_cache_stats.invalidations)
+
+Invalidate mode keeps serialized keys and values. A local hit decodes a
+fresh value, so changing the result cannot change later reads. Use keys
+with a stable serialized identity. A Python set or dictionary can collapse
+equal keys such as ``True`` and ``1`` before the client receives them.
+Use individual calls to distinguish these keys. Missing and null values
+stay out of the near cache. In invalidate mode, ``get_or_default`` returns
+the default only for a missing mapping.
+
 When requesting the same cache again from a session, reuse the same
 configuration, including the default expiry and near-cache options.
 Conflicting options raise ``ValueError``.
@@ -63,14 +87,17 @@ stream completes successfully.
 Local writes and entry processors bypass the affected keys until the
 operation finishes. An error or cancellation evicts uncertain entries.
 Operations with unbounded targets, such as a filtered processor, clear
-the entire front. A streaming processor stays fenced until completion,
+the entire front. Invalidate mode evicts the affected keys even on a
+failed conditional write. A streaming processor stays fenced until completion,
 cancellation or timeout.
 
 The existing statistics object keeps cumulative counters across these
 clears. Resident size and bytes drop to zero. Reads that bypass local
 lookup do not count as hits or misses. Changes on another client can
 precede their notifications, so a local read may temporarily lag the
-backing cache.
+backing cache. If the client cannot decode a listener key, invalidate
+mode clears the front and bypasses it until you release and reacquire
+the handle.
 
 A near cache is configured via `NearCacheOptions` which provides several
 options for controlling how entries will be cached locally.
@@ -84,11 +111,12 @@ options for controlling how entries will be cached locally.
        to a target size based on the configured `prune_factor`
        (defaults to `0.80` meaning the prune operation would retain 80% of
        the entries)
-    - `high_units_memory` - configures the maximum memory size, in bytes, the
-       locally cached entries may use.  If total memory exceeds the configured
-       value, the cache will be pruned down (least recently used entries first)
-       to a target size based on the configured `prune_factor` (defaults to
-       `0.80` meaning the prune operation would retain 80% the cache memory)
+    - `high_units_memory` - limits the sum of resident key and value bytes.
+      Invalidate mode counts the serialized key and value including framing.
+      Python object overhead, temporary buffers and pending requests are
+      excluded. Update mode estimates the in-memory size of each entry.
+      A replacement releases its old allocation before admission. An entry
+      larger than the limit stays out without displacing unrelated rows.
     - `prune_factor` - configures the target near cache size after exceeding
        either `high_units` or `high_units_memory` high-water marks
 
@@ -103,7 +131,7 @@ Examples of configuring near caching:
   # ttl of 20_000 millis
   near_options: NearCacheOptions = NearCacheOptions(20_000)
   cache_options: CacheOptions = CacheOptions(near_cache_options=near_options)
-  cache: NamedCache[int, Person] = await session.get_cache("person", options)
+  cache: NamedCache[int, Person] = await session.get_cache("person", cache_options)
 
 
 .. code-block:: python
@@ -113,7 +141,7 @@ Examples of configuring near caching:
   # to 20%
   near_options: NearCacheOptions = NearCacheOptions(high_units=1_000, prune_factor=0.20)
   cache_options: CacheOptions = CacheOptions(near_cache_options=near_options)
-  cache: NamedCache[int, Person] = await session.get_cache("person", options)
+  cache: NamedCache[int, Person] = await session.get_cache("person", cache_options)
 
 To verify the effectiveness of a near cache, several statistics are monitored
 and may be obtained from the `CacheStats` instance returned by the
@@ -122,6 +150,12 @@ and may be obtained from the `CacheStats` instance returned by the
 The following statistics are available (the statistic name given is the same
 property name on the `CacheStats` instance)
 
+    - invalidations - resident entries actually removed by change events,
+      local mutations or lifecycle purges. Repeated events for an absent
+      key add nothing. Local TTL expiry and pruning have separate counters.
+    - bypasses - keys read directly from the server without a local lookup,
+      including reads during a listener gap or a pending write. These reads
+      count as neither hits nor misses.
     - hits - the number of times an entry was found in the near cache
     - misses - the number of times an entry was not found in the near cache
     - misses_duration - The accumulated time, in millis, spent for a cache miss
@@ -141,7 +175,7 @@ property name on the `CacheStats` instance)
     - expires_duration - the accumulated time, in millis, removing
       expired entries from the near cache
     - size - the total number of entries currently held by the near cache
-    - bytes - the total bytes the near cache entries consume
+    - bytes - current resident bytes measured as described for ``high_units_memory``
 
 .. note::
   The `near_cache_stats` option will return `None` if near caching isn't
