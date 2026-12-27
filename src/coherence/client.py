@@ -38,6 +38,7 @@ from google.protobuf.json_format import MessageToJson
 from grpc.aio import Channel, StreamStreamMultiCallable
 from pymitter import EventEmitter
 
+from ._near import Mutation, NearCache
 from .aggregator import AverageAggregator, EntryAggregator, PriorityAggregator, SumAggregator
 from .cache_service_messages_v1_pb2 import MapEventMessage, NamedCacheResponse, ResponseType
 from .comparator import Comparator
@@ -55,7 +56,7 @@ from .event import (
 )
 from .extractor import ValueExtractor
 from .filter import Filter
-from .local_cache import CacheStats, LocalCache, NearCacheOptions
+from .local_cache import CacheStats, NearCacheOptions
 from .messages_pb2 import PageRequest
 from .nslookup import AsyncNSLookup
 from .pof import PofContext
@@ -72,7 +73,6 @@ from .util import (
     ResponseObserver,
     StreamingDispatcher,
     UnaryDispatcher,
-    cur_time_millis,
 )
 from .view import CacheView
 
@@ -1109,12 +1109,11 @@ class NamedCacheClientV1(NamedCache[K, V]):
         self._cache_options: Optional[CacheOptions] = cache_options
         self._default_expiry: int = cache_options.default_expiry if cache_options is not None else 0
         near_options = cache_options.near_cache_options if cache_options is not None else None
-        self._near_cache: Optional[LocalCache[K, V]] = (
-            LocalCache(cache_name, near_options) if near_options is not None else None
+        self._near_cache: Optional[NearCache[K, V]] = (
+            NearCache(cache_name, near_options) if near_options is not None else None
         )
         self._near_generation = 0
         self._near_cache_listener: Optional[MapListener[K, V]] = None
-        self._near_cache_lock: asyncio.Lock = asyncio.Lock()
 
         self._events_manager: _MapEventsManagerV1[K, V] = _MapEventsManagerV1(
             self, session, serializer, self._internal_emitter, self._request_factory
@@ -1144,10 +1143,11 @@ class NamedCacheClientV1(NamedCache[K, V]):
         return self._near_generation
 
     async def _post_create(self) -> None:
-        near: Optional[LocalCache[K, V]] = self._near_cache
+        near = self._near_cache
         if near is not None:
             # setup event listener
             async def callback(event: MapEvent[K, V]) -> None:
+                near.revoke(event.key)
                 if event.type == MapEventType.ENTRY_INSERTED or event.type == MapEventType.ENTRY_UPDATED:
                     if await near.contains_key(event.key):
                         val: Optional[V] = event.new
@@ -1218,7 +1218,7 @@ class NamedCacheClientV1(NamedCache[K, V]):
 
     @property
     def near_cache_stats(self) -> Optional[CacheStats]:
-        near_cache: Optional[LocalCache[K, V]] = self._near_cache
+        near_cache = self._near_cache
         return None if near_cache is None else near_cache.stats
 
     def on(self, event: MapLifecycleEvent, callback: Callable[[str], None]) -> None:
@@ -1240,44 +1240,36 @@ class NamedCacheClientV1(NamedCache[K, V]):
         self._request_factory.cache_id = self.cache_id
 
     async def get(self, key: K) -> Optional[V]:
-        # Capture eligibility before waiting for either the session or the subscriptions.
         token = self._near_token()
         await _wait_for_cache(self)
-        near = self._near_cache
-        if near is not None and token is not None:
-            async with self._near_cache_lock:
-                if token == self._near_token():
-                    result = await near.get(key)
-                    if result is not None:
-                        return result
-                    start = cur_time_millis()
-                    dispatcher = self._request_factory.get_request(key)
-                    await dispatcher.dispatch(self._stream_handler)
-                    result = dispatcher.result()
-                    if result is not None and token == self._near_token():
-                        await near.put(key, result)
-                        near.stats._register_misses_millis(cur_time_millis() - start)
-                    return result
 
-        dispatcher = self._request_factory.get_request(key)
-        await dispatcher.dispatch(self._stream_handler)
-        return dispatcher.result()
+        async def fetch() -> Optional[V]:
+            dispatcher = self._request_factory.get_request(key)
+            await dispatcher.dispatch(self._stream_handler)
+            return dispatcher.result()
+
+        if self._near_cache is None or token is None:
+            return await fetch()
+        async with asyncio.timeout(self._events_manager._timeout()):
+            return await self._near_cache.read(key, lambda: token == self._near_token(), fetch)
 
     @_pre_call_cache
     async def put(self, key: K, value: V, ttl: Optional[int] = None) -> Optional[V]:
         dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.put_request(
             key, value, ttl if ttl is not None else self._default_expiry
         )
-        await dispatcher.dispatch(self._stream_handler)
-        return dispatcher.result()
+        with Mutation(self._near_cache, (key,)):
+            await dispatcher.dispatch(self._stream_handler)
+            return dispatcher.result()
 
     @_pre_call_cache
     async def put_if_absent(self, key: K, value: V, ttl: Optional[int] = None) -> Optional[V]:
         dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.put_if_absent_request(
             key, value, ttl if ttl is not None else self._default_expiry
         )
-        await dispatcher.dispatch(self._stream_handler)
-        return dispatcher.result()
+        with Mutation(self._near_cache, (key,)):
+            await dispatcher.dispatch(self._stream_handler)
+            return dispatcher.result()
 
     # noinspection PyProtectedMember
     @_pre_call_cache
@@ -1315,48 +1307,28 @@ class NamedCacheClientV1(NamedCache[K, V]):
     async def get_all(self, keys: set[K]) -> AsyncIterator[MapEntry[K, V]]:
         token = self._near_token()
         await _wait_for_cache(self)
-        near = self._near_cache
-        if near is not None and token is not None:
-            async with self._near_cache_lock:
-                if token == self._near_token():
-                    return await self._near_get_all(near, keys, token)
 
-        dispatcher: StreamingDispatcher[MapEntry[K, V]] = self._request_factory.get_all_request(keys)
-        await dispatcher.dispatch(self._stream_handler)
-        return dispatcher
-
-    async def _near_get_all(self, near: LocalCache[K, V], keys: set[K], token: int) -> AsyncIterator[MapEntry[K, V]]:
-        local = await near.get_all(keys)
-        missing = keys.difference(local)
-        remote: list[MapEntry[K, V]] = []
-        if missing:
-            start = cur_time_millis()
+        async def fetch(missing: set[K]) -> AsyncIterator[MapEntry[K, V]]:
             dispatcher: StreamingDispatcher[MapEntry[K, V]] = self._request_factory.get_all_request(missing)
             await dispatcher.dispatch(self._stream_handler)
-            async for entry in dispatcher:
-                if token == self._near_token():
-                    await near.put(entry.key, entry.value)
-                remote.append(entry)
-            near.stats._register_misses_millis(cur_time_millis() - start)
+            return dispatcher
 
-        async def entries() -> AsyncIterator[MapEntry[K, V]]:
-            for key, value in local.items():
-                yield MapEntry(key, value)
-            for item in remote:
-                yield item
-
-        return entries()
+        if self._near_cache is None or token is None:
+            return await fetch(keys)
+        async with asyncio.timeout(self._events_manager._timeout()):
+            return await self._near_cache.read_all(keys, lambda: token == self._near_token(), fetch)
 
     @_pre_call_cache
     async def put_all(self, kv_map: dict[K, V], ttl: Optional[int] = 0) -> None:
         dispatcher: Dispatcher = self._request_factory.put_all_request(kv_map, ttl)
-        await dispatcher.dispatch(self._stream_handler)
+        with Mutation(self._near_cache, kv_map):
+            await dispatcher.dispatch(self._stream_handler)
 
     @_pre_call_cache
     async def clear(self) -> None:
         dispatcher: Dispatcher = self._request_factory.clear_request()
-        await dispatcher.dispatch(self._stream_handler)
-        self._invalidate_near_cache()
+        with Mutation(self._near_cache, None):
+            await dispatcher.dispatch(self._stream_handler)
 
     async def destroy(self) -> None:
         if not self._stream_handler._closed:
@@ -1385,40 +1357,46 @@ class NamedCacheClientV1(NamedCache[K, V]):
     @_pre_call_cache
     async def truncate(self) -> None:
         dispatcher: Dispatcher = self._request_factory.truncate_request()
-        await dispatcher.dispatch(self._stream_handler)
-
-        # A local truncate may complete before its lifecycle notification.
-        self._invalidate_near_cache()
+        with Mutation(self._near_cache, None):
+            await dispatcher.dispatch(self._stream_handler)
 
     @_pre_call_cache
     async def remove(self, key: K) -> Optional[V]:
         dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.remove_request(key)
-        await dispatcher.dispatch(self._stream_handler)
-        return dispatcher.result()
+        with Mutation(self._near_cache, (key,)):
+            await dispatcher.dispatch(self._stream_handler)
+            return dispatcher.result()
 
     @_pre_call_cache
     async def remove_mapping(self, key: K, value: V) -> bool:
         dispatcher: UnaryDispatcher[bool] = self._request_factory.remove_mapping_request(key, value)
-        await dispatcher.dispatch(self._stream_handler)
-        return dispatcher.result()
+        with Mutation(self._near_cache, (key,)) as write:
+            await dispatcher.dispatch(self._stream_handler)
+            changed = dispatcher.result()
+            write.unchanged = not changed
+            return changed
 
     @_pre_call_cache
     async def replace(self, key: K, value: V) -> Optional[V]:
         dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.replace_request(key, value)
-        await dispatcher.dispatch(self._stream_handler)
-        return dispatcher.result()
+        with Mutation(self._near_cache, (key,)):
+            await dispatcher.dispatch(self._stream_handler)
+            return dispatcher.result()
 
     @_pre_call_cache
     async def replace_mapping(self, key: K, old_value: V, new_value: V) -> bool:
         dispatcher: UnaryDispatcher[bool] = self._request_factory.replace_mapping_request(key, old_value, new_value)
-        await dispatcher.dispatch(self._stream_handler)
-        return dispatcher.result()
+        with Mutation(self._near_cache, (key,)) as write:
+            await dispatcher.dispatch(self._stream_handler)
+            changed = dispatcher.result()
+            write.unchanged = not changed
+            return changed
 
     async def contains_key(self, key: K) -> bool:
         token = self._near_token()
         await _wait_for_cache(self)
         near = self._near_cache
-        if near is not None and token is not None and token == self._near_token():
+        if near is not None and token is not None and token == self._near_token() and not near.blocked(key):
             if await near.get(key) is not None:
                 return True
 
@@ -1452,8 +1430,9 @@ class NamedCacheClientV1(NamedCache[K, V]):
     @_pre_call_cache
     async def invoke(self, key: K, processor: EntryProcessor[R]) -> Optional[R]:
         dispatcher: UnaryDispatcher[Optional[R]] = self._request_factory.invoke_request(key, processor)
-        await dispatcher.dispatch(self._stream_handler)
-        return dispatcher.result()
+        with Mutation(self._near_cache, (key,)):
+            await dispatcher.dispatch(self._stream_handler)
+            return dispatcher.result()
 
     @_pre_call_cache
     async def invoke_all(
@@ -1462,7 +1441,15 @@ class NamedCacheClientV1(NamedCache[K, V]):
         dispatcher: StreamingDispatcher[MapEntry[K, R]] = self._request_factory.invoke_all_request(
             processor, keys, filter
         )
-        await dispatcher.dispatch(self._stream_handler)
+        # Returning the iterator does not complete the mutation. Finish even if the
+        # caller never iterates, cancels, or receives a terminal error after rows.
+        write = Mutation(self._near_cache, keys)
+        dispatcher._on_terminal = write.finish
+        try:
+            await dispatcher.dispatch(self._stream_handler)
+        except BaseException:
+            write.finish(True)
+            raise
         return dispatcher
 
     @_pre_call_cache
