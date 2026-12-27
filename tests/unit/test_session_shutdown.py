@@ -3,6 +3,7 @@
 # https://oss.oracle.com/licenses/upl.
 
 import asyncio
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -85,7 +86,19 @@ async def test_listener_can_close_its_own_session() -> None:
         assert session.closed and cache.released
 
 
-def test_grpc_completions_do_not_cross_closed_loops() -> None:
+@pytest.fixture
+def grpc_address() -> Iterator[str]:
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        server = grpc.server(executor)
+        port = server.add_insecure_port("127.0.0.1:0")
+        server.start()
+        try:
+            yield f"127.0.0.1:{port}"
+        finally:
+            server.stop(None).wait()
+
+
+def test_grpc_completions_do_not_cross_closed_loops(grpc_address: str) -> None:
     # grpc.aio shares a completion queue across loops. Drive it again immediately
     # after closing each session's loop, as in function-scoped async tests.
     errors: list[dict[str, Any]] = []
@@ -98,18 +111,26 @@ def test_grpc_completions_do_not_cross_closed_loops() -> None:
             finally:
                 await session.close()
 
-    with ThreadPoolExecutor(max_workers=1) as executor:
-        server = grpc.server(executor)
-        port = server.add_insecure_port("127.0.0.1:0")
-        server.start()
+    for _ in range(12):
+        loop = asyncio.new_event_loop()
+        loop.set_exception_handler(lambda _, context: errors.append(context))
         try:
-            for _ in range(12):
-                loop = asyncio.new_event_loop()
-                loop.set_exception_handler(lambda _, context: errors.append(context))
-                try:
-                    loop.run_until_complete(connect(f"127.0.0.1:{port}"))
-                finally:
-                    loop.close()
+            loop.run_until_complete(connect(grpc_address))
         finally:
-            server.stop(None).wait()
+            loop.close()
     assert not errors
+
+
+@pytest.mark.asyncio
+async def test_close_with_retained_completed_call(grpc_address: str) -> None:
+    # A completed RPC can still hold a reference to the native channel. Keep
+    # the call alive past close to ensure cleanup never depends on finalizers.
+    session = Session(Options(address=grpc_address))
+    async with asyncio.timeout(5):
+        await session.channel.channel_ready()
+        call = session.channel.unary_unary("/example/unknown")(b"")
+        with pytest.raises(grpc.aio.AioRpcError) as error:
+            await call
+        assert error.value.code() == grpc.StatusCode.UNIMPLEMENTED
+        await session.close()
+        assert call.done()

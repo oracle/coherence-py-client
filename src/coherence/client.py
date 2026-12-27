@@ -10,6 +10,7 @@ import logging
 import os
 import sys
 import textwrap
+import time
 import uuid
 from asyncio import Condition, Event, Task
 from contextlib import asynccontextmanager
@@ -2424,8 +2425,8 @@ class Session:
                 if self._channel is not None:
                     await self._channel.close()
                     self._channel = None
-                # SHUTDOWN resolves pending gRPC watches. A cancelled close
-                # caller must leave the notification available to the next one.
+                # Drain the native completion on its owning loop. A cancelled
+                # caller must leave it available to the next close attempt.
                 if self._state_change is not None:
                     await asyncio.shield(self._state_change)
                     self._state_change = None
@@ -2519,6 +2520,21 @@ class _InterceptorStreamStream(_BaseInterceptor, grpc.aio.StreamStreamClientInte
         return await continuation(new_details, request)
 
 
+async def _wait_for_state_change(session: Session, state: grpc.ChannelConnectivity) -> None:
+    channel = session.channel
+    if not isinstance(channel, grpc.aio._channel.Channel):
+        await channel.wait_for_state_change(state)
+        return
+
+    # grpcio's public wait_for_state_change uses an infinite native deadline.
+    # Even a completed RPC held by the caller can postpone native SHUTDOWN
+    # until the call is collected. Renew the same watch with a finite deadline
+    # so close can drain it without cancelling or waiting for garbage collection.
+    while not session.closed:
+        if await channel._channel.watch_connectivity_state(state.value[0], time.time() + 0.25):
+            return
+
+
 # noinspection PyProtectedMember
 async def watch_channel_state(session: Session) -> None:
     emitter: EventEmitter = session._emitter
@@ -2569,7 +2585,7 @@ async def watch_channel_state(session: Session) -> None:
                 async with asyncio.timeout_at(deadline):
                     # Cancelling the Python waiter leaves a native watch outstanding.
                     # Keep it alive across watcher cancellation and disconnect timeout.
-                    session._state_change = asyncio.create_task(channel.wait_for_state_change(state))
+                    session._state_change = asyncio.create_task(_wait_for_state_change(session, state))
                     await asyncio.shield(session._state_change)
                     session._state_change = None
             except TimeoutError:
