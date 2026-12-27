@@ -326,7 +326,9 @@ class _Reader(_Budget):
 
     def read(self, depth: int = 0) -> object:
         self.consume(depth)
-        tag = self.packed()
+        return self.read_value(self.packed(), depth)
+
+    def read_value(self, tag: int, depth: int) -> object:
         if tag == _NULL:
             return None
         if tag == _BOOLEAN:

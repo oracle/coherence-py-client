@@ -24,6 +24,7 @@ from coherence.event import MapEvent, MapListener
 from coherence.filter import MapEventFilter
 from coherence.serialization import proxy
 from tests import pof_frames
+from tests.aggregation_controls import aggregation_controls
 from tests.cache_views import cache_views
 from tests.conformance import matrix
 from tests.conformance.overlap import overlap
@@ -509,6 +510,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                                 runner.run(query_controls(session, service))
                                 runner.run(query_filters(session, service, storage))
                                 runner.run(listener_controls(session, service))
+                                runner.run(aggregation_controls(session, service))
                         writer = runner.run(connect(port, version, wire))
                         try:
                             runner.run(java_writer(session, storage))

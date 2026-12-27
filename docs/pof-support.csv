@@ -30,7 +30,8 @@ Processors,extract,Wire,Wire,Identity or supported extractor
 Processors,conditional_put conditional_put_all conditional_remove versioned_put versioned_put_all,Excluded,Excluded,See #352
 Processors,increment multiply update invoke_accessor invoke_mutator nop preload script touch,Excluded,Excluded,See #352
 Aggregators,count,Wire,Wire,Integer result
-Aggregators,max min sum average distinct top group_by priority script record reduce,Excluded,Excluded,See #351
+Aggregators,max min sum average distinct top group_by priority reduce,Yes,Yes,See aggregate results and precision limits
+Aggregators,script record,Excluded,Excluded,Scripts and query records lack a supported result contract
 Comparators,SafeComparator InverseComparator ExtractorComparator,Wire,Wire,Query ordering depends on proxy fix #228
 Ordering,sorted query on older proxies,Blocked,Blocked,v0 binary comparisons or extraction failure. v1 unordered on matching POF.
 AI,SimilaritySearch BinaryQuantIndex HnswIndex,Excluded,Excluded,See #353

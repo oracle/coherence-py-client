@@ -162,8 +162,8 @@ async def test_unsupported_control_fails_before_dispatch(version: int) -> None:
     api: Any = NamedCacheClientV1 if version else NamedCacheClient
     with pytest.raises(_pof.UnsupportedType, match="PredicateFilter"):
         await api.entries(client, Filters.negate(PredicateFilter("owner", lambda v: True)))
-    with pytest.raises(_pof.UnsupportedType, match="SumAggregator"):
-        await api.aggregate(client, Aggregators.sum("balance"))
+    with pytest.raises(_pof.UnsupportedType, match="ScriptAggregator"):
+        await api.aggregate(client, Aggregators.script("js", "example"))
     with pytest.raises(_pof.UnsupportedType, match="UniversalExtractor"):
         await api.invoke(client, "a", Processors.extract(Extractors.extract("substring", [_pof.Int32(1)])))
     client._client_stub.entrySet.assert_not_called()

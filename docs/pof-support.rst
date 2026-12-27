@@ -79,6 +79,22 @@ Result and control limits
   scalar, collection, portable record and key constraints. Unknown codecs,
   reserved control IDs supplied as application objects and unsupported nested
   controls fail locally.
+* ``min`` and ``max`` preserve the extracted scalar type. ``sum`` and
+  ``average`` return Python ``Decimal``, preserving the scale and all digits
+  sent by Java. These four return ``None`` when there are no non-null values.
+  Java converts primitive numbers through ``doubleValue()`` before decimal
+  aggregation. For example, summing Long values ``2**60 + 1`` and ``2**60``
+  returned ``2**61``. Use care above 53 bits of integer precision.
+  Decimal decoding applies only to results. Decimal cache writes remain
+  outside the supported subset.
+* ``distinct`` and ``top(n)`` return lists. Distinct order is unspecified.
+  ``reduce`` maps cache keys to projections and ``group_by`` maps hashable
+  group keys to results, optionally filtered with a predicate on each result.
+  Empty inputs yield empty containers. ``and_then`` produces an ordered list
+  and ``priority`` keeps the wrapped result shape. For example,
+  ``Aggregators.count().and_then(Aggregators.sum("balance"))`` returns
+  ``[Int32(0), None]`` for an empty cache. See ``AggregationFixtures.java``
+  and ``tests/aggregation_controls.py`` for wire and live examples.
 * A single ``put`` supports expiry on both protocols. On the five CE lines,
   a v1 bulk write with a positive TTL could store nulls while reporting
   success. Presence and expiry checks alone missed the corruption. The
@@ -102,8 +118,7 @@ Result and control limits
   ``MapEventFilter`` is for subscriptions. In a continuous view the predicate
   is the underlying membership condition. The view constructs both event
   masks and owns its subscriptions.
-* Unsupported extensions include composite aggregators and grouped, reduced or recorded results
-  (`#351 <https://github.com/oracle/coherence-py-client/issues/351>`_),
+* Unsupported extensions include query recording (Java query plans) and scripts,
   processor composition, conditional wrappers, manipulators and updaters
   (`#352 <https://github.com/oracle/coherence-py-client/issues/352>`_),
   and similarity search, vectors, distance algorithms, document chunks,
