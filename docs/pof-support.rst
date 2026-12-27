@@ -66,7 +66,9 @@ Result and control limits
   Entries and bulk processor results carry a key and value in ``MapEntry``.
   Query keys and values produce individual items. Use ``by_page=True`` for
   unfiltered traversal. A filter or comparator selects a query stream.
-* Encoded reads bypass the front cache. A stored null is a ``PofFrame``
+* Encoded reads bypass the front cache unless you configure
+  ``NearCacheOptions(mode="invalidate", encoded=True, high_units=1000)``.
+  In that mode only encoded reads use the front. A stored null is a ``PofFrame``
   containing ``15 64``. On the converting v1 path, a first insert can also
   return this frame for the previous value. Never infer prior membership
   from that response. The facade exposes only the four methods above. A JSON handle rejects

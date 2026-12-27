@@ -143,7 +143,10 @@ not add new typed cache bindings or register server-side classes.
   The put result alone cannot prove previous membership.
 * ``get_all`` streams typed keys and frames, omitting missing entries.
   ``put_all`` accepts a dictionary of typed keys to frames.
-* Reads bypass the near cache. Writes invalidate affected entries and
+* Encoded reads bypass the near cache by default. To cache frames with
+  typed keys, set ``encoded=True`` on the invalidating near cache when
+  opening the handle. See :doc:`caches` for an example and byte accounting.
+  Writes through either API invalidate affected entries. Encoded writes
   require a handle without full listeners or active views. For independent
   forwarding, use a separate session. The parent cache controls release,
   destruction and recovery.

@@ -778,7 +778,7 @@ class NamedCache(NamedMap[K, V]):
 class EncodedCache(Generic[K]):
     """POF-only value forwarding on an existing cache. Keys retain their normal serializer.
 
-    Reads bypass the near cache. Writes fence local entries and require that no
+    Reads use only an explicitly encoded near cache. Writes fence local entries and require that no
     full listener or view on this handle is consuming typed values. The parent
     cache owns the connection, scope, lifecycle and subscription recovery.
     """
@@ -788,6 +788,8 @@ class EncodedCache(Generic[K]):
             raise OperationNotSupportedError("Encoded values require a POF session")
         self._cache = cache
         self._serializer = _FrameSerializer(cache._serializer)
+        near = cache._near_cache
+        self._front: NearCache[K, PofFrame] | None = near if near is not None and near.options.encoded else None
         self._v0 = RequestFactory(cache.name, cache.session.scope, self._serializer)
 
     def _v1(self, cache: NamedCacheClientV1[K, Any]) -> RequestFactoryV1:
@@ -799,7 +801,19 @@ class EncodedCache(Generic[K]):
     async def get(self, key: K) -> PofFrame | None:
         """Return the stored frame, including a POF null, or None for a missing entry."""
         cache = self._cache
+        token = cache._near_token()
         await _wait_for_cache(cache)
+        if self._front is None:
+            return await self._get_remote(key)
+        async with asyncio.timeout(cache._events_manager._timeout()):
+            return await self._front.read(
+                key, lambda: token is not None and token == cache._near_token(), lambda: self._get_remote(key)
+            )
+
+    async def _get_remote(self, key: K) -> PofFrame | None:
+        cache = self._cache
+        if not cache.active or cache.session.closed:
+            raise RuntimeError("Cache released during encoded read")
         if isinstance(cache, NamedCacheClientV1):
             request: UnaryDispatcher[PofFrame | None] = self._v1(cache).get_request(key)
             await request.dispatch(cache._stream_handler)
@@ -810,7 +824,19 @@ class EncodedCache(Generic[K]):
     async def get_all(self, keys: set[K]) -> AsyncIterator[MapEntry[K, PofFrame]]:
         """Stream present entries with typed keys and owned frames. Missing keys are omitted."""
         cache = self._cache
+        token = cache._near_token()
         await _wait_for_cache(cache)
+        if self._front is None:
+            return await self._get_all_remote(keys)
+        async with asyncio.timeout(cache._events_manager._timeout()):
+            return await self._front.read_all(
+                keys, lambda: token is not None and token == cache._near_token(), self._get_all_remote
+            )
+
+    async def _get_all_remote(self, keys: set[K]) -> AsyncIterator[MapEntry[K, PofFrame]]:
+        cache = self._cache
+        if not cache.active or cache.session.closed:
+            raise RuntimeError("Cache released during encoded bulk read")
         if isinstance(cache, NamedCacheClientV1):
             request: StreamingDispatcher[MapEntry[K, PofFrame]] = self._v1(cache).get_all_request(keys)
             await request.dispatch(cache._stream_handler)
@@ -866,8 +892,11 @@ class _NearCacheClient(NamedCache[K, V]):
         near_options = cache_options.near_cache_options if cache_options is not None else None
         if legacy_v0 and near_options is not None and near_options.mode == "update":
             near_options = None
+        # A single listener, byte budget and set of write fences serve the selected
+        # read API. Typed serialization cannot reproduce every original POF frame.
+        codec = _FrameSerializer(self._serializer) if near_options and near_options.encoded else self._serializer
         self._near_cache: Optional[NearCache[K, V]] = (
-            NearCache(self.name, near_options, self._serializer) if near_options is not None else None
+            NearCache(self.name, near_options, codec) if near_options is not None else None
         )
         self._near_generation = 0
         self._near_cache_listener: Optional[MapListener[K, V]] = None
@@ -984,7 +1013,7 @@ class _NearCacheClient(NamedCache[K, V]):
         token = self._near_token()
         await _wait_for_cache(self)
         near = self._near_cache
-        if near is None:
+        if near is None or near.options.encoded:
             return await self._get_remote(key, default_value)
 
         # Invalidate mode distinguishes a present null from absence. Preserve
@@ -1008,7 +1037,7 @@ class _NearCacheClient(NamedCache[K, V]):
         token = self._near_token()
         await _wait_for_cache(self)
         near = self._near_cache
-        if near is None:
+        if near is None or near.options.encoded:
             return await self._get_all_remote(keys)
 
         async def fetch(missing: set[K]) -> AsyncIterator[MapEntry[K, V]]:
@@ -1023,7 +1052,11 @@ class _NearCacheClient(NamedCache[K, V]):
         token = self._near_token()
         await _wait_for_cache(self)
         near = self._near_cache
-        if near is not None and await near.positive(key, token is not None and token == self._near_token()):
+        if (
+            near is not None
+            and not near.options.encoded
+            and await near.positive(key, token is not None and token == self._near_token())
+        ):
             return True
         return await self._contains_remote(key)
 
@@ -2249,6 +2282,8 @@ class Session:
         serializer = self._serializer
         near_options = cache_options.near_cache_options if cache_options is not None else None
         if near_options is not None:
+            if near_options.encoded and self.format != "pof":
+                raise OperationNotSupportedError("Encoded near caching requires a POF session")
             if near_options.mode == "invalidate":
                 if self._protocol_version not in (0, 1) or self.format not in ("json", "pof"):
                     raise OperationNotSupportedError("Invalidating near caches require v0 or v1 with JSON or POF")
