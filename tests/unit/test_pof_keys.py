@@ -98,6 +98,7 @@ async def test_bulk_collisions_rejected_before_dispatch(version: int) -> None:
     else:
         client._request_factory = RequestFactory("cache", "", native)
         api = NamedCacheClient
+    client._get_all_remote = api._get_all_remote.__get__(client)
     values = {ApplicationKey("a", 1): "one", ApplicationKey("a", 2): "two"}
     with pytest.raises(wire.PofError, match="same POF encoding"):
         await api.put_all(client, values)
@@ -146,7 +147,8 @@ def test_typed_page_and_bulk_results_reject_invalid_keys() -> None:
 async def test_get_or_default_distinguishes_absent_from_null() -> None:
     native = PofSerializer()
     default = "absent"
-    client = MagicMock(active=True)
+    client = MagicMock(active=True, _near_cache=None)
+    client._get_remote = NamedCacheClient._get_remote.__get__(client)
     client._session._wait_for_ready = AsyncMock()
     client._request_factory = RequestFactory("cache", "", native)
     factory = RequestFactoryV1("cache", 1, "", native, lambda: 1.0)

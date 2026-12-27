@@ -163,3 +163,15 @@ def test_cache_options_compare_both_fields_symmetrically() -> None:
     for other in (CacheOptions(100), CacheOptions(200, near), CacheOptions(100, NearCacheOptions(high_units=20))):
         assert configured != other
         assert other != configured
+
+
+def test_invalidation_mode_requires_capacity_and_distinct_options() -> None:
+    assert NearCacheOptions(high_units=1).mode == "update"
+    with pytest.raises(ValueError, match="mode"):
+        NearCacheOptions(high_units=1, mode="unknown")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="positive"):
+        NearCacheOptions(ttl=1000, mode="invalidate")
+    invalidate = NearCacheOptions(high_units=5, mode="invalidate")
+    assert "mode=invalidate" in str(invalidate)
+    assert invalidate != NearCacheOptions(high_units=5)
+    assert invalidate == NearCacheOptions(high_units=5, mode="invalidate")

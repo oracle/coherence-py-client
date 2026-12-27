@@ -13,6 +13,7 @@ import com.tangosol.util.NullImplementation;
 
 import grpc.client.interop.conversion.Account;
 import grpc.client.interop.conversion.LiveMemberFixture;
+import grpc.client.interop.recovery.RecoveryCommands;
 
 import java.util.HexFormat;
 import java.util.Objects;
@@ -24,6 +25,9 @@ public final class TypedMember {
     }
 
     private static String exchange(ConfigurableCacheFactory factory, String line) {
+        if (line.startsWith("recovery ")) {
+            return "INTEROP RECOVERY " + new RecoveryCommands(factory).execute(line);
+        }
         String[] args = line.split(" ");
         if (args.length != 5 || !args[1].startsWith("pof-")) {
             throw new IllegalArgumentException(line);

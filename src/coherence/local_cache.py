@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from typing import Any, Generic, Optional, Tuple, TypeVar
+from typing import Any, Generic, Literal, Optional, TypeVar
 
 from pympler import asizeof
 
@@ -18,7 +18,12 @@ V = TypeVar("V")
 
 class NearCacheOptions:
     def __init__(
-        self, ttl: Optional[int] = None, high_units: int = 0, high_units_memory: int = 0, prune_factor: float = 0.80
+        self,
+        ttl: Optional[int] = None,
+        high_units: int = 0,
+        high_units_memory: int = 0,
+        prune_factor: float = 0.80,
+        mode: Literal["update", "invalidate"] = "update",
     ) -> None:
         """
         Constructs a new NearCacheOptions.  These options, when present, will configure
@@ -37,6 +42,8 @@ class NearCacheOptions:
          that may be held by the near cache.  If this value is exceeded, the
          cache will be pruned down by the percentage defined by the
          prune_factor parameter
+        :param mode: "update" refreshes resident values on full events (v1 JSON).
+         "invalidate" evicts changed entries and requires a positive capacity.
         :param prune_factor: the prune factor defines the target cache
          size after exceeding the high_units or high_units_memory
          high-water mark
@@ -44,6 +51,10 @@ class NearCacheOptions:
         super().__init__()
         if high_units < 0 or high_units_memory < 0:
             raise ValueError("values for high_units and high_units_memory must be positive")
+        if mode not in ("update", "invalidate"):
+            raise ValueError("mode must be 'update' or 'invalidate'")
+        if mode == "invalidate" and not (high_units > 0 or high_units_memory > 0):
+            raise ValueError("invalidate mode requires a positive high_units or high_units_memory")
         if ttl is None and high_units == 0 and high_units_memory == 0:
             raise ValueError("at least one option must be specified")
         if ttl is not None and ttl < 0:
@@ -59,6 +70,12 @@ class NearCacheOptions:
         self._high_units = high_units
         self._high_units_memory = high_units_memory
         self._prune_factor = prune_factor
+        self._mode = mode
+
+    @property
+    def mode(self) -> Literal["update", "invalidate"]:
+        """How to handle changes observed by the near cache."""
+        return self._mode
 
     def __str__(self) -> str:
         """
@@ -69,7 +86,7 @@ class NearCacheOptions:
         return (
             f"NearCacheOptions(ttl={self.ttl}ms, high-units={self.high_units}"
             f", high-units-memory={self.high_unit_memory}"
-            f", prune-factor={self.prune_factor:.2f})"
+            f", prune-factor={self.prune_factor:.2f}" + (", mode=invalidate)" if self.mode == "invalidate" else ")")
         )
 
     def __eq__(self, other: Any) -> bool:
@@ -84,7 +101,8 @@ class NearCacheOptions:
 
         if isinstance(other, NearCacheOptions):
             return (
-                self.ttl == other.ttl
+                self.mode == other.mode
+                and self.ttl == other.ttl
                 and self.high_units == other.high_units
                 and self.high_unit_memory == other.high_unit_memory
                 and self.prune_factor == other.prune_factor
@@ -147,7 +165,7 @@ class LocalEntry(MapEntry[K, V]):
     cache.
     """
 
-    def __init__(self, key: K, value: V, ttl: int):
+    def __init__(self, key: K, value: V, ttl: int, *, encoded: bool = False):
         """
         Constructs a new LocalEntry.
 
@@ -161,8 +179,11 @@ class LocalEntry(MapEntry[K, V]):
         # store when this entry expires (1/4 second resolution)
         self._expires: int = ((now + ttl) & ~0xFF) if ttl > 0 else 0
         self._last_access: int = now
-        self._size = asizeof.asizeof(self)
-        self._size += asizeof.asizeof(self._size)
+        if encoded and isinstance(key, bytes) and isinstance(value, bytes):
+            self._size = len(key) + len(value)
+        else:
+            self._size = asizeof.asizeof(self)
+            self._size += asizeof.asizeof(self._size)
 
     @property
     def bytes(self) -> int:
@@ -222,6 +243,8 @@ class CacheStats:
         self._misses: int = 0
         self._puts: int = 0
         self._memory: int = 0
+        self._invalidations = 0
+        self._bypasses = 0
         self._prunes: int = 0
         self._pruned_count: int = 0
         self._expires: int = 0
@@ -373,6 +396,16 @@ class CacheStats:
         """
         return self._memory
 
+    @property
+    def invalidations(self) -> int:
+        """Resident entries removed due to events, write fences or lost coverage."""
+        return self._invalidations
+
+    @property
+    def bypasses(self) -> int:
+        """Key reads sent to the server without a local lookup."""
+        return self._bypasses
+
     def reset(self) -> None:
         """
         Resets all statistics aside from memory consumption and size.
@@ -383,6 +416,8 @@ class CacheStats:
         self._prunes_millis = 0
         self._pruned_count = 0
         self._misses = 0
+        self._invalidations = 0
+        self._bypasses = 0
         self._misses_millis = 0
         self._hits = 0
         self._puts = 0
@@ -509,22 +544,21 @@ class LocalCache(Generic[K, V]):
          if the implementation supports `None` values
         """
         async with self._lock:
-            stats: CacheStats = self.stats
-            storage: dict[K, Optional[LocalEntry[K, V]]] = self.storage
-            stats._register_put()
-            self._prune()
-
-            old_entry: Optional[LocalEntry[K, V]] = storage.get(key, None)
-            if old_entry is not None:
-                stats._update_memory(-old_entry.bytes)
-
-            entry: LocalEntry[K, V] = LocalEntry(key, value, ttl if ttl is not None else self.options.ttl)
+            self._expire()
+            previous = self._discard(key)
+            entry = LocalEntry(
+                key, value, ttl if ttl is not None else self.options.ttl, encoded=self.options.mode == "invalidate"
+            )
+            limit = self.options.high_unit_memory
+            if limit and entry.bytes > limit:
+                # The old value is stale, but removing other rows cannot make this one fit.
+                return previous
+            self._prune(entry.bytes)
             self._register_expiry(entry)
-            stats._update_memory(entry.bytes)
-
-            storage[key] = entry
-
-            return None if old_entry is None else old_entry.value
+            self.stats._register_put()
+            self.stats._update_memory(entry.bytes)
+            self.storage[key] = entry
+            return previous
 
     async def get(self, key: K) -> Optional[V]:
         """
@@ -666,49 +700,26 @@ class LocalCache(Generic[K, V]):
         """
         return self._options
 
-    def _prune(self) -> None:
-        """
-        Prunes this cache based on NearCacheOptions configuration.
+    def _prune(self, incoming_bytes: int) -> None:
+        """Make room for the new entry after removing any previous value."""
+        by_size = self.options.high_unit_memory > 0
+        limit = self.options.high_unit_memory if by_size else self.options.high_units
+        incoming = incoming_bytes if by_size else 1
+        used = self.stats.bytes if by_size else len(self.storage)
+        if not limit or used + incoming <= limit:
+            return
 
-        :return: None
-        """
-        self._expire()
-
-        storage: dict[K, Optional[LocalEntry[K, V]]] = self.storage
-        options: NearCacheOptions = self.options
-        prune_factor: float = options.prune_factor
-        high_units: int = options.high_units
-        high_units_used: bool = high_units > 0
-        high_units_mem: int = options.high_unit_memory
-        mem_units_used: bool = high_units_mem > 0
-        cur_size = len(storage)
-
-        if (high_units_used and high_units < cur_size + 1) or (mem_units_used and high_units_mem < self.stats.bytes):
-            start = cur_time_millis()
-            stats: CacheStats = self.stats
-            prune_count: int = 0
-
-            to_sort: list[Tuple[int, K]] = []
-            for key, value in storage.items():
-                if value is not None:
-                    to_sort.append((value.last_access, key))
-
-            to_sort = sorted(to_sort, key=lambda x: x[0])
-
-            target_size: int = int(round(float((cur_size if high_units_used else stats.bytes) * prune_factor)))
-
-            for item in to_sort:
-                entry: Optional[LocalEntry[K, V]] = storage.pop(item[1])
-                if entry is not None:
-                    self._remove_expiry(entry)
-                    stats._update_memory(-entry.bytes)
-                    prune_count += 1
-
-                    if (len(storage) if high_units_used else stats._memory) <= target_size:
-                        break
-
-            end = cur_time_millis()
-            stats._register_prunes(prune_count, end - start)
+        start = cur_time_millis()
+        target = min(round(used * self.options.prune_factor), limit - incoming)
+        entries = (entry for entry in self.storage.values() if entry is not None)
+        count = 0
+        for entry in sorted(entries, key=lambda item: item.last_access):
+            self._discard(entry.key)
+            used -= entry.bytes if by_size else 1
+            count += 1
+            if used <= target:
+                break
+        self.stats._register_prunes(count, cur_time_millis() - start)
 
     def _expire(self) -> None:
         """
@@ -730,6 +741,7 @@ class LocalCache(Generic[K, V]):
         expired_count: int = 0
         exp_buckets_to_remove: list[int] = []
 
+        # A replacement or per-entry TTL can register buckets out of order.
         for expire_time, keys in expires.items():
             if expire_time < now:
                 exp_buckets_to_remove.append(expire_time)
@@ -738,8 +750,6 @@ class LocalCache(Generic[K, V]):
                     if entry is not None:
                         expired_count += 1
                         stats._update_memory(-entry.bytes)
-                continue
-            break
 
         if len(exp_buckets_to_remove) > 0:
             for bucket in exp_buckets_to_remove:
@@ -781,9 +791,9 @@ class LocalCache(Generic[K, V]):
             expires_map: dict[int, set[K]] = self._expiries
             if expires_at in expires_map:
                 keys: set[K] = expires_map[expires_at]
-                expire_key: K = entry.key
-                if expire_key in keys:
-                    keys.remove(expire_key)
+                keys.discard(entry.key)
+                if not keys:
+                    del expires_map[expires_at]
 
     def __str__(self) -> str:
         """

@@ -60,7 +60,9 @@ Use ``contains_key`` to check for an entry when the distinction matters.
 The live tests cover single and bulk puts and gets, including previous values.
 The codec does not support decimal or temporal forms, object references,
 sparse arrays or Java's nested ``@PortableType`` inheritance layout.
-POF near caches remain unsupported.
+POF supports invalidating near caches on v0 and v1. Set
+``NearCacheOptions(mode="invalidate", high_units=1000)`` and pass it
+through ``CacheOptions``. Update mode remains unsupported for POF.
 
 POF queries and listeners
 ~~~~~~~~~~~~~~~~~~~~~~~~~

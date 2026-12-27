@@ -502,7 +502,7 @@ async def test_near_hit_waits_for_recovery_and_cannot_return_pre_gap_value() -> 
     from coherence import CacheOptions, NearCacheOptions
     from coherence.client import NamedCacheClientV1
 
-    session = MagicMock(scope="")
+    session = MagicMock(scope="", closed=False)
     session.options.request_timeout_seconds = 2
     session._wait_for_ready = AsyncMock()
     cache: Any = NamedCacheClientV1(
