@@ -10,12 +10,13 @@ import asyncio
 from contextlib import AsyncExitStack
 from uuid import uuid4
 
-from coherence import CacheOptions, Extractors, Filters, NearCacheOptions, Options, Session, _pof
+from coherence import CacheOptions, Extractors, Filters, NearCacheOptions, Options, Session
 from coherence.event import MapListener
+from coherence.pof import Int32
 
 
 async def run(pof: bool, uncached: bool) -> None:
-    number = _pof.Int32 if pof else int
+    number = Int32 if pof else int
     options = Options(ser_format="pof" if pof else "json")
     name = f"pof-scores-{uuid4().hex}"
     async with AsyncExitStack() as cleanup:
@@ -29,7 +30,7 @@ async def run(pof: bool, uncached: bool) -> None:
         near = None if uncached else NearCacheOptions(mode="invalidate", high_units=100, ttl=30000)
         scores = await reader.get_cache(name, CacheOptions(near_cache_options=near))
         notices: asyncio.Queue[str] = asyncio.Queue()
-        listener = MapListener().on_any(lambda event: notices.put_nowait(event.description))
+        listener: MapListener[str, object] = MapListener().on_any(lambda event: notices.put_nowait(event.description))
         await scores.add_map_listener(listener)
         cleanup.push_async_callback(scores.remove_map_listener, listener)
         qualified = Filters.greater(Extractors.identity(), number(10))
