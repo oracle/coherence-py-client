@@ -222,6 +222,12 @@ A missing key contributes no row to ``get_all``. For POF, ``get_or_default``
 returns the default only for a missing entry. A present serialized null
 returns ``None``.
 
+Use ``await cache.contains_entry(key, value)`` to test a mapping in one
+server operation. It bypasses near caching and compares the serialized
+key and value using the configured server format. For example,
+``await cache.contains_entry("a", None)`` checks for a stored null.
+A missing key returns ``False``. This API works with JSON and POF.
+
 Registering portable classes
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

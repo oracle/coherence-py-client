@@ -312,6 +312,28 @@ async def migration(native: Session, legacy: Session) -> None:
     print(f"verified JSON and typed POF migration on v{native._protocol_version}")
 
 
+async def membership(session: Session, service: str) -> None:
+    cache = await session.get_cache(f"{service}-{uuid4().hex}")
+    try:
+        assert not await cache.contains_entry("missing", None)
+        await cache.put("null", None)
+        assert await cache.contains_entry("null", None)
+        assert not await cache.contains_entry("null", False)
+        await cache.put("flag", False)
+        assert await cache.contains_entry("flag", False)
+        assert not await cache.contains_entry("flag", True)
+        if session.format == "pof":
+            await cache.put(pof.Int32(1), pof.Int64(1))
+            assert await cache.contains_entry(pof.Int32(1), pof.Int64(1))
+            assert not await cache.contains_entry(pof.Int64(1), pof.Int64(1))
+            assert not await cache.contains_entry(pof.Int32(1), pof.Int32(1))
+            await cache.put("a", account(42))
+            assert await cache.contains_entry("a", account(42))
+            assert not await cache.contains_entry("a", account(43))
+    finally:
+        await cache.release()
+
+
 async def query_controls(session: Session, service: str) -> None:
     cache = await session.get_cache(f"{service}-{uuid4().hex}")
     identity = Extractors.identity()
@@ -532,6 +554,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                         try:
                             runner.run(java_writer(session, storage))
                             for service in ("pof", "java"):
+                                runner.run(membership(session, service))
                                 runner.run(near_invalidation(session, writer, service))
                                 runner.run(subscription_recovery(session, writer, service))
                                 runner.run(repair_queries(session, writer, service))
