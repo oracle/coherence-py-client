@@ -46,6 +46,7 @@ class _Registration:
     version: int
     read: Callable[[PofReader], Any]
     write: Callable[[PofWriter, Any], None]
+    versionable: bool
 
 
 @dataclass(frozen=True)
@@ -224,10 +225,17 @@ class PofContext:
         cls: type[T],
         *,
         version: int = 0,
+        versionable: bool = False,
         read: Callable[[PofReader], T],
         write: Callable[[PofWriter, T], None],
     ) -> PofContext:
-        """Register one exact class. IDs 0 through 999 are reserved for Coherence."""
+        """Register one exact class. IDs 0 through 999 are reserved for Coherence.
+
+        Set versionable only if the Java class implements com.tangosol.util.Versionable.
+        This application contract is independent of the POF schema version.
+        """
+        if type(versionable) is not bool:
+            raise PofError("Expected a boolean versionable option")
         _number("Application type ID", type_id, 1000)
         _number("Implementation version", version)
         if not isinstance(cls, type) or issubclass(cls, PofFrame) or cls.__module__ in ("builtins", _pof.__name__):
@@ -236,7 +244,7 @@ class PofContext:
             raise PofError("Expected reader and writer callbacks")
         if type_id in self._by_id or cls in self._by_class:
             raise PofError(f"Duplicate POF type ID or class: {type_id}, {cls.__name__}")
-        item = _Registration(type_id, cls, version, read, write)
+        item = _Registration(type_id, cls, version, read, write, versionable)
         self._by_id[type_id] = self._by_class[cls] = item
         return self
 

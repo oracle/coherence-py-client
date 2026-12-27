@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2024, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -10,6 +10,7 @@ from typing import Any, Generic, List, Optional, TypeVar, Union, cast
 
 from typing_extensions import TypeAlias
 
+from ._pof import Float32, Float64, Int16, Int32, Int64
 from .extractor import (
     CompositeUpdater,
     ExtractorExpression,
@@ -31,7 +32,7 @@ R = TypeVar("R")
 T = TypeVar("T")
 V = TypeVar("V")
 
-Numeric: TypeAlias = Union[int, float, Decimal]
+Numeric: TypeAlias = Union[int, float, Decimal, Int16, Int32, Int64, Float32, Float64]
 
 
 class EntryProcessor(ABC, Generic[R]):
@@ -172,7 +173,7 @@ class PropertyProcessor(EntryProcessor[R]):
     `PropertyProcessor` is a base class for EntryProcessor implementations that depend on a ValueManipulator.
     """
 
-    def __init__(self, manipulator: ManipulatorExpression[T, E], use_is: bool = False):
+    def __init__(self, manipulator: ManipulatorExpression[T, E] | None, use_is: bool = False):
         """
         Construct a PropertyProcessor for the specified property name.
 
@@ -184,7 +185,7 @@ class PropertyProcessor(EntryProcessor[R]):
         """
         super().__init__()
         if type(manipulator) is str:
-            self.manipulator: ManipulatorExpression[T, E] = PropertyManipulator(manipulator, use_is)
+            self.manipulator: ManipulatorExpression[T, E] | None = PropertyManipulator(manipulator, use_is)
         else:
             self.manipulator = manipulator
 
@@ -224,7 +225,10 @@ class NumberMultiplier(PropertyProcessor[Numeric]):
     """
 
     def __init__(
-        self, name_or_manipulator: ManipulatorExpression[T, E], multiplier: Numeric, post_multiplication: bool = False
+        self,
+        name_or_manipulator: ManipulatorExpression[T, E] | None,
+        multiplier: Numeric,
+        post_multiplication: bool = False,
     ):
         """
         Construct an NumberMultiplier processor that will multiply a property value by a specified factor,
@@ -259,7 +263,7 @@ class NumberIncrementor(PropertyProcessor[Numeric]):
     """
 
     def __init__(
-        self, name_or_manipulator: ManipulatorExpression[T, E], increment: Numeric, post_increment: bool = False
+        self, name_or_manipulator: ManipulatorExpression[T, E] | None, increment: Numeric, post_increment: bool = False
     ):
         """
         Construct an :class:`coherence.processor.NumberIncrementor` processor that will increment a property
@@ -623,7 +627,7 @@ class Processors:
 
     @staticmethod
     def increment(
-        name_or_manipulator: ManipulatorExpression[T, E], increment: Numeric, post_increment: bool = False
+        name_or_manipulator: ManipulatorExpression[T, E] | None, increment: Numeric, post_increment: bool = False
     ) -> EntryProcessor[Numeric]:
         """
         Construct an :class:`coherence.processor.NumberIncrementor` processor that will increment a property
@@ -665,7 +669,7 @@ class Processors:
 
     @staticmethod
     def multiply(
-        name_or_manipulator: ManipulatorExpression[T, E], multiplier: Numeric, post_multiplication: bool = False
+        name_or_manipulator: ManipulatorExpression[T, E] | None, multiplier: Numeric, post_multiplication: bool = False
     ) -> EntryProcessor[Numeric]:
         """
         Construct an NumberMultiplier processor that will multiply a property value by a specified factor,

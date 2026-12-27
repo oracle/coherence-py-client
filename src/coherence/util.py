@@ -122,8 +122,9 @@ class ScalarResultProducer(ABC, Generic[T]):
 
 
 class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
-    def __init__(self, serializer: Serializer):
+    def __init__(self, serializer: Serializer, *, control_result: bool = False):
         super().__init__(serializer)
+        self._control_result = control_result
 
     def transform(self, response: NamedCacheResponse) -> MapEntry[K, V]:
         from coherence import MapEntry
@@ -131,17 +132,25 @@ class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
         binary_key_value = BinaryKeyAndValue()
         if not response.message.Unpack(binary_key_value):
             raise ValueError("Expected BinaryKeyAndValue for entry")
+        if self._control_result:
+            return MapEntry(
+                self.serializer.deserialize_key(binary_key_value.key),
+                self.serializer.deserialize_result(binary_key_value.value),
+            )
         return MapEntry._from_wire(self.serializer, binary_key_value.key, binary_key_value.value)
 
 
 class ValueTransformer(ResponseTransformer[V]):
-    def __init__(self, serializer: Serializer):
+    def __init__(self, serializer: Serializer, *, control_result: bool = False):
         super().__init__(serializer)
+        self._control_result = control_result
 
     def transform(self, response: NamedCacheResponse) -> V:
         binary_key_value = BinaryKeyAndValue()
         if not response.message.Unpack(binary_key_value):
             raise ValueError("Expected BinaryKeyAndValue for entry value")
+        if self._control_result:
+            return self.serializer.deserialize_result(binary_key_value.value)
         return self.serializer.deserialize(binary_key_value.value)
 
 
@@ -1077,7 +1086,9 @@ class RequestFactoryV1:
         )
 
         return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(named_cache_request), ValueTransformer(self._serializer)
+            self.request_timeout,
+            self.create_proxy_request(named_cache_request),
+            ValueTransformer(self._serializer, control_result=True),
         )
 
     def invoke_all_request(
@@ -1112,7 +1123,9 @@ class RequestFactoryV1:
         )
 
         return StreamingDispatcher(
-            self.request_timeout, self.create_proxy_request(named_cache_request), KeyValueTransformer(self._serializer)
+            self.request_timeout,
+            self.create_proxy_request(named_cache_request),
+            KeyValueTransformer(self._serializer, control_result=True),
         )
 
     def aggregate_request(

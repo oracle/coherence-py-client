@@ -1199,7 +1199,7 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         r = self._request_factory.invoke_request(key, processor)
         with Mutation(self._near_cache, (key,)):
             v = await self._client_stub.invoke(r)
-            return self._request_factory.serializer.deserialize(v.value)
+            return self._request_factory.serializer.deserialize_result(v.value)
 
     @_pre_call_cache
     async def invoke_all(
@@ -1215,7 +1215,7 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         except BaseException:
             write.finish(True)
             raise
-        return _Stream(self._request_factory.serializer, stream, _entry_producer)
+        return _Stream(self._request_factory.serializer, stream, _processor_result)
 
     @_pre_call_cache
     async def aggregate(
@@ -2683,6 +2683,12 @@ async def _scalar_producer(serializer: Serializer, stream: grpc.Channel.unary_st
     """
     async for item in stream:
         return _scalar_deserializer(serializer, item)
+    raise StopAsyncIteration
+
+
+async def _processor_result(serializer: Serializer, stream: grpc.Channel.unary_stream) -> MapEntry[K, V]:
+    async for item in stream:
+        return MapEntry(serializer.deserialize_key(item.key), serializer.deserialize_result(item.value))
     raise StopAsyncIteration
 
 

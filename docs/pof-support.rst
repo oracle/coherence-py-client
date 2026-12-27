@@ -95,6 +95,31 @@ Result and control limits
   ``Aggregators.count().and_then(Aggregators.sum("balance"))`` returns
   ``[Int32(0), None]`` for an empty cache. See ``AggregationFixtures.java``
   and ``tests/aggregation_controls.py`` for wire and live examples.
+* Use ``Processors.increment(None, Int32(1))`` for a whole Integer value,
+  or specify a property name, ``PropertyManipulator`` or ``CompositeUpdater``.
+  Increment and multiply return the updated number by default. Their post
+  flags request the previous number. Supply boxed numbers of the right Java
+  width. ``update`` accepts a property path or a universal or composite updater.
+  Java must provide a compatible property and allow access to it.
+* ``nop`` returns true. ``touch`` and ``preload`` return ``None``.
+  ``when`` guards one processor with a predicate and ``and_then`` returns
+  results in execution order, including nulls. Conditional put and remove
+  can return the current value when their condition fails. Bulk results
+  can omit keys, including successful writes. Select keys explicitly when
+  using ``conditional_put_all`` or ``versioned_put_all`` for inserts.
+* For versioned puts register the value class with
+  ``PofContext.register(..., versionable=True)`` only if the Java class
+  implements ``com.tangosol.util.Versionable``. The server checks and advances
+  the application's version indicator. This is independent of the schema
+  version. See ``tests/processor_controls.py`` for a bulk conflict and
+  successful insert in one call. This fixture uses POF storage only.
+* A bulk invocation can partially apply before an error. Do not assume an
+  empty result proves success or retry non-idempotent operations blindly.
+  On CE 26.10, a v0 integer increment over mixed integer and string entries
+  returned OK with no rows even after one update committed on POF storage.
+  The equivalent v1 request reported an error. With Java storage the service
+  rejected the serialized exception in the test configuration. Keep target
+  types compatible and check stored values after ambiguous outcomes.
 * A single ``put`` supports expiry on both protocols. On the five CE lines,
   a v1 bulk write with a positive TTL could store nulls while reporting
   success. Presence and expiry checks alone missed the corruption. The
@@ -118,9 +143,8 @@ Result and control limits
   ``MapEventFilter`` is for subscriptions. In a continuous view the predicate
   is the underlying membership condition. The view constructs both event
   masks and owns its subscriptions.
-* Unsupported extensions include query recording (Java query plans) and scripts,
-  processor composition, conditional wrappers, manipulators and updaters
-  (`#352 <https://github.com/oracle/coherence-py-client/issues/352>`_),
+* Unsupported extensions include query recording (Java query plans), scripts,
+  arbitrary method invocation,
   and similarity search, vectors, distance algorithms, document chunks,
   indexes and ``QueryResult`` (`#353 <https://github.com/oracle/coherence-py-client/issues/353>`_).
   Existing JSON support remains subject to server aliases and policy.

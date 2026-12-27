@@ -27,8 +27,10 @@ Filters,event,Wire,Wire,MapEventFilter on listeners
 Filters,contains contains_all contains_any array_contains array_contains_all array_contains_any like regex,Wire,Wire,Typed containment and Java text patterns
 Extractors,identity extract,Wire,Wire,Identity plus parameterless universal and chained or multi-extractors
 Processors,extract,Wire,Wire,Identity or supported extractor
-Processors,conditional_put conditional_put_all conditional_remove versioned_put versioned_put_all,Excluded,Excluded,See #352
-Processors,increment multiply update invoke_accessor invoke_mutator nop preload script touch,Excluded,Excluded,See #352
+Processors,conditional_put conditional_put_all conditional_remove,Yes,Yes,Conditional results can omit successful writes
+Processors,versioned_put versioned_put_all,Yes,Yes,Requires explicitly registered Java Versionable on POF storage
+Processors,increment multiply update nop preload touch,Yes,Yes,Use explicit operand widths
+Processors,invoke_accessor invoke_mutator script,Excluded,Excluded,No arbitrary methods or scripts
 Aggregators,count,Wire,Wire,Integer result
 Aggregators,max min sum average distinct top group_by priority reduce,Yes,Yes,See aggregate results and precision limits
 Aggregators,script record,Excluded,Excluded,Scripts and query records lack a supported result contract
