@@ -51,6 +51,21 @@ resume after recovery. A reply from an older generation may reach its
 original caller, but cannot repopulate the near cache. Releasing or
 destroying a cache or closing its session discards its local entries.
 
+Concurrent reads for the same key wait for a pending fill and recheck
+the local entry. Unrelated keys can load independently. A change to a
+key retires its pending fill even when no entry is cached. Missing
+values and caller defaults are never cached. Up to 256 keys can have
+outstanding fills, including retired requests until they finish. At
+capacity, single misses go directly to the server. Bulk reads fetch
+missing keys in batches and only cache rows after the corresponding
+stream completes successfully.
+
+Local writes and entry processors bypass the affected keys until the
+operation finishes. An error or cancellation evicts uncertain entries.
+Operations with unbounded targets, such as a filtered processor, clear
+the entire front. A streaming processor stays fenced until completion,
+cancellation or timeout.
+
 The existing statistics object keeps cumulative counters across these
 clears. Resident size and bytes drop to zero. Reads that bypass local
 lookup do not count as hits or misses. Changes on another client can

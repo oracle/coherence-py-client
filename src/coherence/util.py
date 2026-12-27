@@ -296,6 +296,7 @@ class StreamingDispatcher(ResponseObserver, Dispatcher, AsyncIterator[T]):
         self._expires_at: float
         self._deadline: Optional[asyncio.TimerHandle] = None
         self._closed = False
+        self._on_terminal: Callable[[bool], None] | None = None
 
     def _next(self, response: NamedCacheResponse) -> None:
         if self._complete:
@@ -324,6 +325,9 @@ class StreamingDispatcher(ResponseObserver, Dispatcher, AsyncIterator[T]):
         if self._stream_handler is not None:
             self._stream_handler.deregister_observer(self)
         super()._done()
+        if self._on_terminal is not None:
+            callback, self._on_terminal = self._on_terminal, None
+            callback(self._closed or self._error is not None)
 
     async def dispatch(self, stream_handler: Any) -> None:
         from . import _TIMEOUT_CONTEXT_VAR

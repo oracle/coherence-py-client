@@ -587,14 +587,15 @@ class LocalCache(Generic[K, V]):
         """
         async with self._lock:
             self._expire()
-            entry: Optional[LocalEntry[K, V]] = self.storage.pop(key, None)
+            return self._discard(key)
 
-            if entry is None:
-                return None
-
-            self._remove_expiry(entry)
-            self.stats._update_memory(-entry.bytes)
-            return entry.value
+    def _discard(self, key: K) -> Optional[V]:
+        entry = self.storage.pop(key, None)
+        if entry is None:
+            return None
+        self._remove_expiry(entry)
+        self.stats._update_memory(-entry.bytes)
+        return entry.value
 
     async def contains_key(self, key: K) -> bool:
         """
