@@ -324,8 +324,8 @@ class BetweenFilter(AndFilter):
         extractor_or_method: ExtractorExpression[T, E],
         from_range: Any,
         to_range: Any,
-        include_lower_bound: bool = False,
-        include_upper_bound: bool = False,
+        include_lower_bound: bool = True,
+        include_upper_bound: bool = True,
     ):
         """
         Filter which compares the result of a method invocation with a value for "Between" condition.  We use the
@@ -651,11 +651,12 @@ class Filters:
         extractor_or_method: ExtractorExpression[T, E],
         from_range: Any,
         to_range: Any,
-        include_lower_bound: bool = False,
-        include_upper_bound: bool = False,
+        include_lower_bound: bool = True,
+        include_upper_bound: bool = True,
     ) -> Filter:
         """
-        Return a filter that tests if the extracted value is `between` the specified values (inclusive).
+        Return a filter that includes both bounds by default.
+        Pass ``False`` for either bound to exclude that endpoint.
 
         :param extractor_or_method: the {@link extractor.ValueExtractor} used by this filter or the name of the
          method to invoke via reflection

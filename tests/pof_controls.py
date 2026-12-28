@@ -26,7 +26,7 @@ def controls() -> dict[str, Any]:
         "or": gt.Or(lt),
         "xor": gt.Xor(lt),
         "not": Filters.negate(gt),
-        "between": Filters.between(identity, Int32(10), Int32(20)),
+        "between": Filters.between(identity, Int32(10), Int32(20), False, False),
         "isnull": Filters.is_none(identity),
         "isnotnull": Filters.is_not_none(identity),
         "forKeys": Filters.for_keys(gt, ["a", "b"]),
