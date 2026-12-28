@@ -3,13 +3,14 @@
 # https://oss.oracle.com/licenses/upl.
 
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 from coherence.aggregator import RecordType
 from tests.balanced_indexes import balanced, wait_for_balance
 from tests.index_controls import assert_index_plan
+from tests.index_transfer import ROWS, Case, residual_keys
 
 
 def plan(*partials: list[dict[str, Any]]) -> dict[str, Any]:
@@ -82,3 +83,55 @@ def test_balance_wait_restarts_when_ownership_changes() -> None:
         read.side_effect = [first, second, second, second]
         assert wait_for_balance((None, None)) == second
         assert read.call_count == 4
+
+
+def test_transfer_trace_requires_exact_lookup_and_scan_counts() -> None:
+    ordered = {"extractor": "balance", "index": "Partitioned: Size=4", "ordered": True}
+    trace = plan([ordered], [ordered])
+    trace["type"]["enum"] = "TRACE"
+    original, incoming = trace["results"]
+    original["steps"][0]["keySetSizePost"] = 2
+    incoming["steps"][0]["keySetSizePost"] = 1
+    scan = {"indexLookupRecords": [], "keySetSizePre": 2, "keySetSizePost": 1}
+    original["steps"].append(scan)
+
+    # The incoming owner reduces two rows to one. The original scans both and keeps one.
+    assert_index_plan(trace, "balance", True, RecordType.TRACE, 4, 2, residual=(2, 1))
+    for wrong in [(0, 0), (1, 0), (2, 0), (3, 2)]:
+        with pytest.raises(AssertionError):
+            assert_index_plan(trace, "balance", True, RecordType.TRACE, 4, 2, residual=wrong)
+
+    for invalid in [dict(scan, keySetSizePre=1), dict(scan, indexLookupRecords=[ordered])]:
+        original["steps"][1] = invalid
+        with pytest.raises(AssertionError):
+            assert_index_plan(trace, "balance", True, RecordType.TRACE, 4, 2, residual=(2, 1))
+
+
+def test_transfer_residual_scan_is_specific_to_owner_and_history() -> None:
+    first, second = Mock(), Mock()
+    first.request.return_value = "k00"
+    second.request.return_value = " ".join(sorted(ROWS.keys() - {"k00"}))
+    cache = Mock()
+    cache.name = "pof-test"
+    case = Case("pof", "read", cache, Mock())
+    with patch("tests.index_transfer.index_state", side_effect=lambda member, name: member.state):
+        first.state, second.state = "partial", "complete"
+        for history in ("read", "removed"):
+            case.history = history
+            assert residual_keys((first, second), case, False) == {"k00"}
+            with pytest.raises(AssertionError):
+                residual_keys((first, second), case, True)
+        for history in ("retained", "writes"):
+            case.history = history
+            with pytest.raises(AssertionError):
+                residual_keys((first, second), case, False)
+
+        case.history = "read"
+        first.state, second.state = "complete", "partial"
+        with pytest.raises(AssertionError):
+            residual_keys((first, second), case, False)
+        second.state = "complete"
+        assert not residual_keys((first, second), case, True)
+        second.request.return_value = "k00"
+        with pytest.raises(AssertionError):
+            residual_keys((first, second), case, True)

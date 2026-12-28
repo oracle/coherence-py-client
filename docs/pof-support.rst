@@ -124,6 +124,27 @@ adds the index, updates one key on each owner and removes the index.
 The tests compare the actual candidate counts with the keys returned
 by the client. They cover settled ownership and require it to stay unchanged.
 
+A separate transfer test starts with one owner. JSON and POF clients issue
+equality and range queries against an ordered balance index while a second
+member takes ownership of partitions. The test checks every returned key set
+and requires a transfer notification during each series of queries. After
+ownership settles, it checks both members' indexes, query plans, updates and
+removal for four histories. These cover keeping the index, removing the last
+index, reading once without an index, and writing without reading.
+
+`Coherence #244 <https://github.com/oracle/coherence/issues/244>`_ can cause
+``TRACE`` to report an extra scan on the original member after index removal
+or an unindexed read. Only the known affected Java class hashes allow that
+result. The scan counts must match the original member's remaining keys and
+both members must have complete indexes for the partitions they own. New
+class hashes require direct lookups. To require direct lookups on any build,
+run the following with the pinned Java fixtures directory and a file
+containing the Coherence classpath.
+
+.. code-block:: bash
+
+    PYTHONPATH=src:. python tests/scripts/pof-interop.py "$FIXTURES" "$CLASSPATH_FILE" --transfer-only --strict-index
+
 Result and control limits
 -------------------------
 
