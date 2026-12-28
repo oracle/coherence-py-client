@@ -5,8 +5,8 @@
 """Internal POF wire values. No class loading, object registration or transport dependencies.
 
 Java numbers have explicit widths, including inside maps. Bare Python int and float
-are ambiguous. Float32 rounds to IEEE binary32, Float64 uses binary64. Decimal,
-reference and sparse encodings are outside the typed value subset. User types are
+are ambiguous. Float32 rounds to IEEE binary32, Float64 uses binary64. Object
+references are outside the typed value subset. User types are
 inert indexed records. The caller must select POF before invoking the framed codec.
 """
 
@@ -16,6 +16,7 @@ import calendar
 import math
 import struct
 from dataclasses import dataclass, field
+from decimal import Decimal
 from typing import ClassVar, Iterator, Literal, Self
 
 _MARKER = b"\x15"
@@ -27,7 +28,7 @@ _MAX_DEPTH = 64
 # com.tangosol.io.pof.PofConstants
 _INT16, _INT32, _INT64, _INT128 = -1, -2, -3, -4
 _FLOAT32, _FLOAT64 = -5, -6
-_DECIMALS = {-8: (7, 96), -9: (16, 384), -10: (34, 6144)}  # precision, maximum scale
+_DECIMALS = {-8: (32, 7, 96), -9: (64, 16, 384), -10: (128, 34, 6144)}  # bits, precision, maximum scale
 _BOOLEAN, _OCTET, _BINARY, _CHAR, _STRING = -11, -12, -13, -14, -15
 _DATE, _YEAR_MONTH_INTERVAL, _TIME, _TIME_INTERVAL, _DATETIME, _DAY_TIME_INTERVAL = -16, -17, -18, -19, -20, -21
 _COLLECTION, _ARRAY, _UNIFORM_ARRAY, _SPARSE_ARRAY, _MAP = -22, -24, -25, -26, -28
@@ -76,6 +77,95 @@ class BigInteger:
     """Java BigInteger represented by a signed, packed POF int128."""
 
     value: int
+
+
+@dataclass(frozen=True, slots=True)
+class Char:
+    """One BMP Unicode scalar, distinct from a Java String."""
+
+    value: str
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.value) is not str
+            or len(self.value) != 1
+            or ord(self.value) > 0xFFFF
+            or 0xD800 <= ord(self.value) <= 0xDFFF
+        ):
+            raise PofError("Expected a single BMP Unicode scalar")
+
+
+@dataclass(frozen=True, slots=True)
+class BigDecimal:
+    """Java BigDecimal. Use the smallest fitting POF width unless specified."""
+
+    unscaled: int
+    scale: int
+    bits: int | None = None
+
+    def __post_init__(self) -> None:
+        if type(self.unscaled) is not int or type(self.scale) is not int:
+            raise PofError("Expected integer POF decimal components")
+        if self.bits is not None and type(self.bits) is not int:
+            raise PofError("Invalid POF decimal width")
+        for bits, precision, maximum in _DECIMALS.values():
+            if self.bits is not None and self.bits != bits:
+                continue
+            if abs(self.unscaled) < 10**precision and 1 - maximum <= self.scale <= maximum:
+                object.__setattr__(self, "bits", bits)
+                return
+        raise PofError("Invalid POF decimal width, precision or scale")
+
+    @property
+    def value(self) -> Decimal:
+        """Exact value, independent of the caller's decimal context."""
+        return Decimal((int(self.unscaled < 0), tuple(map(int, str(abs(self.unscaled)))), -self.scale))
+
+    @classmethod
+    def from_decimal(cls, value: Decimal) -> Self:
+        """Preserve scale. Java BigDecimal cannot distinguish negative zero."""
+        if not isinstance(value, Decimal) or not value.is_finite():
+            raise PofError("Expected a finite decimal")
+        sign, digits, exponent = value.as_tuple()
+        if len(digits) > 34:
+            raise PofError("Invalid POF decimal precision")
+        coefficient = int("".join(map(str, digits)))
+        return cls(-coefficient if sign else coefficient, -int(exponent))
+
+
+@dataclass(frozen=True, slots=True)
+class ObjectArray:
+    """A Java Object[] with each element's type encoded separately."""
+
+    values: tuple[object, ...]
+
+    def __post_init__(self) -> None:
+        if type(self.values) is not tuple:
+            raise PofError("Expected a tuple of array elements")
+        if len(self.values) > _MAX_VALUES:
+            raise LimitError("POF value limit exceeded")
+
+
+@dataclass(frozen=True, slots=True)
+class SparseArray:
+    """A tagged Java LongArray with holes distinct from explicit nulls."""
+
+    length: int
+    entries: tuple[tuple[int, object], ...]
+
+    def __post_init__(self) -> None:
+        if type(self.length) is not int or self.length < 0 or type(self.entries) is not tuple:
+            raise PofError("Invalid POF sparse array")
+        if self.length > _MAX_VALUES:
+            raise LimitError("POF value limit exceeded")
+        previous = -1
+        for entry in self.entries:
+            if type(entry) is not tuple or len(entry) != 2:
+                raise PofError("Expected sparse array index and value pairs")
+            index = entry[0]
+            if type(index) is not int or not previous < index < self.length:
+                raise PofError("Invalid sparse array index")
+            previous = index
 
 
 @dataclass(frozen=True, slots=True)
@@ -496,6 +586,13 @@ class _Writer(_Budget):
         elif isinstance(value, (Float32, Float64)):
             self.packed(_FLOAT32 if isinstance(value, Float32) else _FLOAT64)
             self.append(value._wire)
+        elif isinstance(value, BigDecimal):
+            self.packed(next(tag for tag, (bits, _, _) in _DECIMALS.items() if bits == value.bits))
+            self.packed(value.unscaled, 128)
+            self.packed(value.scale)
+        elif isinstance(value, Char):
+            self.packed(_CHAR)
+            self.append(value.value.encode("utf-8"))
         elif isinstance(value, Octet):
             if type(value.value) is not int or not 0 <= value.value <= 255:
                 raise PofError("Expected unsigned octet")
@@ -525,10 +622,20 @@ class _Writer(_Budget):
             self.append(value.data)
         elif isinstance(value, (BooleanArray, _IntegerArray, _FloatArray)):
             self.uniform_array(value, depth)
-        elif isinstance(value, list):
-            self.packed(_COLLECTION)
-            self.packed(len(value))
-            for item in value:
+        elif isinstance(value, SparseArray):
+            self.packed(_SPARSE_ARRAY)
+            self.packed(value.length)
+            # Each present element is charged by write. Charge the holes here.
+            self.consume(depth + 1, value.length - len(value.entries))
+            for index, item in value.entries:
+                self.packed(index)
+                self.write(item, depth + 1)
+            self.packed(-1)
+        elif isinstance(value, (list, ObjectArray)):
+            self.packed(_ARRAY if isinstance(value, ObjectArray) else _COLLECTION)
+            elements = value.values if isinstance(value, ObjectArray) else value
+            self.packed(len(elements))
+            for item in elements:
                 self.write(item, depth + 1)
         elif isinstance(value, dict):
             self.packed(_MAP)
@@ -609,13 +716,8 @@ class _Reader(_Budget):
             raise PofError(f"Packed integer exceeds {bits} bits")
         return ~magnitude if negative else magnitude
 
-    def decimal_parts(self, tag: int) -> tuple[int, int]:
-        precision, maximum = _DECIMALS[tag]
-        unscaled = self.packed(128)
-        scale = self.packed()
-        if abs(unscaled) >= 10**precision or not 1 - maximum <= scale <= maximum:
-            raise PofError("Invalid POF decimal precision or scale")
-        return unscaled, scale
+    def decimal(self, tag: int) -> BigDecimal:
+        return BigDecimal(self.packed(128), self.packed(), _DECIMALS[tag][0])
 
     def count(self, slots: int = 1) -> int:
         count = self.packed()
@@ -644,6 +746,14 @@ class _Reader(_Budget):
             return Int64(self.packed(64))
         if tag == _INT128:
             return BigInteger(self.packed(128))
+        if tag == _CHAR:
+            return Char(self._character(array=False))
+        if tag in _DECIMALS:
+            return self.decimal(tag)
+        if tag == _ARRAY:
+            return ObjectArray(tuple(self.read(depth + 1) for _ in range(self.count())))
+        if tag == _SPARSE_ARRAY:
+            return self._sparse_array(depth)
         if tag == _DATE:
             return self._date()
         if tag == _TIME:
@@ -790,35 +900,27 @@ class _Reader(_Budget):
             yield index, start
             previous = index
 
-
-class _FrameReader(_Reader):
-    """Validate additional wire shapes without enabling typed cache bindings."""
-
-    def read_value(self, tag: int, depth: int) -> object:
-        # Keep intermediate map keys distinct from strings, numbers and collections.
-        if tag == _ARRAY:
-            return tuple(self.read(depth + 1) for _ in range(self.count()))
-        if tag == _SPARSE_ARRAY:
-            return self._sparse_array(depth)
-        if tag in _DECIMALS:
-            return self.decimal_parts(tag)
-        if tag == _CHAR:
-            return tag, self._character(array=False)
-        return super().read_value(tag, depth)
-
-    def _sparse_array(self, depth: int) -> tuple[int, bytes]:
-        # Java LongArray writes a logical length, then indexed values up to -1.
-        # Bound the span including holes, without allocating a dense array.
-        start = self.pos
+    def _sparse_array(self, depth: int) -> object:
         length = self.packed()
         if length < 0:
             raise PofError("Negative sparse array length")
         self.consume(depth + 1, length)
+        entries = []
         for index, _ in self.property_indexes():
             if index >= length:
                 raise PofError("Sparse array index outside declared length")
             # The element itself was charged above. Its children still consume budget.
-            self.read_value(self.packed(), depth + 1)
+            entries.append((index, self.read_value(self.packed(), depth + 1)))
+        return SparseArray(length, tuple(entries))
+
+
+class _FrameReader(_Reader):
+    """Structural reads never resolve classes or retain application objects."""
+
+    def _sparse_array(self, depth: int) -> object:
+        # Opaque sparse keys may contain unhashable values.
+        start = self.pos
+        super()._sparse_array(depth)
         return _SPARSE_ARRAY, self.data[start : self.pos]
 
 

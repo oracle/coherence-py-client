@@ -11,7 +11,7 @@ import pytest
 
 from coherence import Aggregators as A
 from coherence import Extractors, Filters
-from coherence._pof import Int32, Int64, PofError, UnsupportedType
+from coherence._pof import BigDecimal, Int32, Int64, ObjectArray, PofError, UnsupportedType
 from coherence.aggregator import Schedule, Timeout
 from coherence.cache_service_messages_v1_pb2 import ExecuteRequest
 from coherence.serialization import PofSerializer
@@ -60,10 +60,8 @@ def test_java_aggregations() -> None:
             assert actual == expected
             if isinstance(expected, Decimal):
                 assert actual.as_tuple() == expected.as_tuple()
-    with pytest.raises(UnsupportedType):
-        serializer.deserialize(frames["topResult"])
-    with pytest.raises(UnsupportedType):
-        serializer.deserialize(frames["sumResult"])
+    assert serializer.deserialize(frames["topResult"]) == ObjectArray((Int64(1), Int64(0)))
+    assert serializer.deserialize(frames["sumResult"]) == BigDecimal(1250, 2)
 
 
 @pytest.mark.parametrize("frame", ["155701", "154780dac40900", "154701a101", "154900", "150b0140", "151100006440"])

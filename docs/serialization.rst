@@ -103,8 +103,44 @@ the root. A missing entry and a serialized null can both return ``None``.
 Use ``contains_key`` to check for an entry when the distinction matters.
 
 The live tests cover single and bulk puts and gets, including previous values.
-Cache values do not support decimal forms, object references,
-sparse arrays or Java's nested ``@PortableType`` inheritance layout.
+Object references and Java's nested ``@PortableType`` inheritance layout
+remain unsupported.
+
+Characters, decimals and tagged arrays
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``pof.Char("€")`` for one Java Character. It accepts one Unicode scalar
+from the basic multilingual plane. A plain Python string, even of length
+one, encodes as a Java String.
+
+Use ``pof.BigDecimal(unscaled, scale)`` or pass a finite Python Decimal to
+``pof.BigDecimal.from_decimal``. The default width is the smallest that fits.
+An explicit third argument preserves a required width. Decimal32 permits
+7 digits with scales from -95 through 96, decimal64 permits 16 digits
+from -383 through 384 and decimal128 permits 34 digits from -6143 through
+6144. The result retains trailing zeros. Java BigDecimal has one zero sign.
+
+.. code-block:: python
+
+    from decimal import Decimal
+    from coherence import pof
+
+    amount = pof.BigDecimal.from_decimal(Decimal("12.50"))
+    assert (amount.unscaled, amount.scale, amount.bits) == (1250, 2, 32)
+    assert amount.value.as_tuple() == Decimal("12.50").as_tuple()
+
+    items = pof.ObjectArray((pof.Char("a"), amount, None))
+    sparse = pof.SparseArray(9, ((1, None), (8, items)))
+
+``ObjectArray`` holds a tuple of separately typed elements. A Python list
+encodes a collection. ``SparseArray`` takes a logical length and a tuple
+of strictly increasing, zero-based index/value pairs. Index 1 in the
+example holds an explicit null. Index 0 is absent. All nine slots count
+toward the value limit. These four types are cache values only.
+
+Aggregate and processor results retain the existing Python list and
+Decimal representations for object arrays and decimals. Registered
+objects within those results still follow their declared field types.
 
 POF dates, times and intervals
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -176,18 +212,9 @@ start with another ``15``. Validation checks structure, leaving schema
 compatibility to the application. Ordinary Python ``bytes`` remain a
 logical byte array. Frames cannot be used as keys or JSON values.
 
-Frames can also preserve these values, including in unread trailing
-properties of a portable record.
-
-* Java object arrays and individual characters. A standalone character
-  requires one BMP Unicode scalar.
-* Decimal32, decimal64 and decimal128 values.
-  Validation checks precision and scale without converting to a float.
-* Sparse arrays with tagged values and strictly increasing indexes. The
-  declared length counts toward the value limit, including empty slots.
-
-The client validates these encodings and preserves their original bytes.
-Reading them directly as typed cache values still raises ``UnsupportedType``.
+An unread trailing property in an evolvable record is validated using
+the same limits and preserved byte-for-byte. Its nested application types
+do not need to be registered.
 
 Encoded reads and writes have the following behavior.
 
