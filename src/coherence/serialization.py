@@ -316,6 +316,10 @@ class JavaProxyPickler(jsonpickle.Pickler):
         return data
 
     def _flatten_obj(self, obj: Any) -> dict[str, str | dict[str, list[dict[str, Any]]]] | None:
+        from .extractor import PofExtractor, PofUpdater
+
+        if isinstance(obj, (PofExtractor, PofUpdater)):
+            raise TypeError(f"{type(obj).__name__} requires a POF session")
         result = super()._flatten_obj(obj)
         object_type = type(obj)
         alias = self._bindings.aliases.get(object_type)

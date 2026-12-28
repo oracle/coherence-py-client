@@ -32,6 +32,7 @@ from tests.encoded_near import encoded_near
 from tests.near_fills import near_fills
 from tests.near_invalidation import java_writer, near_invalidation
 from tests.near_lifecycle import near_lifecycle
+from tests.path_controls import path_controls
 from tests.pof_controls import verify_controls
 from tests.pof_listeners import view_events
 from tests.pof_types import Key, NewAccount, new_context, register_key
@@ -562,6 +563,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                             runner.run(java_writer(session, storage))
                             for service in ("pof", "java"):
                                 runner.run(membership(session, service))
+                                runner.run(path_controls(session, service, storage))
                                 runner.run(near_invalidation(session, writer, service))
                                 runner.run(subscription_recovery(session, writer, service))
                                 runner.run(repair_queries(session, writer, service))

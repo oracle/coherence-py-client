@@ -5,10 +5,12 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import Any, Generic, Optional, Sequence, TypeVar, Union, cast
+from dataclasses import dataclass
+from typing import Any, Generic, Literal, Optional, Sequence, TypeVar, Union, cast
 
 from typing_extensions import TypeAlias
 
+from . import _pof as wire
 from .serialization import proxy
 
 E = TypeVar("E")
@@ -175,6 +177,98 @@ class IdentityExtractor(ValueExtractor[T, Any]):
         super().__init__()
 
 
+_POF_RESULT_TYPES: dict[type[Any], int] = {
+    wire.Int16: wire._INT16,
+    wire.Int32: wire._INT32,
+    wire.Int64: wire._INT64,
+    wire.Float32: wire._FLOAT32,
+    wire.Float64: wire._FLOAT64,
+    bool: wire._BOOLEAN,
+    wire.Octet: wire._OCTET,
+    wire.Binary: wire._BINARY,
+    str: wire._STRING,
+}
+
+
+@dataclass(frozen=True)
+class _SimplePofPath:
+    indexes: tuple[int, ...]
+
+    def __init__(self, path: int | Sequence[int]) -> None:
+        indexes = (path,) if isinstance(path, int) else path
+        if (
+            not isinstance(indexes, Sequence)
+            or isinstance(indexes, (str, bytes, bytearray, memoryview))
+            or not 1 <= len(indexes) <= wire._MAX_DEPTH
+        ):
+            raise ValueError("A POF path requires one to 64 property indexes")
+        owned = tuple(indexes)
+        if any(type(i) is not int or not 0 <= i <= wire._MAX_INDEX for i in owned):
+            raise ValueError(f"POF property indexes must be integers from 0 to {wire._MAX_INDEX}")
+        object.__setattr__(self, "indexes", owned)
+
+
+@dataclass(frozen=True, init=False)
+class PofExtractor(ValueExtractor[Any, E]):
+    """Extract an indexed property directly from a POF entry.
+
+    Supply an index or a sequence of indexes. An optional scalar result type
+    disambiguates compact values such as a small Java Long.
+    """
+
+    navigator: _SimplePofPath
+    result_type: type[E] | None
+    target: Literal["value", "key"]
+
+    def __init__(
+        self,
+        path: int | Sequence[int],
+        result_type: type[E] | None = None,
+        *,
+        target: Literal["value", "key"] = "value",
+    ) -> None:
+        if result_type is not None and (type(result_type) is not type or result_type not in _POF_RESULT_TYPES):
+            raise ValueError("Unsupported POF result type. Use a POF scalar class, str or bool")
+        if target not in ("value", "key"):
+            raise ValueError("POF target must be 'value' or 'key'")
+        object.__setattr__(self, "navigator", _SimplePofPath(path))
+        object.__setattr__(self, "result_type", result_type)
+        object.__setattr__(self, "target", target)
+
+    def from_key(self) -> PofExtractor[E]:
+        """Read this path from the binary key instead of the value."""
+        return PofExtractor(self.navigator.indexes, self.result_type, target="key")
+
+
+def _require_materialized(extractor: ValueExtractor[Any, Any], depth: int = 0) -> None:
+    # A key delegate or a later step in a chain receives only the previous
+    # result. Neither has access to the original BinaryEntry.
+    if depth >= wire._MAX_DEPTH:
+        raise ValueError("Key extractor nesting exceeds the depth limit")
+    if not isinstance(extractor, ValueExtractor):
+        raise TypeError("Expected a key property or a value extractor")
+    if isinstance(extractor, (PofExtractor, KeyExtractor)):
+        raise ValueError("This extractor requires the original cache entry")
+    if isinstance(extractor, AbstractCompositeExtractor):
+        for child in extractor.extractors:
+            _require_materialized(child, depth + 1)
+
+
+@proxy("extractor.KeyExtractor")
+class KeyExtractor(ValueExtractor[Any, Any]):
+    """Return the entry key or extract a property from the materialized key."""
+
+    def __init__(self, extractor: str | ValueExtractor[Any, Any] | None = None) -> None:
+        if extractor is None:
+            extractor = IdentityExtractor()
+        elif isinstance(extractor, str):
+            if not extractor.strip():
+                raise ValueError("A key extractor expression cannot be empty")
+            extractor = Extractors.extract(extractor)
+        _require_materialized(extractor)
+        self.extractor = extractor
+
+
 class ValueUpdater(ABC, Generic[T, R]):
     def __init__(self) -> None:
         """
@@ -183,6 +277,16 @@ class ValueUpdater(ABC, Generic[T, R]):
         Constructs a new `ValueUpdater`.
         """
         super().__init__()
+
+
+@dataclass(frozen=True)
+class PofUpdater(ValueUpdater[Any, bool]):
+    """Update a value property by index or nested path on POF storage."""
+
+    navigator: _SimplePofPath
+
+    def __init__(self, path: int | Sequence[int]) -> None:
+        object.__setattr__(self, "navigator", _SimplePofPath(path))
 
 
 class ValueManipulator(Generic[T, R]):
@@ -307,6 +411,20 @@ class Extractors:
             expr = expr + "()"
 
         return UniversalExtractor(expr, params)
+
+    @classmethod
+    def pof(cls, path: int | Sequence[int], result_type: type[E] | None = None) -> PofExtractor[E]:
+        """Extract a POF property by index or nested path, optionally specifying its result type."""
+        return PofExtractor(path, result_type)
+
+    @classmethod
+    def key(cls, extractor: str | ValueExtractor[Any, Any] | None = None) -> ValueExtractor[Any, Any]:
+        """Extract the key, a key property, or a path directly from the binary key."""
+        if isinstance(extractor, PofExtractor):
+            return extractor.from_key()
+        if isinstance(extractor, KeyExtractor):
+            return extractor
+        return KeyExtractor(extractor)
 
     @classmethod
     def identity(cls) -> IdentityExtractor[Any]:
