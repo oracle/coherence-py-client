@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2025, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -12,12 +12,14 @@ from grpc import StatusCode
 from grpc.aio import AioRpcError
 
 import tests
-from coherence import COH_LOG, Aggregators, Filters, MapEntry, NamedCache, Session, request_timeout
+from coherence import COH_LOG, Filters, MapEntry, NamedCache, Session, request_timeout
 from coherence.client import CacheOptions, OperationNotSupportedError
+from coherence.comparator import SafeComparator
 from coherence.event import MapLifecycleEvent
 from coherence.extractor import ChainedExtractor, Extractors, UniversalExtractor
 from coherence.processor import ExtractorProcessor
 from tests.address import Address
+from tests.index_controls import verify_index
 from tests.person import Person
 
 K = TypeVar("K")
@@ -545,19 +547,29 @@ async def test_cache_destroy_event() -> None:
         await session.close()
 
 
-# noinspection PyShadowingNames,DuplicatedCode,PyUnresolvedReferences
 @pytest.mark.asyncio
-async def test_add_remove_index(person_cache: NamedCache[str, Person]) -> None:
-    await person_cache.add_index(Extractors.extract("age"))
-    result = await person_cache.aggregate(Aggregators.record(), None, Filters.greater("age", 25))
+@pytest.mark.parametrize("ordered, comparator", [(False, None), (True, None), (True, SafeComparator())])
+async def test_add_remove_index(
+    person_cache: NamedCache[str, Person], ordered: bool, comparator: SafeComparator | None
+) -> None:
+    age = Extractors.extract("age")
+    predicate = Filters.equals(age, 25)
 
-    idx_rec = result["results"][0].get("steps")[0].get("indexLookupRecords")[0]
-    assert "index" in idx_rec
+    async def check(state: bool | None, *keys: str) -> None:
+        await verify_index(person_cache, person_cache, "age", predicate, state, keys)
 
-    await person_cache.remove_index(Extractors.extract("age"))
-    result2 = await person_cache.aggregate(Aggregators.record(), None, Filters.greater("age", 25))
-    idx_rec = result2["results"][0].get("steps")[0].get("indexLookupRecords")[0]
-    assert "index" not in idx_rec
+    await check(None, "Andy")
+    # The comparator sees extracted ages, so it must compare integers directly.
+    await person_cache.add_index(age, ordered=ordered, comparator=comparator)
+    try:
+        await check(ordered, "Andy")
+        alice = Person.alice()
+        alice.age = 25
+        await person_cache.put(alice.name, alice)
+        await check(ordered, "Andy", "Alice")
+    finally:
+        await person_cache.remove_index(age)
+    await check(None, "Andy", "Alice")
 
 
 # noinspection PyExceptClausesOrder

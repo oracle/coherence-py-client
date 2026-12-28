@@ -568,6 +568,9 @@ def run(fixtures: Path, classpath: Path) -> None:
                             legacy = runner.run(connect(port, version, "json"))
                             try:
                                 runner.run(migration(session, legacy))
+                                for service in ("pof", "java"):
+                                    for client in (session, legacy):
+                                        runner.run(comparator_controls(client, legacy, service, sorted_results))
                             finally:
                                 runner.run(legacy.close())
                             runner.run(exchange(session, storage, proxy_member))
@@ -584,7 +587,6 @@ def run(fixtures: Path, classpath: Path) -> None:
                         try:
                             runner.run(java_writer(session, storage))
                             for service in ("pof", "java"):
-                                runner.run(comparator_controls(session, service, sorted_results))
                                 runner.run(between_controls(session, service))
                                 runner.run(membership(session, service))
                                 runner.run(path_controls(session, service, storage))
