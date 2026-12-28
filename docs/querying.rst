@@ -38,6 +38,21 @@ each endpoint whose flag was omitted. To preserve the previous open range,
 use ``Filters.between("age", 17, 21, False, False)``. For ages 17 through 20,
 use ``Filters.between("age", 17, 21, include_upper_bound=False)``.
 
+LIKE patterns
+-------------
+
+``Filters.like("code", "0%")`` matches strings starting with the digit zero,
+including ``"0"`` and ``"012"``. The wildcard ``%`` matches zero or more
+characters and ``_`` matches exactly one. To match a literal underscore,
+use an explicit escape, for example ``Filters.like("code", "A!_%", escape="!")``
+for strings starting with ``"A_"``.
+
+Both ``Filters.like`` and ``LikeFilter`` now use Java's no-escape default.
+Earlier Python versions used the digit zero as the escape. To keep that
+behavior, pass ``escape="0"`` to the factory or ``escape_char="0"`` to the
+constructor. With that setting, the pattern ``"0%"`` matches a literal
+percent sign.
+
 Ordering query results
 ----------------------
 

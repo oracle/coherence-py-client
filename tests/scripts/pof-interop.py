@@ -21,7 +21,7 @@ from coherence import Aggregators, Extractors, Filters, Options, Processors, Ses
 from coherence import _pof as pof
 from coherence.comparator import SafeComparator
 from coherence.event import MapEvent, MapListener
-from coherence.filter import MapEventFilter
+from coherence.filter import LikeFilter, MapEventFilter
 from coherence.serialization import proxy
 from tests import pof_evolution, pof_frames
 from tests.aggregation_controls import aggregation_controls
@@ -335,6 +335,29 @@ async def between_controls(session: Session, service: str) -> None:
         await cache.release()
 
 
+async def like_controls(session: Session, service: str) -> None:
+    cache = await session.get_cache(f"{service}-{uuid4().hex}")
+    try:
+        identity = Extractors.identity()
+        values = ["0", "012", "0A", "0a", "0%", "0_", "%", "_", "A_0", "a%1", "Abc"]
+        await cache.put_all({v: v for v in values})
+        for predicate, expected in [
+            (Filters.like(identity, "0%"), values[:6]),
+            (LikeFilter(identity, "0_"), ["0A", "0a", "0%", "0_"]),
+            (Filters.like(identity, "0%", escape="0"), ["%"]),
+            (LikeFilter(identity, "0_", escape_char="0"), ["_"]),
+            (Filters.like(identity, "0a"), ["0a"]),
+            (Filters.like(identity, "0a", ignore_case=True), ["0a", "0A"]),
+            (Filters.like(identity, "a!_%", "!", True), ["A_0"]),
+            (Filters.like(identity, "a£%%", "£"), ["a%1"]),
+        ]:
+            actual = [k async for k in await cache.keys(predicate)]
+            assert sorted(actual) == sorted(expected), (predicate, actual, expected)
+        print(f"verified v{session._protocol_version} {session.format} LIKE escapes on {service}")
+    finally:
+        await cache.release()
+
+
 async def membership(session: Session, service: str) -> None:
     cache = await session.get_cache(f"{service}-{uuid4().hex}")
     try:
@@ -597,6 +620,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                             runner.run(java_writer(session, storage))
                             for service in ("pof", "java"):
                                 runner.run(between_controls(session, service))
+                                runner.run(like_controls(session, service))
                                 runner.run(membership(session, service))
                                 runner.run(path_controls(session, service, storage))
                                 runner.run(near_invalidation(session, writer, service))

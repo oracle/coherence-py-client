@@ -8,6 +8,7 @@ from abc import ABC
 from typing import Any, Generic, Iterable, Set, TypeVar
 
 from .extractor import ExtractorExpression, Extractors, ValueExtractor
+from .pof import UnsupportedType
 from .serialization import proxy
 
 E = TypeVar("E")
@@ -430,11 +431,19 @@ class InFilter(ComparisonFilter):
 
 @proxy("filter.LikeFilter")
 class LikeFilter(ComparisonFilter):
+    # Java uses NUL for no escape. Leave the default out of the JSON properties.
+    escapeChar: str = "\0"
+
+    @staticmethod
+    def _validate_escape(escape: str) -> None:
+        if type(escape) is not str or len(escape) != 1 or ord(escape) > 0xFFFF or 0xD800 <= ord(escape) <= 0xDFFF:
+            raise UnsupportedType("LikeFilter escape must be one non-surrogate Java char")
+
     def __init__(
         self,
         extractor_or_method: ExtractorExpression[T, E],
         pattern: str,
-        escape_char: str = "0",
+        escape_char: str = "\0",
         ignore_case: bool = False,
     ):
         """
@@ -450,11 +459,13 @@ class LikeFilter(ComparisonFilter):
         :param extractor_or_method: the :class:`coherence.extractor.ValueExtractor` to use by this
          :class:`coherence.filter.Filter` or the name of the method to invoke via reflection
         :param pattern: the string pattern to compare the result with
-        :param escape_char: the escape character for escaping `%` and `_`
+        :param escape_char: one Java character for escaping `%` and `_`. Defaults to no escape.
         :param ignore_case: `true` to be case-insensitive
         """
         super().__init__(extractor_or_method, pattern)
-        self.escapeChar = escape_char
+        self._validate_escape(escape_char)
+        if escape_char != "\0":
+            self.escapeChar = escape_char
         self.ignoreCase = ignore_case
 
 
@@ -828,15 +839,15 @@ class Filters:
 
     @staticmethod
     def like(
-        extractor_or_method: ExtractorExpression[T, E], pattern: str, escape: str = "0", ignore_case: bool = False
+        extractor_or_method: ExtractorExpression[T, E], pattern: str, escape: str = "\0", ignore_case: bool = False
     ) -> Filter:
         """
-        Returns instance of :class:`coherence.filter.LikeFilter` for for pattern match
+        Returns instance of :class:`coherence.filter.LikeFilter` for pattern matching.
 
         :param extractor_or_method: the :class:`coherence.extractor.ValueExtractor` to use by this
          :class:`coherence.filter.Filter` or the name of the method to invoke via reflection
         :param pattern: the string pattern to compare the result with
-        :param escape: the escape character for escaping `%` and `_`
+        :param escape: one Java character for escaping `%` and `_`. Defaults to no escape.
         :param ignore_case: `true` to be case-insensitive
         :return: an instance of :class:`coherence.filter.LikeFilter`
         """
