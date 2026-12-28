@@ -20,21 +20,21 @@ from coherence.event import MapListener, _InternalListener, _MapEventsManagerV0,
 from coherence.filter import Filters, MapEventFilter
 from coherence.messages_pb2 import MapListenerRequest, MapListenerResponse
 from coherence.proxy_service_messages_v1_pb2 import ProxyResponse
-from coherence.serialization import JSONSerializer
+from coherence.serialization import JSONSerializer, Serializer
 from coherence.util import RequestFactoryV1
 
 pytestmark = pytest.mark.asyncio
 
 
 class Wire:
-    def __init__(self, version: int) -> None:
+    def __init__(self, version: int, serializer: Serializer | None = None) -> None:
         self.version = version
         self.inbox: asyncio.Queue[Any] = asyncio.Queue()
         self.writes: asyncio.Queue[Any] = asyncio.Queue()
         self.cancel = MagicMock()
         self.read = self.inbox.get
         self.write = self.writes.put
-        self.serializer = JSONSerializer()
+        self.serializer = serializer or JSONSerializer()
         self.session = MagicMock(scope="")
         self.session.options.request_timeout_seconds = 2
         self.cache = MagicMock()
@@ -64,6 +64,7 @@ class Wire:
         assert message.message.Unpack(listener)
         return MagicMock(
             uid=request.id,
+            filter=listener.keyOrFilter.filter,
             subscribe=listener.subscribe,
             filterId=listener.filterId,
             lite=listener.lite,

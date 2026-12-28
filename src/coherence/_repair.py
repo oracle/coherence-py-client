@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Generic, TypeVar
 from . import _pof
 from . import filter as f
 from .entry import MapEntry
-from .extractor import ChainedExtractor, IdentityExtractor, UniversalExtractor
+from .extractor import ChainedExtractor, IdentityExtractor, KeyExtractor, PofExtractor, UniversalExtractor
 from .serialization import Serializer
 
 if TYPE_CHECKING:
@@ -27,14 +27,32 @@ _REMOVE = f.MapEventFilter.DELETED | f.MapEventFilter.UPDATED_LEFT
 _UPSERT = f.MapEventFilter.INSERTED | f.MapEventFilter.UPDATED_ENTERED | f.MapEventFilter.UPDATED_WITHIN
 
 
-def _validate(node: f.Filter, ancestors: tuple[int, ...] = ()) -> None:
-    """Only deterministic value predicates can be shared by a query and both event filters."""
+def _validate_extractor(extractor: object) -> None:
+    """Entry extractors need the original entry. Key delegates operate on the materialized key."""
+    if type(extractor) is PofExtractor:
+        return
+    if type(extractor) is KeyExtractor:
+        extractor = extractor.extractor
+    parts: tuple[object, ...] = tuple(extractor.extractors) if type(extractor) is ChainedExtractor else (extractor,)
+    if not parts:
+        raise ValueError("Unsupported view extractor: empty chain")
+    for item in parts:
+        if type(item) is IdentityExtractor:
+            continue
+        if type(item) is UniversalExtractor and not item.params and isinstance(item.name, str):
+            if item.name.strip() and "(" not in item.name:
+                continue
+        raise ValueError(f"Unsupported view extractor: {type(item).__name__}")
+
+
+def _validate(node: f.Filter, memo: dict[int, object], ancestors: tuple[int, ...] = ()) -> None:
+    """Validate the predicate and preserve the order of set operands in its private copy."""
     if id(node) in ancestors:
         raise ValueError("Cyclic view predicate")
-    if type(node) in (f.AlwaysFilter, f.NeverFilter):
+    if type(node) in (f.AlwaysFilter, f.NeverFilter, f.PresentFilter):
         return
     if type(node) is f.NotFilter:
-        _validate(node.filter, ancestors + (id(node),))
+        _validate(node.filter, memo, ancestors + (id(node),))
     elif isinstance(node, f.ArrayFilter) and type(node) in (
         f.AllFilter,
         f.AnyFilter,
@@ -44,25 +62,27 @@ def _validate(node: f.Filter, ancestors: tuple[int, ...] = ()) -> None:
         f.BetweenFilter,
     ):
         for part in node.filters:
-            _validate(part, ancestors + (id(node),))
+            _validate(part, memo, ancestors + (id(node),))
     elif isinstance(node, f.ComparisonFilter) and type(node) in (
         f.EqualsFilter,
         f.NotEqualsFilter,
         f.IsNoneFilter,
         f.IsNotNoneFilter,
         f.InFilter,
+        f.LikeFilter,
+        f.RegexFilter,
+        f.ContainsFilter,
+        f.ContainsAnyFilter,
+        f.ContainsAllFilter,
         f.LessFilter,
         f.LessEqualsFilter,
         f.GreaterFilter,
         f.GreaterEqualsFilter,
     ):
-        extractor = node.extractor
-        parts = extractor.extractors if type(extractor) is ChainedExtractor else [extractor]
-        for item in parts:
-            if type(item) is IdentityExtractor:
-                continue
-            if type(item) is not UniversalExtractor or item.params or "(" in item.name:
-                raise ValueError(f"Unsupported view extractor: {type(item).__name__}")
+        _validate_extractor(node.extractor)
+        if type(node) in (f.InFilter, f.ContainsAllFilter, f.ContainsAnyFilter) and isinstance(node.value, set):
+            # Copying a set again can reorder its JSON array between scan and subscription.
+            memo[id(node.value)] = deepcopy(list(node.value))
     else:
         raise ValueError(f"Unsupported view predicate: {type(node).__name__}")
 
@@ -96,8 +116,9 @@ class RepairQuery(Generic[K, V]):
         self._max_bytes = max_bytes
         self._reserve_pending = reserve_pending
         self._max_dirty_keys = max_dirty_keys
-        self._predicate = deepcopy(predicate)
-        _validate(self._predicate)
+        memo: dict[int, object] = {}
+        _validate(predicate, memo)
+        self._predicate = deepcopy(predicate, memo)
         self._encoded = self._serializer.serialize_control(self._predicate, query=True)
 
     @property

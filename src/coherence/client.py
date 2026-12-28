@@ -301,7 +301,7 @@ class NamedMap(abc.ABC, Generic[K, V]):
     ) -> CacheView[K, V]:
         """Open a read-only local view after subscribing and reconciling all matching entries.
 
-        Use a deterministic value filter. max_entries and max_bytes bound the complete
+        Use a deterministic key or value filter. max_entries and max_bytes bound the complete
         result. max_dirty_keys and max_pending_bytes bound work queued for repair.
         Recovery has one deadline across all attempts. A positive verify_interval_seconds
         enables periodic reloads, which temporarily suspend reads. Zero disables them.
