@@ -47,6 +47,19 @@ def packed(*numbers: int) -> bytes:
         bytes.fromhex("5845018000000000000000"),  # negative zero
         # Java char[] is a sequence of UTF-16 code units, even when unpaired.
         bytes.fromhex("584d09007fc280dfbfe0a080efbfbfeda0b4edb49eeda080"),
+    ],
+)
+def test_typed_and_opaque(value: bytes) -> None:
+    frame = b"\x15" + value
+    assert bytes(PofFrame(frame)) == frame
+    codec = PofSerializer()
+    assert codec.serialize(codec.deserialize(frame)) == frame
+    edit_future_record(PREFIX + value + b"\x40")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
         packed(-16, 2000, 2, 29),
         packed(-17, 0, -11),
         packed(-18, 23, 59, 60, 0, 0),  # leap second

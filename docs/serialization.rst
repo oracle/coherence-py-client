@@ -67,12 +67,20 @@ Supported wire values
   ``pof.Binary(b"abc")`` for Java Binary and ``pof.Octet(255)`` for one
   unsigned byte. The same bytes in a Binary and a byte array have different
   wire types.
-* Signed ``Int16``, ``Int32`` and ``Int64``, plus IEEE 754 ``Float32`` and
+* Signed ``Int16``, ``Int32``, ``Int64`` and ``BigInteger``, plus IEEE 754 ``Float32`` and
   ``Float64``. Float32 rounds to binary32. Use these wrappers for numbers,
   including keys and nested values. Bare Python integers and floats are
   rejected because the Java width would be ambiguous.
-* ``pof.Int32Array((1, 2))`` for a Java int array, lists and dictionaries with hashable keys. Use scalar keys
-  for interoperability. Map iteration order affects the encoded bytes.
+* ``BigInteger`` accepts a Python integer in the signed 128-bit range.
+  ``BigInteger(1)`` and ``Int64(1)`` identify different Java cache entries.
+* ``BooleanArray``, ``CharArray``, ``Int16Array``, ``Int32Array``, ``Int64Array``,
+  ``Float32Array`` and ``Float64Array`` hold tuples of native Python elements.
+  ``CharArray`` uses integers from 0 through 65535 for individual UTF-16 code
+  units, including unpaired surrogates. Float arrays accept Python floats
+  and preserve signed zero. Use ``bytes`` for a Java byte array. Arrays
+  cannot be used as cache keys.
+* Lists and dictionaries with hashable keys. Use scalar keys for
+  interoperability. Map iteration order affects the encoded bytes.
 * Indexed ``UserType`` records with a type ID, a version and strictly increasing
   property indexes. Without a context, records remain data. The client never
   imports a class named in the payload. For example, the Java interoperability fixture uses
@@ -81,13 +89,14 @@ Supported wire values
   collections, NaN and infinities retain their ``pof.Compact`` representation.
   A compact constant cannot identify the boxed numeric width of a cache key.
 
-For example, a list can contain both a Long and a Java int array.
+For example, these values keep the original Java types in a list or in
+registered properties using ``write_object`` and ``read_object``.
 
 .. code-block:: python
 
-    from coherence.pof import Int32Array, Int64
+    from coherence.pof import BigInteger, CharArray, Int64Array
 
-    values = [Int64(42), Int32Array((1, 2, 3))]
+    values = [BigInteger(2**91), Int64Array((1, 2**53 + 1)), CharArray((65, 0x20AC))]
 
 The codec limits each raw root to 16 MiB, 100,000 values and 64 levels below
 the root. A missing entry and a serialized null can both return ``None``.
@@ -132,11 +141,9 @@ logical byte array. Frames cannot be used as keys or JSON values.
 Frames can also preserve these values, including in unread trailing
 properties of a portable record.
 
-* Java object arrays and uniform boolean, short, long, float, double and
-  character arrays. Java ``char[]`` contains individual UTF-16 code units,
-  including unpaired surrogates. A standalone character still requires
-  one BMP Unicode scalar.
-* Signed 128-bit integers and decimal32, decimal64 and decimal128 values.
+* Java object arrays and individual characters. A standalone character
+  requires one BMP Unicode scalar.
+* Decimal32, decimal64 and decimal128 values.
   Validation checks precision and scale without converting to a float.
 * POF dates, times, timestamps, year-month, time and day-time intervals.
 * Sparse arrays with tagged values and strictly increasing indexes. The

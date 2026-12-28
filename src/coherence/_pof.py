@@ -16,7 +16,7 @@ import calendar
 import math
 import struct
 from dataclasses import dataclass, field
-from typing import ClassVar, Iterator
+from typing import ClassVar, Iterator, Self
 
 _MARKER = b"\x15"
 _MAX_INDEX = 0x7FFFFFFE  # Java reserves Integer.MAX_VALUE for the end of a record.
@@ -72,6 +72,13 @@ class Int64:
 
 
 @dataclass(frozen=True, slots=True)
+class BigInteger:
+    """Java BigInteger represented by a signed, packed POF int128."""
+
+    value: int
+
+
+@dataclass(frozen=True, slots=True)
 class _Float:
     # Java boxed floats compare at their declared precision, distinguish the
     # signs of zero and treat NaN as equal to NaN. Use the same identity in maps.
@@ -120,9 +127,98 @@ class _RawArray:
     width: int
 
 
+class _PrimitiveArray:
+    __slots__ = ()
+    _tag: ClassVar[int]
+
+    def _check_size(self, values: tuple[object, ...]) -> None:
+        if type(values) is not tuple:
+            raise PofError("Expected a tuple of primitive values")
+        if len(values) > _MAX_VALUES:
+            raise LimitError("POF value limit exceeded")
+
+
 @dataclass(frozen=True, slots=True)
-class Int32Array:
+class BooleanArray(_PrimitiveArray):
+    _tag = _BOOLEAN
+    values: tuple[bool, ...]
+
+    def __post_init__(self) -> None:
+        self._check_size(self.values)
+        if any(type(value) is not bool for value in self.values):
+            raise PofError("Expected boolean array elements")
+
+
+@dataclass(frozen=True, slots=True)
+class _IntegerArray(_PrimitiveArray):
     values: tuple[int, ...]
+
+    def __post_init__(self) -> None:
+        self._check_size(self.values)
+
+
+class Int16Array(_IntegerArray):
+    __slots__ = ()
+    _tag = _INT16
+
+
+class Int32Array(_IntegerArray):
+    __slots__ = ()
+    _tag = _INT32
+
+
+class Int64Array(_IntegerArray):
+    __slots__ = ()
+    _tag = _INT64
+
+
+class CharArray(_IntegerArray):
+    """Java UTF-16 code units, including individual surrogate code units."""
+
+    __slots__ = ()
+    _tag = _CHAR
+
+
+@dataclass(frozen=True, slots=True)
+class _FloatArray(_PrimitiveArray):
+    values: tuple[float, ...] = field(compare=False)
+    _wire: bytes = field(init=False, repr=False)
+    _format: ClassVar[str]
+
+    def __post_init__(self) -> None:
+        self._check_size(self.values)
+        if any(type(value) is not float for value in self.values):
+            raise PofError("Expected floating-point array elements")
+        fmt = f">{len(self.values)}{self._format}"
+        try:
+            wire = struct.pack(fmt, *self.values)
+        except OverflowError as error:
+            raise PofError("Float out of range") from error
+        object.__setattr__(self, "_wire", wire)
+        object.__setattr__(self, "values", struct.unpack(fmt, wire))
+
+    @classmethod
+    def _from_wire(cls, count: int, wire: bytes) -> Self:
+        # Preserve NaN payloads even when Python widens a signaling float to a double.
+        result = object.__new__(cls)
+        object.__setattr__(result, "_wire", wire)
+        object.__setattr__(result, "values", struct.unpack(f">{count}{cls._format}", wire))
+        return result
+
+
+class Float32Array(_FloatArray):
+    __slots__ = ()
+    _tag = _FLOAT32
+    _format = "f"
+
+
+class Float64Array(_FloatArray):
+    __slots__ = ()
+    _tag = _FLOAT64
+    _format = "d"
+
+
+_INTEGER_ARRAYS = {_INT16: (Int16Array, 16), _INT32: (Int32Array, 32), _INT64: (Int64Array, 64)}
 
 
 @dataclass(frozen=True, slots=True)
@@ -181,6 +277,25 @@ class _Writer(_Budget):
         self.packed(len(data))
         self.append(data)
 
+    def uniform_array(self, array: BooleanArray | _IntegerArray | _FloatArray, depth: int) -> None:
+        self.packed(_UNIFORM_ARRAY)
+        self.packed(array._tag)
+        self.consume(depth + 1, len(array.values))
+        self.packed(len(array.values))
+        if isinstance(array, _FloatArray):
+            self.append(array._wire)
+        elif isinstance(array, BooleanArray):
+            self.append(bytes(array.values))
+        elif isinstance(array, CharArray):
+            for code in array.values:
+                if type(code) is not int or not 0 <= code <= 0xFFFF:
+                    raise PofError("Expected UTF-16 code unit")
+                self.append(chr(code).encode("utf-8", "surrogatepass"))
+        else:
+            bits = _INTEGER_ARRAYS[array._tag][1]
+            for number in array.values:
+                self.packed(number, bits)
+
     def compact(self, value: object) -> None:
         if type(value) is bool:
             self.packed(_TRUE if value else _FALSE)
@@ -211,6 +326,9 @@ class _Writer(_Budget):
         elif isinstance(value, Int64):
             self.packed(_INT64)
             self.packed(value.value, 64)
+        elif isinstance(value, BigInteger):
+            self.packed(_INT128)
+            self.packed(value.value, 128)
         elif isinstance(value, (Float32, Float64)):
             self.packed(_FLOAT32 if isinstance(value, Float32) else _FLOAT64)
             self.append(value._wire)
@@ -241,13 +359,8 @@ class _Writer(_Budget):
             self.packed(_OCTET)
             self.packed(count)
             self.append(value.data)
-        elif isinstance(value, Int32Array):
-            self.packed(_UNIFORM_ARRAY)
-            self.packed(_INT32)
-            self.consume(depth + 1, len(value.values))
-            self.packed(len(value.values))
-            for number in value.values:
-                self.packed(number)
+        elif isinstance(value, (BooleanArray, _IntegerArray, _FloatArray)):
+            self.uniform_array(value, depth)
         elif isinstance(value, list):
             self.packed(_COLLECTION)
             self.packed(len(value))
@@ -358,16 +471,15 @@ class _Reader(_Budget):
         if tag == _NULL:
             return None
         if tag == _BOOLEAN:
-            boolean = self.packed()
-            if boolean not in (0, 1):
-                raise PofError("Invalid POF boolean")
-            return bool(boolean)
+            return self._boolean()
         if tag == _INT16:
             return Int16(self.packed(16))
         if tag == _INT32:
             return Int32(self.packed())
         if tag == _INT64:
             return Int64(self.packed(64))
+        if tag == _INT128:
+            return BigInteger(self.packed(128))
         if tag == _FLOAT32:
             return Float32(struct.unpack(">f", self.take(4))[0])
         if tag == _FLOAT64:
@@ -417,14 +529,41 @@ class _Reader(_Budget):
             return Compact(Float64({_POS_INFINITY: math.inf, _NEG_INFINITY: -math.inf, _NAN: math.nan}[tag]))
         raise UnsupportedType(f"Unsupported POF type {tag}")
 
+    def _character(self, *, array: bool) -> str:
+        # Java char[] stores UTF-16 code units individually, even unpaired surrogates.
+        # A standalone character still requires one Unicode scalar in the BMP.
+        first = self.byte()
+        if 0x80 <= first < 0xC2 or first >= 0xF0:
+            raise PofError("Invalid POF character")
+        extra = 0 if first < 0x80 else 1 if first < 0xE0 else 2
+        try:
+            return (bytes([first]) + self.take(extra)).decode("utf-8", "surrogatepass" if array else "strict")
+        except UnicodeDecodeError as error:
+            raise PofError("Invalid POF character") from error
+
     def read_uniform_array(self, element_type: int, depth: int) -> object:
         if element_type == _OCTET:
             return self.take(self.packed())
-        if element_type == _INT32:
-            count = self.count()
-            self.consume(depth + 1, count)
-            return Int32Array(tuple(self.packed() for _ in range(count)))
+        count = self.count()
+        self.consume(depth + 1, count)
+        if element_type in _INTEGER_ARRAYS:
+            kind, bits = _INTEGER_ARRAYS[element_type]
+            return kind(tuple(self.packed(bits) for _ in range(count)))
+        if element_type == _BOOLEAN:
+            return BooleanArray(tuple(self._boolean() for _ in range(count)))
+        if element_type == _CHAR:
+            return CharArray(tuple(ord(self._character(array=True)) for _ in range(count)))
+        if element_type == _FLOAT32:
+            return Float32Array._from_wire(count, self.take(4 * count))
+        if element_type == _FLOAT64:
+            return Float64Array._from_wire(count, self.take(8 * count))
         raise UnsupportedType(f"Unsupported uniform array type {element_type}")
+
+    def _boolean(self) -> bool:
+        boolean = self.packed()
+        if boolean not in (0, 1):
+            raise PofError("Invalid POF boolean")
+        return bool(boolean)
 
     def read_record(self, type_id: int, version: int, depth: int) -> object:
         if type_id in (930, 935):
@@ -469,8 +608,6 @@ class _FrameReader(_Reader):
         # Keep intermediate map keys distinct from strings, numbers and collections.
         if tag == _ARRAY:
             return tuple(self.read(depth + 1) for _ in range(self.count()))
-        if tag == _INT128:
-            return tag, self.packed(128)
         if tag == _SPARSE_ARRAY:
             return self._sparse_array(depth)
         if tag in (_DATE, _YEAR_MONTH_INTERVAL, _TIME, _TIME_INTERVAL, _DATETIME, _DAY_TIME_INTERVAL):
@@ -482,36 +619,6 @@ class _FrameReader(_Reader):
         if tag == _CHAR:
             return tag, self._character(array=False)
         return super().read_value(tag, depth)
-
-    def _character(self, *, array: bool) -> str:
-        # Java char[] stores UTF-16 code units individually, even unpaired surrogates.
-        # A standalone character still requires one Unicode scalar in the BMP.
-        first = self.byte()
-        if 0x80 <= first < 0xC2 or first >= 0xF0:
-            raise PofError("Invalid POF character")
-        extra = 0 if first < 0x80 else 1 if first < 0xE0 else 2
-        try:
-            return (bytes([first]) + self.take(extra)).decode("utf-8", "surrogatepass" if array else "strict")
-        except UnicodeDecodeError as error:
-            raise PofError("Invalid POF character") from error
-
-    def read_uniform_array(self, element_type: int, depth: int) -> object:
-        if element_type not in (_BOOLEAN, _INT16, _INT64, _FLOAT32, _FLOAT64, _CHAR):
-            return super().read_uniform_array(element_type, depth)
-
-        start = self.pos
-        count = self.count()
-        self.consume(depth + 1, count)
-        if element_type in (_FLOAT32, _FLOAT64):
-            # No conversion or normalization of IEEE payloads.
-            self.take(count * (4 if element_type == _FLOAT32 else 8))
-        elif element_type == _CHAR:
-            for _ in range(count):
-                self._character(array=True)
-        else:
-            for _ in range(count):
-                self.read_value(element_type, depth + 1)
-        return _UNIFORM_ARRAY, element_type, self.data[start : self.pos]
 
     def _sparse_array(self, depth: int) -> tuple[int, bytes]:
         # Java LongArray writes a logical length, then indexed values up to -1.

@@ -10,14 +10,21 @@ from dataclasses import dataclass, is_dataclass, replace
 from typing import Any, Callable, Self, TypeVar, cast
 
 from . import _pof
+from ._pof import BigInteger as BigInteger
 from ._pof import Binary as Binary
+from ._pof import BooleanArray as BooleanArray
+from ._pof import CharArray as CharArray
 from ._pof import Compact as Compact
 from ._pof import Float32 as Float32
+from ._pof import Float32Array as Float32Array
 from ._pof import Float64 as Float64
+from ._pof import Float64Array as Float64Array
 from ._pof import Int16 as Int16
+from ._pof import Int16Array as Int16Array
 from ._pof import Int32 as Int32
 from ._pof import Int32Array as Int32Array
 from ._pof import Int64 as Int64
+from ._pof import Int64Array as Int64Array
 from ._pof import Octet as Octet
 from ._pof import PofError as PofError
 from ._pof import UnsupportedType as UnsupportedType
@@ -40,6 +47,13 @@ _NATIVE = (
     Octet,
     Binary,
     Int32Array,
+    BigInteger,
+    BooleanArray,
+    CharArray,
+    Int16Array,
+    Int64Array,
+    Float32Array,
+    Float64Array,
     Compact,
 )
 
