@@ -12,9 +12,11 @@ import pytest
 import pytest_asyncio
 from pymitter import EventEmitter
 
-from coherence import CacheView, Filters, NamedMap, ViewStatus, request_timeout
+from coherence import CacheView, Extractors, Filters, NamedMap, ViewStatus, request_timeout
 from coherence.event import MapLifecycleEvent
+from coherence.filter import MapEventFilter
 from coherence.proxy_service_messages_v1_pb2 import ProxyResponse
+from coherence.serialization import JSONSerializer, PofSerializer, Serializer
 from tests.unit.test_repair import Transport
 from tests.unit.test_subscriptions import Wire
 
@@ -22,8 +24,8 @@ pytestmark = pytest.mark.asyncio
 
 
 class Source:
-    def __init__(self, version: int):
-        self.events = Wire(version)
+    def __init__(self, version: int, serializer: Serializer | None = None):
+        self.events = Wire(version, serializer)
         self.manager = self.events.manager
         self.manager._emitter = EventEmitter()
         self.rows = Transport(version, self.events.serializer)
@@ -693,3 +695,64 @@ async def test_batch_at_capacity_counts_removals_before_insertions(source: Sourc
     assert view.metrics.resident_bytes == 6
     assert view.metrics.resync_count == 0
     await source.close_view(view)
+
+
+@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.parametrize("serializer", [JSONSerializer(), PofSerializer()])
+async def test_frozen_predicate_on_every_request(version: int, serializer: Serializer) -> None:
+    source = Source(version, serializer)
+    terms = {str(i) for i in range(64)}
+    clauses = [
+        Filters.like(Extractors.key(), "a!_%", "!", True),
+        Filters.regex("name", "A.*"),
+        Filters.present(),
+        Filters.contains("tags", "1"),
+        Filters.contains_any("tags", terms),
+        Filters.contains_all("tags", terms),
+    ]
+    if version == 0:
+        await source.events.change(source.manager._ensure_stream())
+    if serializer.format == "pof":
+        clauses.append(Filters.equals(Extractors.pof(0, str), "Ada"))
+    predicate = Filters.any(clauses)
+    encode = serializer.serialize_control
+    subscriptions = [encode(MapEventFilter(mask, predicate)) for mask in (0x14, 0x29)]
+    scan = encode(predicate, query=True)
+    restricted = encode(Filters.for_keys(predicate, ["a"]), query=True)
+    try:
+        opening = asyncio.create_task(NamedMap.view(source.cache, predicate))
+        for index, expected in enumerate(subscriptions):
+            request = await source.events.next()
+            assert request.lite == (index == 0)
+            assert request.filter == expected
+            # Mutate both the filter tree and a shared operand before acknowledging the first request.
+            clauses.clear()
+            terms.clear()
+            source.ids.append(request.filterId)
+            source.events.respond(request)
+        await source.query()
+        assert source.rows.filters == [scan]
+        await source.events.event(source.ids[1])
+        await asyncio.sleep(0)
+        source.rows.finish()
+        await source.query()
+        assert source.rows.filters == [scan, restricted]
+        source.rows.finish()
+        await source.close_view(await opening)
+        source.check_idle()
+    finally:
+        await source.events.close()
+
+
+async def test_invalid_nested_view_rejected_before_subscribing(source: Source) -> None:
+    for invalid in (
+        Filters.event(Filters.present()),
+        Filters.for_keys(Filters.present(), ["a"]),
+        Filters.regex(Extractors.key("user.run()"), ".*"),
+    ):
+        with pytest.raises(ValueError, match="Unsupported view"):
+            await NamedMap.view(source.cache, Filters.any([Filters.present(), invalid]))
+    with pytest.raises(TypeError, match="requires a POF session"):
+        await NamedMap.view(source.cache, Filters.equals(Extractors.pof(0, str), "Ada"))
+    assert not source.rows.filters
+    source.check_idle()

@@ -48,6 +48,7 @@ from tests.query_controls import query_filters
 from tests.repair_queries import repair_queries
 from tests.unit.pof_manifest import load_manifest
 from tests.vector_controls import vector_controls
+from tests.view_predicates import view_predicates
 from tests.view_recovery import periodic_and_session_close, view_recovery
 
 
@@ -668,6 +669,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(subscription_recovery(session, writer, service))
                                 runner.run(repair_queries(session, writer, service))
                                 runner.run(cache_views(session, writer, service))
+                                runner.run(view_predicates(session, writer, service))
                                 for near in (False, True):
                                     runner.run(overlap(session, writer, service, near, core))
                                 runner.run(view_recovery(session, writer, service))

@@ -106,10 +106,24 @@ cache. In this example the cache contains integer values serialized as JSON.
         for entry in await view.snapshot():
             print(entry.key, entry.value)
 
-The predicate is copied when the view opens. Use deterministic value filters
-such as comparisons, combinations of comparisons or ``Filters.always()``.
-Event, key-set and paging filters are unsupported. With POF, use the same
-typed operands as in a backing query.
+The view copies its predicate when it opens. The initial query, both event
+subscriptions and subsequent repairs use that same predicate. You can
+combine comparisons with ``like``, ``regex``, ``present``, ``contains``,
+``contains_any`` and ``contains_all``. For example, this view selects keys
+starting with ``order_``, treating the underscore as a literal.
+
+.. code-block:: python
+
+    predicate = Filters.like(Extractors.key(), "order!_%", escape="!")
+    async with await cache.view(predicate) as orders:
+        print(await orders.size())
+
+Use identity, property or chained property extractors on values or keys.
+POF paths on the value or key require a POF session and POF storage.
+For example, use ``Extractors.pof(1, pof.Int64).from_key()`` to compare a
+Long property of a portable key. Use the same typed operands as in a
+backing query. Method calls, arbitrary predicates, event filters, key-set
+restrictions and paging filters cannot be used as view predicates.
 
 Opening waits for the removal and upsert subscriptions, a full server query
 and any rechecks needed for keys that changed during loading. The request
