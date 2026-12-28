@@ -23,7 +23,7 @@ from coherence.comparator import SafeComparator
 from coherence.event import MapEvent, MapListener
 from coherence.filter import MapEventFilter
 from coherence.serialization import proxy
-from tests import pof_frames
+from tests import pof_evolution, pof_frames
 from tests.aggregation_controls import aggregation_controls
 from tests.cache_views import cache_views
 from tests.conformance import matrix
@@ -485,6 +485,8 @@ def run(fixtures: Path, classpath: Path) -> None:
             ),
         ]
         cp = s2.compile_fixture(deps, temp, extra)
+        edited = [pof_evolution.edit_account(suffix).hex() for suffix in pof_evolution.SUFFIXES]
+        subprocess.run(["java", "-cp", cp, "grpc.client.interop.EvolutionFixtures", *edited], check=True, timeout=60)
         verify_controls(
             subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ControlFixtures"], text=True, timeout=60)
         )

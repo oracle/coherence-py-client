@@ -12,6 +12,7 @@ from coherence import Options, Session
 from coherence import _pof as wire
 from coherence.pof import Evolvable, PofContext, PofError, PofReader, PofWriter, UnsupportedType
 from coherence.serialization import PofSerializer
+from tests.pof_evolution import SUFFIXES, edit_account
 from tests.pof_types import (
     Account,
     Key,
@@ -244,3 +245,64 @@ def test_boxed_properties_and_nested_layout() -> None:
         unsupported.serialize(Envelope(Account("Ada", 42), None))
     with pytest.raises(UnsupportedType, match="@PortableType"):
         unsupported.deserialize(wire.encode(wire.UserType(10003, 0, ((10002, wire.decode(V2)),))))
+
+
+@pytest.mark.parametrize("suffix", SUFFIXES)
+def test_opaque_future_properties(suffix: str) -> None:
+    edit_account(suffix)
+
+
+@pytest.mark.parametrize("suffix", ["025f00", "025e00", "0242010261", "024e05ff", "03610261"])
+def test_invalid_future_properties(suffix: str) -> None:
+    with pytest.raises(PofError):
+        PofSerializer(old_context()).deserialize(bytes.fromhex("15929c0103004e03416461" + suffix + "40"))
+
+
+def test_opaque_suffix_uses_no_application_readers() -> None:
+    class Future:
+        pass
+
+    def unexpected(reader: PofReader) -> Future:
+        raise AssertionError("Unread properties must not invoke registered readers")
+
+    native = PofSerializer(old_context().register(10003, Future, read=unexpected, write=lambda w, v: None))
+    # The following element belongs to the parent, outside the Account suffix.
+    frame = bytes.fromhex("155502929c0103004e0341646101422a03939c0100004160404061")
+    values = native.deserialize(frame)
+    assert values[0] == Account("Ada", 42)
+    assert native.serialize(values) == frame
+
+    def read_nested(r: PofReader) -> Account:
+        account = read_account(r)
+        r.read_object(3, Future)
+        return account
+
+    requires_nested = PofSerializer(PofContext().register(10002, Account, read=read_nested, write=write_account))
+    with pytest.raises(UnsupportedType, match="10003"):
+        requires_nested.deserialize(frame)
+
+
+def test_future_data_shares_parent_limits(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Account + owner + array + char + decimal. The zero balance was omitted.
+    frame = bytes.fromhex("15929c0103004e034164610357024d6147a2130240")
+    native = PofSerializer(old_context())
+    account = native.deserialize(frame)
+    assert account == Account("Ada", 0)
+    edited = account.with_changes(balance=43)
+    for name, limit in [("_MAX_VALUES", 5), ("_MAX_BYTES", len(frame) - 1)]:
+        with monkeypatch.context() as limits:
+            limits.setattr(wire, name, limit)
+            assert native.serialize(native.deserialize(frame)) == frame
+            with pytest.raises(wire.LimitError):
+                native.serialize(edited)
+            limits.setattr(wire, name, limit - 1)
+            with pytest.raises(wire.LimitError):
+                native.deserialize(frame)
+
+    nested = native.serialize([account])
+    monkeypatch.setattr(wire, "_MAX_DEPTH", 2)
+    assert native.serialize(native.deserialize(frame)) == frame
+    with pytest.raises(wire.LimitError):
+        native.serialize([account])
+    with pytest.raises(wire.LimitError):
+        native.deserialize(nested)

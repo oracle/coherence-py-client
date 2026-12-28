@@ -141,9 +141,12 @@ class PofReader(_Properties):
         self.version = version
         self._fields = fields
 
+    def _field(self, index: int) -> tuple[object, int] | None:
+        return self._fields.pop(index, None)
+
     def _read(self, index: int, kind: type[Any], default: object, boxed: bool = False) -> Any:
         self._claim(index, kind, boxed)
-        field = self._fields.pop(index, None)
+        field = self._field(index)
         if field is None:
             return default
         value = field[0]
@@ -305,32 +308,61 @@ class _ObjectReader(_ValueReader):
         item = self._context._by_id.get(type_id)
         if item is None:
             raise UnsupportedType(f"Unregistered POF type ID {type_id}")
-        fields = {}
-        for index, value, start in self.properties(depth):
-            nested = self._context._by_class.get(type(value))
-            if nested is not None and index == nested.type_id:
-                raise UnsupportedType("Nested Java @PortableType layouts are unsupported")
-            fields[index] = (value, start)
-
-        reader = PofReader(version, fields)
+        reader = _RecordReader(version, self, depth)
         result = item.read(reader)
         if type(result) is not item.cls:
             raise PofError(f"Reader for {type_id} must return {item.cls.__name__}")
-        # Only an append-only suffix is safe to pass through a classic POF writer.
-        remainder = b""
-        if fields:
-            first = next(iter(fields))
-            if first <= reader._last:
-                raise PofError(f"Reader skipped property {first} before a known property")
-            remainder = self.data[fields[first][1] : self.pos]
+        remainder = reader.finish()
         if isinstance(result, Evolvable):
             if hasattr(result, "_pof_state"):
                 raise PofError("Reader must return a fresh Evolvable instance")
             state = _State(item, version, tuple(reader._schema), remainder)
             object.__setattr__(result, "_pof_state", state)
-        elif fields or version > item.version:
+        elif remainder or version > item.version:
             raise PofError(f"{item.cls.__name__} must be Evolvable to preserve future data")
         return result
+
+
+class _RecordReader(PofReader):
+    """Decode only the properties selected by the registered reader."""
+
+    def __init__(self, version: int, source: _ObjectReader, depth: int):
+        super().__init__(version, {})
+        self._source = source
+        self._depth = depth
+        self._indexes = source.property_indexes()
+        self._current = next(self._indexes, None)
+
+    def _field(self, index: int) -> tuple[object, int] | None:
+        if self._current is None or self._current[0] > index:
+            return None
+        current, start = self._current
+        if current < index:
+            raise PofError(f"Reader skipped property {current} before a known property")
+        value = self._source.read(self._depth + 1)
+        nested = self._source._context._by_class.get(type(value))
+        if nested is not None and index == nested.type_id:
+            raise UnsupportedType("Nested Java @PortableType layouts are unsupported")
+        self._current = next(self._indexes, None)
+        return value, start
+
+    def finish(self) -> bytes:
+        if self._current is None:
+            return b""
+        first, start = self._current
+        if first <= self._last:
+            raise PofError(f"Reader skipped property {first} before a known property")
+        # Scan the unread suffix with the same structural rules as PofFrame.
+        # It shares the enclosing record's budget and ends at its own terminator.
+        source = self._source
+        tail = _pof._FrameReader(source.data, framed=source.framed)
+        tail.pos, tail.remaining = start, source.remaining
+        for index, value, _ in tail.properties(self._depth):
+            if isinstance(value, UserType) and index == value.type_id:
+                raise UnsupportedType("Nested Java @PortableType layouts are unsupported")
+        source.pos, source.remaining = tail.pos, tail.remaining
+        self._current = None
+        return source.data[start : source.pos]
 
 
 class _ValueWriter(_pof._Writer):
@@ -377,10 +409,12 @@ class _ObjectWriter(_ValueWriter):
         else:
             # The retained bytes include the terminator. Charge the original
             # properties against the new parent depth and remaining value budget.
-            tail = _pof._Reader(state.remainder, framed=False)
+            tail = _pof._FrameReader(state.remainder, framed=False)
             tail.remaining = self.remaining
             for index, _, _ in tail.properties(depth):
                 if index <= writer._last:
                     raise PofError("Cannot overwrite retained properties")
+            if tail.pos != len(state.remainder):
+                raise PofError("Trailing data after retained properties")
             self.remaining = tail.remaining
             self.append(state.remainder)

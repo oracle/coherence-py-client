@@ -316,8 +316,11 @@ Schema evolution
 Add new properties after existing ones. A reader can inspect ``reader.version``.
 An ``Evolvable`` instance stores its ``data_version`` and the original bytes
 of unread trailing properties outside the application fields. Writing uses
-the greater of the incoming and registered version. All fields, even unread
-ones, must use supported wire types and registered nested mappings.
+the greater of the incoming and registered version. The client validates
+unread trailing properties using the same wire types and limits as
+``PofFrame``. An older reader can preserve a nested type in that suffix
+without registering it or invoking its reader. Reading that property
+explicitly still requires a compatible typed binding.
 
 Edit the instance in place or call ``with_changes`` on a dataclass. Creating a
 new instance, using ``dataclasses.replace`` directly or making a generic copy

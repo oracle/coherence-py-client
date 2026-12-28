@@ -441,7 +441,11 @@ class _Reader(_Budget):
         return UserType(type_id, version, fields)
 
     def properties(self, depth: int) -> Iterator[tuple[int, object, int]]:
-        """Yield validated properties with byte offsets for retaining an unread suffix."""
+        for index, start in self.property_indexes():
+            yield index, self.read(depth + 1), start
+
+    def property_indexes(self) -> Iterator[tuple[int, int]]:
+        """Yield each index and its offset. Consume its value before advancing."""
         previous = -1
         while True:
             start = self.pos
@@ -450,7 +454,7 @@ class _Reader(_Budget):
                 return
             if index > _MAX_INDEX or index <= previous:
                 raise PofError("Property indexes must be nonnegative and strictly increasing")
-            yield index, self.read(depth + 1), start
+            yield index, start
             previous = index
 
 
