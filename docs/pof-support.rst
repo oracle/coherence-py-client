@@ -57,6 +57,57 @@ Use a sequence of extractors in ``MultiExtractor`` for nested properties.
 Parameterized universal extractors and ``PredicateFilter`` (including Python
 callbacks) are rejected locally. Server method policies still apply.
 
+Keys and binary property paths
+------------------------------
+
+Use ``Extractors.key()`` for the whole key or ``Extractors.key("tenant")``
+for a property on the materialized key. Both JSON and POF sessions support
+these key extractors on POF and Java storage.
+
+For direct access to an indexed field, use a POF session and a cache with
+POF storage. In the Account fixture, property 1 holds a Java Long balance.
+The composite key also has a Long at index 1. This example reads both
+fields and updates the balance while preserving the other properties.
+
+.. code-block:: python
+
+    from coherence import Extractors, Processors
+    from coherence.extractor import MultiExtractor, PofUpdater
+    from coherence.pof import Int64
+
+    balance = Extractors.pof(1, Int64)
+    key_id = Extractors.pof(1, Int64).from_key()
+    fields = MultiExtractor([key_id, balance])
+    values = await cache.invoke(key, Processors.extract(fields))
+    changed = await cache.invoke(key, Processors.update(PofUpdater(1), Int64(43)))
+
+Pass a single index or a sequence of 1 to 64 indexes, each from 0 through
+2147483646. For a list of Accounts, ``[0, 1]`` selects the first Account's
+balance. ``Extractors.key(balance)`` and ``balance.from_key()`` both target the
+binary key directly. A key delegate and later steps in a chain operate on
+materialized objects, so a binary path must have access to the original entry.
+
+Specify ``str``, ``bool`` or one of ``Int16``, ``Int32``, ``Int64``, ``Float32``,
+``Float64``, ``Octet`` and ``Binary`` from ``coherence.pof`` for the expected
+result. A compact 1 reads as ``Int32(1)`` by default and ``Int64(1)`` with
+the Long hint. A missing property reads as ``None`` without a hint and
+``Int32(0)`` with the Integer hint. Extracting the balance of a missing
+entry returns ``None``. JSON sessions reject binary paths locally. A POF
+session against Java storage reports the server error.
+
+Both protocols were tested on the five gRPC release lines above, including
+27.01-SNAPSHOT build 69. The 31 supplemental
+`Java path fixtures <https://github.com/oracle/coherence-js-client/blob/84abcb3f864aef64305e69a169447e4a1b872b6e/test/pof/PathFixtures.java>`_
+are shared with the JS client. The interop suite regenerates them and
+checks the output against ``tests/fixtures/pof/PathFixtures.hex``. To reproduce
+with a Coherence classpath in ``CP`` and an empty output directory in ``OUT``,
+run the following from the repository root.
+
+.. code-block:: bash
+
+    javac -proc:none -cp "$CP" -d "$OUT" tests/fixtures/pof/PathFixtures.java
+    java -cp "$OUT:$CP" grpc.client.interop.PathFixtures | cmp - tests/fixtures/pof/PathFixtures.hex
+
 Result and control limits
 -------------------------
 

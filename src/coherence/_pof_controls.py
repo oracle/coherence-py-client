@@ -19,19 +19,34 @@ from . import processor as p
 from .aggregator import CountAggregator, EntryAggregator
 from .comparator import Comparator, ExtractorComparator, InverseComparator, SafeComparator
 from .extractor import (
+    _POF_RESULT_TYPES,
     ChainedExtractor,
     CompositeUpdater,
     IdentityExtractor,
+    KeyExtractor,
     MultiExtractor,
+    PofExtractor,
+    PofUpdater,
     UniversalExtractor,
     UniversalUpdater,
     ValueExtractor,
+    _require_materialized,
+    _SimplePofPath,
 )
 from .pof import PofContext, _ObjectReader, _ObjectWriter
 from .processor import EntryProcessor, ExtractorProcessor
 from .serialization import PofSerializer
 
-_CONTROLS = (f.Filter, ValueExtractor, Comparator, EntryAggregator, EntryProcessor, ai.BinaryQuantIndex)
+_CONTROLS = (
+    f.Filter,
+    ValueExtractor,
+    _SimplePofPath,
+    PofUpdater,
+    Comparator,
+    EntryAggregator,
+    EntryProcessor,
+    ai.BinaryQuantIndex,
+)
 _EMPTY: dict[type[Any], int] = {
     IdentityExtractor: 52,
     f.AlwaysFilter: 61,
@@ -199,7 +214,7 @@ def _processor(value: Any) -> wire.UserType:
     if cls is p.VersionedPutAll:
         return _with_flags(102, [_Entries(value.entries, True)], value.allowInsert, value.return_current)
     if cls is p.UpdaterProcessor:
-        if type(value.updater) not in (UniversalUpdater, CompositeUpdater):
+        if type(value.updater) not in (UniversalUpdater, CompositeUpdater, PofUpdater):
             raise wire.UnsupportedType("Unsupported POF updater")
         return _record(100, value.updater, _Operand(value.value))
     if cls in (p.NumberIncrementor, p.NumberMultiplier):
@@ -274,6 +289,19 @@ def _control(value: Any, query: bool) -> wire.UserType:
             raise ValueError("Invalid MapEventFilter mask")
         # The first property retains its explicit type even for a small mask.
         return _record(79, wire.Int32(value.mask), value.filter)
+    if cls is _SimplePofPath:
+        return _record(140, wire.Int32Array(value.indexes))
+    if cls is PofExtractor:
+        # Java stores the expected POF type as a Long offset from T_UNKNOWN (-65).
+        target = wire.Int32(1 if value.target == "key" else 0)
+        if value.result_type is None:
+            return _record(58, target, value.navigator)
+        return _record(58, target, value.navigator, wire.Int64(65 + _POF_RESULT_TYPES[value.result_type]))
+    if cls is PofUpdater:
+        return _record(59, value.navigator)
+    if cls is KeyExtractor:
+        _require_materialized(value.extractor)
+        return _record(53, value.extractor)
     if cls is UniversalExtractor:
         if value.params:
             raise wire.UnsupportedType("Unsupported POF UniversalExtractor with parameters")
@@ -283,6 +311,9 @@ def _control(value: Any, query: bool) -> wire.UserType:
     if cls in (ChainedExtractor, MultiExtractor):
         if not value.extractors or not all(isinstance(e, ValueExtractor) for e in value.extractors):
             raise wire.UnsupportedType(f"{cls.__name__} requires one or more extractors")
+        if cls is ChainedExtractor:
+            for step in value.extractors[1:]:
+                _require_materialized(step)
         return _record(50 if cls is ChainedExtractor else 54, _ObjectArray(value.extractors))
     if cls is ExtractorProcessor:
         return _record(95, value.extractor)
