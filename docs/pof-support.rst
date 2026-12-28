@@ -108,6 +108,13 @@ run the following from the repository root.
     javac -proc:none -cp "$CP" -d "$OUT" tests/fixtures/pof/PathFixtures.java
     java -cp "$OUT:$CP" grpc.client.interop.PathFixtures | cmp - tests/fixtures/pof/PathFixtures.hex
 
+The nine supplemental
+`Java comparator fixtures <https://github.com/oracle/coherence-js-client/blob/efae14cfc366fe8e8cd0bc9081b38365fd058dec/test/pof/ComparatorFixtures.java>`_
+from JS complement the five comparators in ``ControlFixtures.java``. The same
+interop suite checks the Java bytes on every line. For sorted queries,
+the suite checks the proxy JAR for the sorting fix before asserting signed
+and duplicate values, null placement and Account ordering with ties.
+
 Result and control limits
 -------------------------
 
@@ -190,8 +197,9 @@ Result and control limits
   property extraction, and v1 may return unsorted rows on matching POF
   storage. Deploy a server containing the
   `Java sorting fix <https://github.com/oracle/coherence/issues/228#issuecomment-8105830584>`_
-  before relying on order. Build 66 predates it. The client preserves the
-  returned order and cannot detect a silently unordered result.
+  before relying on order. Build 66 predates it. Build 69 passed the extended
+  ordering checks on v0 and v1 with both storage formats. The client preserves
+  the returned order and cannot detect a silently unordered result.
 * ``Filters.for_keys`` is valid only as the outer query filter.
   ``MapEventFilter`` is for subscriptions. In a continuous view the predicate
   is the underlying membership condition. The view constructs both event

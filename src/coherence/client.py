@@ -668,18 +668,13 @@ class NamedMap(abc.ABC, Generic[K, V]):
         self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None, by_page: bool = False
     ) -> AsyncIterator[V]:
         """
-        Return a Set of the values contained in this map that satisfy the criteria expressed by the filter.
-        If no filter or comparator is specified, it returns a Set view of the values contained in this map.The
-        collection is backed by the map, so changes to the map are reflected in the collection, and vice versa. If
-        the map is modified while an iteration over the collection is in progress (except through the iterator's own
-        `remove` operation), the results of the iteration are undefined.
+        Stream matching values in the order returned by the server, including duplicates.
 
-        :param filter: the Filter object representing the criteria that the entries of this map should satisfy
-        :param comparator:  the Comparator object which imposes an ordering on entries in the resulting set; or null
-         if the entries' natural ordering should be used
-        :param by_page: returns the keys in pages (transparently to the caller).  This option is only valid
-         if no filter or comparator is provided.
-        :return: an AsyncIterator of MapEntry instances resolving to the values that satisfy the specified criteria
+        :param filter: select matching entries. Use ``Filters.always()`` to order all values.
+        :param comparator: request server-side ordering. Requires a filter. Without a comparator
+         no ordering is guaranteed.
+        :param by_page: return values in pages when both filter and comparator are omitted.
+        :return: an async iterator over matching values
         """
 
     @abc.abstractmethod
@@ -699,15 +694,13 @@ class NamedMap(abc.ABC, Generic[K, V]):
         self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None, by_page: bool = False
     ) -> AsyncIterator[MapEntry[K, V]]:
         """
-        Return a set view of the entries contained in this map that satisfy the criteria expressed by the filter.
-        Each element in the returned set is a :class:`coherence.client.MapEntry`.
+        Stream matching entries in the order returned by the server.
 
-        :param filter: the Filter object representing the criteria that the entries of this map should satisfy
-        :param comparator: the Comparator object which imposes an ordering on entries in the resulting set; or `None`
-         if the entries' values natural ordering should be used
-        :param by_page: returns the keys in pages (transparently to the caller).  This option is only valid
-         if no filter or comparator is provided.
-        :return: an AsyncIterator of MapEntry instances that satisfy the specified criteria
+        :param filter: select matching entries. Use ``Filters.always()`` to order all entries.
+        :param comparator: request server-side ordering by value. Requires a filter. Without a
+         comparator no ordering is guaranteed.
+        :param by_page: return entries in pages when both filter and comparator are omitted.
+        :return: an async iterator over matching :class:`coherence.client.MapEntry` instances
         """
 
     @abc.abstractmethod
@@ -720,11 +713,9 @@ class NamedMap(abc.ABC, Generic[K, V]):
         :param extractor: The :class:`coherence.extractor.ValueExtractor` object that is used to extract
                    an indexable Object from a value stored in the
                    indexed Map. Must not be 'None'.
-        :param ordered: true if the contents of the indexed information
-                   should be ordered false otherwise.
-        :param comparator: The :class:`coherence.comparator.Comparator` object which imposes an ordering
-                   on entries in the indexed map or None if the
-                   entries' values natural ordering should be used.
+        :param ordered: set to ``True`` to build an ordered index.
+        :param comparator: order the extracted index values. An ordered index uses natural
+         ordering when the comparator is omitted.
         """
 
     @abc.abstractmethod

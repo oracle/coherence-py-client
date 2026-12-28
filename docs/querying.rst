@@ -38,6 +38,41 @@ each endpoint whose flag was omitted. To preserve the previous open range,
 use ``Filters.between("age", 17, 21, False, False)``. For ages 17 through 20,
 use ``Filters.between("age", 17, 21, include_upper_bound=False)``.
 
+Ordering query results
+----------------------
+
+Pass a comparator to ``entries()`` or ``values()`` with a filter. Use
+``Filters.always()`` to include every row. This example orders accounts
+by increasing balance, breaking ties by owner in reverse order.
+
+.. code-block:: python
+
+    from coherence import Filters
+    from coherence.comparator import ChainedComparator, ExtractorComparator, InverseComparator
+
+    order = ChainedComparator([
+        ExtractorComparator("balance"),
+        InverseComparator("owner"),
+    ])
+    async for entry in await cache.entries(Filters.always(), order):
+        print(entry.key, entry.value)
+
+``ExtractorComparator`` accepts a dotted path such as ``"account.balance"``
+or a value extractor. Key and binary POF extractors need the original entry
+and cannot be used here. A chain takes a nonempty sequence of comparators.
+Add a final tie-breaker if you need a particular order among equal ranks.
+
+Use ``SafeComparator()`` for natural order with nulls first,
+``SafeComparator(null_first=False)`` for nulls last, or ``InverseComparator()``
+for reverse natural order. Both classes also accept a property name or
+another comparator. For an ordered index, pass ``ordered=True`` and a
+comparator for the extracted index values to ``add_index()``.
+
+The server orders the results. Older proxies without the
+`sorting fix <https://github.com/oracle/coherence/issues/228>`_
+can misorder rows, lose duplicate values or reject property comparisons.
+The client streams the rows as received.
+
 Read-only local views
 ---------------------
 

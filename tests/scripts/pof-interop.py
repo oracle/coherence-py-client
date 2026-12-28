@@ -26,6 +26,7 @@ from coherence.serialization import proxy
 from tests import pof_evolution, pof_frames
 from tests.aggregation_controls import aggregation_controls
 from tests.cache_views import cache_views
+from tests.comparator_controls import comparator_controls, has_sorted_results
 from tests.conformance import matrix
 from tests.conformance.overlap import overlap
 from tests.encoded_near import encoded_near
@@ -481,6 +482,7 @@ def run(fixtures: Path, classpath: Path) -> None:
         for path in deps.split(os.pathsep)
         if Path(path).name.startswith("coherence-") and Path(path).name[len("coherence-") :][:1].isdigit()
     ]
+    sorted_results = has_sorted_results(deps)
     # The 14.1.2 core has no AI classes or POF registrations.
     vectors_available = not core.startswith("coherence-14.1.2")
     spec = importlib.util.spec_from_file_location("s2", fixtures / "live/run.py")
@@ -582,6 +584,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                         try:
                             runner.run(java_writer(session, storage))
                             for service in ("pof", "java"):
+                                runner.run(comparator_controls(session, service, sorted_results))
                                 runner.run(between_controls(session, service))
                                 runner.run(membership(session, service))
                                 runner.run(path_controls(session, service, storage))

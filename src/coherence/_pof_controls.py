@@ -17,7 +17,7 @@ from . import ai
 from . import filter as f
 from . import processor as p
 from .aggregator import CountAggregator, EntryAggregator
-from .comparator import Comparator, ExtractorComparator, InverseComparator, SafeComparator
+from .comparator import ChainedComparator, Comparator, ExtractorComparator, InverseComparator, SafeComparator
 from .extractor import (
     _POF_RESULT_TYPES,
     ChainedExtractor,
@@ -174,7 +174,7 @@ class _Entries:
 
 def _flag(value: object) -> bool:
     if type(value) is not bool:
-        raise wire.UnsupportedType("Expected a boolean processor option")
+        raise wire.UnsupportedType("Expected a boolean control option")
     return value
 
 
@@ -320,13 +320,18 @@ def _control(value: Any, query: bool) -> wire.UserType:
     if isinstance(value, EntryProcessor):
         return _processor(value)
     if cls is ExtractorComparator:
+        _require_materialized(value.extractor)
         return _record(44, value.extractor)
-    if cls is InverseComparator:
-        return _record(42, value.comparator, wire.Compact(True))
-    if cls is SafeComparator:
-        if not value.nullFirst:
-            return _record(43, value.comparator)
-        return _record(43, value.comparator, wire.Compact(True))
+    if cls is ChainedComparator:
+        if not value.comparators or not all(isinstance(c, Comparator) for c in value.comparators):
+            raise wire.UnsupportedType("Expected a nonempty comparator chain")
+        return _record(40, _ObjectArray(value.comparators))
+    if cls in (InverseComparator, SafeComparator):
+        if value.comparator is not None and not isinstance(value.comparator, Comparator):
+            raise wire.UnsupportedType("Expected a comparator delegate")
+        if cls is InverseComparator:
+            return _record(42, value.comparator, wire.Compact(True))
+        return _with_flags(43, [value.comparator], value.nullFirst)
     raise wire.UnsupportedType(f"No POF control mapping for {cls.__name__}")
 
 
