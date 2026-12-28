@@ -129,12 +129,23 @@ start with another ``15``. Validation checks structure, leaving schema
 compatibility to the application. Ordinary Python ``bytes`` remain a
 logical byte array. Frames cannot be used as keys or JSON values.
 
-Frames also preserve Java object arrays, individual characters (one
-UTF-8 encoded BMP scalar) and decimal32, decimal64 and decimal128 values,
-including inside portable records. The validator checks decimal precision
-and scale without converting the number to a Python float. It rejects
-surrogates and overlong character encodings. These forwarding rules do
-not add new typed cache bindings or register server-side classes.
+Frames can also preserve these values, including in unread trailing
+properties of a portable record.
+
+* Java object arrays and uniform boolean, short, long, float, double and
+  character arrays. Java ``char[]`` contains individual UTF-16 code units,
+  including unpaired surrogates. A standalone character still requires
+  one BMP Unicode scalar.
+* Signed 128-bit integers and decimal32, decimal64 and decimal128 values.
+  Validation checks precision and scale without converting to a float.
+* POF dates, times, timestamps, year-month, time and day-time intervals.
+* Sparse arrays with tagged values and strictly increasing indexes. The
+  declared length counts toward the value limit, including empty slots.
+
+The client validates these encodings and preserves their original bytes.
+Reading them directly as typed cache values still raises ``UnsupportedType``.
+
+Encoded reads and writes have the following behavior.
 
 * ``get`` returns ``None`` on a miss. A stored null is a frame with bytes
   ``15 64``. A present value with an empty payload is invalid.
@@ -330,6 +341,12 @@ unread trailing properties using the same wire types and limits as
 ``PofFrame``. An older reader can preserve a nested type in that suffix
 without registering it or invoking its reader. Reading that property
 explicitly still requires a compatible typed binding.
+
+For example, an Account v2 reader can change a balance on a v3 record
+that adds a timestamp after the currency field. Writing the edited
+instance retains version 3 and the exact timestamp bytes, including
+fractions and zone information. Known fields and retained properties
+share the same byte, depth and value limits, including after an edit.
 
 Edit the instance in place or call ``with_changes`` on a dataclass. Creating a
 new instance, using ``dataclasses.replace`` directly or making a generic copy
