@@ -72,7 +72,13 @@ def test_float_array_precision() -> None:
     assert pof.Float32Array((16777217.0,)).values == (16777216.0,)
     assert pof.Float64Array((16777217.0,)).values == (16777217.0,)
     assert pof.Float32Array((0.0,)) != pof.Float32Array((-0.0,))
-    assert pof.Float64Array((float("nan"),)) == pof.Float64Array((float("nan"),))
+    codec = PofSerializer()
+    canonical = pof.Float64Array((float("nan"),))
+    assert codec.serialize(canonical) == bytes.fromhex("155845017ff8000000000000")
+    payload = bytes.fromhex("155845017ff8000000000042")
+    decoded: pof.Float64Array = codec.deserialize(payload)
+    assert decoded != canonical
+    assert codec.serialize(decoded) == payload
     with pytest.raises(pof.PofError, match="range"):
         pof.Float32Array((1e100,))
 
