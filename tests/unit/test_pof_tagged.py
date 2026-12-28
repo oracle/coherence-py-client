@@ -13,6 +13,7 @@ import pytest
 from coherence import _pof as wire
 from coherence import pof
 from coherence.serialization import PofSerializer
+from tests.pof_evolution import edit_future_record
 from tests.pof_tagged import VALUES, frames
 
 FRAMES = frames()
@@ -41,8 +42,12 @@ def test_all_future_roots_and_fields() -> None:
         item: Any = codec.deserialize(frame)
         assert codec.serialize(item) == frame, name
         if not name.startswith("suffix_"):
-            account: pof.UserType = codec.deserialize(FRAMES["suffix_" + name])
+            record = FRAMES["suffix_" + name]
+            account: pof.UserType = codec.deserialize(record)
             assert account.properties[-1] == (3, item), name
+            # Rebuilding v3 explicitly must match the opaque v2 edit checked by Java.
+            edited = pof.UserType(10002, 3, ((0, "Ada"), (1, pof.Int64(43)), (2, "EUR"), (3, item)))
+            assert codec.serialize(edited) == edit_future_record(record), name
 
 
 @pytest.mark.parametrize("width,precision,maximum", [(32, 7, 96), (64, 16, 384), (128, 34, 6144)])
