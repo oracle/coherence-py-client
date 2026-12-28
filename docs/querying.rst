@@ -29,6 +29,15 @@ against a `NamedMap`:
 * Line 50 - find all Hobbits, including their associated key, between the age of 17 and 30 that live in Hobbiton
 * Line 55 - find all Hobbits, including their associated key, between the age of 17 and 25 that live in Hobbiton or Frogmorton
 
+Range boundaries
+----------------
+
+``Filters.between("age", 17, 21)`` and the direct ``BetweenFilter`` constructor
+now include both 17 and 21 by default. Earlier Python versions excluded
+each endpoint whose flag was omitted. To preserve the previous open range,
+use ``Filters.between("age", 17, 21, False, False)``. For ages 17 through 20,
+use ``Filters.between("age", 17, 21, include_upper_bound=False)``.
+
 Read-only local views
 ---------------------
 

@@ -5,7 +5,8 @@
 """Check actual v0/v1 request fields independently of server-side query execution."""
 
 import json
-from typing import Any
+from pathlib import Path
+from typing import Any, Callable
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -20,7 +21,7 @@ from coherence.cache_service_messages_v1_pb2 import (
 )
 from coherence.client import NamedCacheClient, NamedCacheClientV1
 from coherence.comparator import SafeComparator
-from coherence.filter import MapEventFilter, PredicateFilter
+from coherence.filter import BetweenFilter, Filter, MapEventFilter, PredicateFilter
 from coherence.serialization import JSONSerializer, PofSerializer, Serializer
 from coherence.util import RequestFactory, RequestFactoryV1
 from tests.pof_controls import controls
@@ -170,3 +171,38 @@ async def test_unsupported_control_fails_before_dispatch(version: int) -> None:
     client._client_stub.aggregate.assert_not_called()
     client._client_stub.invoke.assert_not_called()
     client._stream_handler.register_observer.assert_not_called()
+
+
+@pytest.mark.parametrize("between", [Filters.between, BetweenFilter])
+def test_between_bounds(between: Callable[..., Filter]) -> None:
+    identity = Extractors.identity()
+    path = Path(__file__).parents[1] / "fixtures/pof/BetweenFixtures.hex"
+    frames = {name: bytes.fromhex(data) for name, data in (line.split() for line in path.read_text().splitlines())}
+    a, b = factories(PofSerializer())
+    lower, upper = _pof.Int32(1), _pof.Int32(3)
+    for name, predicate in [
+        ("inclusive", between(identity, lower, upper)),
+        ("inclusive", between(identity, lower, upper, True, True)),
+        ("exclusive", between(identity, lower, upper, False, False)),
+        ("lowerOnly", between(identity, lower, upper, include_upper_bound=False)),
+        ("upperOnly", between(identity, lower, upper, False)),
+        ("long", between(identity, _pof.Int64(1), _pof.Int64(3))),
+    ]:
+        assert a.keys_request(predicate).filter == frames[name]
+        assert unpack(b.keys_request(predicate), QueryRequest()).filter == frames[name]
+
+    a, b = factories(JSONSerializer())
+    for predicate, left, right in [
+        (between(identity, 1, 3), "GreaterEquals", "LessEquals"),
+        (between(identity, 1, 3, False, False), "Greater", "Less"),
+        (between(identity, 1, 3, True, False), "GreaterEquals", "Less"),
+        (between(identity, 1, 3, include_lower_bound=False), "Greater", "LessEquals"),
+    ]:
+        data = a.keys_request(predicate).filter
+        assert data == unpack(b.keys_request(predicate), QueryRequest()).filter
+        control = json.loads(data[1:])
+        assert control["@class"] == "filter.BetweenFilter"
+        assert [(f["@class"], f["value"]) for f in control["filters"]] == [
+            (f"filter.{left}Filter", 1),
+            (f"filter.{right}Filter", 3),
+        ]

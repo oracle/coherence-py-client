@@ -314,6 +314,24 @@ async def migration(native: Session, legacy: Session) -> None:
     print(f"verified JSON and typed POF migration on v{native._protocol_version}")
 
 
+async def between_controls(session: Session, service: str) -> None:
+    cache = await session.get_cache(f"{service}-{uuid4().hex}")
+    try:
+        number = pof.Int32 if session.format == "pof" else int
+        await cache.put_all({str(i): number(i) for i in range(5)})
+        identity, low, high = Extractors.identity(), number(1), number(3)
+        for predicate, expected in [
+            (Filters.between(identity, low, high), ["1", "2", "3"]),
+            (Filters.between(identity, low, high, False, False), ["2"]),
+            (Filters.between(identity, low, high, False), ["2", "3"]),
+            (Filters.between(identity, low, high, include_upper_bound=False), ["1", "2"]),
+            (Filters.between(identity, low, low), ["1"]),
+        ]:
+            assert sorted([k async for k in await cache.keys(predicate)]) == expected
+    finally:
+        await cache.release()
+
+
 async def membership(session: Session, service: str) -> None:
     cache = await session.get_cache(f"{service}-{uuid4().hex}")
     try:
@@ -564,6 +582,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                         try:
                             runner.run(java_writer(session, storage))
                             for service in ("pof", "java"):
+                                runner.run(between_controls(session, service))
                                 runner.run(membership(session, service))
                                 runner.run(path_controls(session, service, storage))
                                 runner.run(near_invalidation(session, writer, service))
