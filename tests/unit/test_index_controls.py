@@ -3,10 +3,12 @@
 # https://oss.oracle.com/licenses/upl.
 
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 from coherence.aggregator import RecordType
+from tests.balanced_indexes import balanced, wait_for_balance
 from tests.index_controls import assert_index_plan
 
 
@@ -56,3 +58,27 @@ def test_trace_counts_lookup_steps_once_and_excludes_the_residual_scan() -> None
     steps[0]["keySetSizePost"] = 1
     with pytest.raises(AssertionError):
         assert_index_plan(scan, "age", None, RecordType.TRACE, 2, 1)
+
+
+def test_balanced_ownership_requires_agreement_on_both_services() -> None:
+    pof = [[1, 2, 3]] * 128 + [[2, 1, 5]] * 129
+    java = list(reversed(pof))
+    assert balanced([1, pof, java], [2, pof, java])
+    assert not balanced([1, pof, java], [1, pof, java])
+    assert not balanced([1, pof, java], [2, pof, java[1:] + [java[0]]])
+    assert not balanced([1, pof, java], [2, [[1, 2, 4], *pof[1:]], java])
+
+    for invalid in ([], pof[:-1], [[1, 2, 3]] * 257, [[1, 1, 3], *pof[1:]], [[1, 3, 3], *pof[1:]]):
+        assert not balanced([1, pof, invalid], [2, pof, invalid])
+
+
+def test_balance_wait_restarts_when_ownership_changes() -> None:
+    partitions = [[1, 2, 3]] * 128 + [[2, 1, 5]] * 129
+    changed = [[1, 2, 4], *partitions[1:]]
+    first = [[1, partitions, partitions], [2, partitions, partitions]]
+    second = [[1, partitions, changed], [2, partitions, changed]]
+    with patch("tests.balanced_indexes.time") as clock, patch("tests.balanced_indexes.ownership") as read:
+        clock.monotonic.side_effect = [0, 0, 0.8, 1.1, 2]
+        read.side_effect = [first, second, second, second]
+        assert wait_for_balance((None, None)) == second
+        assert read.call_count == 4

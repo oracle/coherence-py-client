@@ -115,6 +115,15 @@ interop suite checks the Java bytes on every line. For sorted queries,
 the suite checks the proxy JAR for the sorting fix before asserting signed
 and duplicate values, null placement and Account ordering with ties.
 
+The suite also starts a separate cluster with two storage members. Both
+members must agree on the primary, backup and ownership version of every
+partition before the first query. Java checks that each member owns five
+of the ten test keys. A JSON observer runs QueryRecorder ``EXPLAIN`` and
+``TRACE`` against the same cache while the original JSON or POF client
+adds the index, updates one key on each owner and removes the index.
+The tests compare the actual candidate counts with the keys returned
+by the client. They cover settled ownership and require it to stay unchanged.
+
 Result and control limits
 -------------------------
 

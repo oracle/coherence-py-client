@@ -2,7 +2,7 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Exercise the Python client against the pinned split-member S2 fixture."""
+"""Exercise the Python client on split and balanced clusters using the pinned S2 mappings."""
 
 import asyncio
 import importlib.util
@@ -25,6 +25,7 @@ from coherence.filter import MapEventFilter
 from coherence.serialization import proxy
 from tests import pof_evolution, pof_frames
 from tests.aggregation_controls import aggregation_controls
+from tests.balanced_indexes import balanced_indexes, ownership, wait_for_balance
 from tests.cache_views import cache_views
 from tests.comparator_controls import comparator_controls, has_sorted_results
 from tests.conformance import matrix
@@ -498,6 +499,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                 for source in ("InteropBarriers", "InteropReferenceCache", "RecoveryCommands")
             ),
             Path("tests/fixtures/pof/TypedMember.java"),
+            Path("tests/fixtures/pof/IndexMember.java"),
             *(
                 src
                 for src in sorted(Path("tests/fixtures/pof").glob("*Fixtures.java"))
@@ -609,6 +611,25 @@ def run(fixtures: Path, classpath: Path) -> None:
                     finally:
                         runner.run(session.close())
             runner.run(matrix.run(storage, port, core))
+
+        # Keep the split-member conversion measurements independent of this topology.
+        with s2.cluster(cp, "grpc.client.interop.IndexMember") as (first, second, port):
+            owners = (first, second)
+            initial = wait_for_balance(owners)
+            print("verified 257 balanced primaries and distinct backups for both POF and Java storage")
+            for version in (0, 1):
+                recorder = runner.run(connect(port, version, "json"))
+                try:
+                    native = runner.run(connect(port, version, "pof"))
+                    try:
+                        for service in ("pof", "java"):
+                            for client in (recorder, native):
+                                runner.run(balanced_indexes(client, recorder, service, owners))
+                                assert ownership(owners) == initial, "Partition ownership changed during index checks"
+                    finally:
+                        runner.run(native.close())
+                finally:
+                    runner.run(recorder.close())
 
 
 if __name__ == "__main__":
