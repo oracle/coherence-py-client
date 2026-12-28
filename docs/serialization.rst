@@ -103,8 +103,46 @@ the root. A missing entry and a serialized null can both return ``None``.
 Use ``contains_key`` to check for an entry when the distinction matters.
 
 The live tests cover single and bulk puts and gets, including previous values.
-Cache values do not support decimal or temporal forms, object references,
+Cache values do not support decimal forms, object references,
 sparse arrays or Java's nested ``@PortableType`` inheritance layout.
+
+POF dates, times and intervals
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``pof.Date(year, month, day)``, ``pof.Time(hour, minute, second, nanos, zone)``
+and ``pof.Timestamp(date, time)`` for Java calendar values. Months start at
+one. Nanoseconds default to zero. Omitting the zone preserves a wall time
+with no zone. Use ``"UTC"`` for UTC or ``pof.ZoneOffset(hours, minutes)`` for
+an explicit offset. POF uses signed hours and unsigned minutes. Explicit
+zero offset and UTC have different wire encodings.
+
+.. code-block:: python
+
+    from coherence import pof
+
+    when = pof.Timestamp(
+        pof.Date(2000, 2, 29),
+        pof.Time(12, 34, 56, 123456789, pof.ZoneOffset(-3, 30)),
+    )
+
+For durations, use ``pof.YearMonthInterval(years, months)``,
+``pof.TimeInterval(hours, minutes, seconds, nanos)`` or
+``pof.DayTimeInterval(days, hours, minutes, seconds, nanos)``.
+The client does not infer a POF type from Python's ``datetime`` classes.
+Use these explicit types as values on POF storage. They are excluded
+from cache keys.
+
+.. warning::
+
+   A successful write to Java storage does not guarantee a readable
+   date, time or timestamp. The tested CE 26.1, 26.10 and 27.01 proxies
+   rejected the corresponding ``java.sql`` classes on read. Older servers
+   may apply their JVM time zone during conversion. Use POF storage for
+   exact round trips.
+
+POF near caching
+~~~~~~~~~~~~~~~~
+
 POF supports invalidating near caches on v0 and v1. Set
 ``NearCacheOptions(mode="invalidate", high_units=1000)`` and pass it
 through ``CacheOptions``. Update mode remains unsupported for POF.
@@ -145,7 +183,6 @@ properties of a portable record.
   requires one BMP Unicode scalar.
 * Decimal32, decimal64 and decimal128 values.
   Validation checks precision and scale without converting to a float.
-* POF dates, times, timestamps, year-month, time and day-time intervals.
 * Sparse arrays with tagged values and strictly increasing indexes. The
   declared length counts toward the value limit, including empty slots.
 

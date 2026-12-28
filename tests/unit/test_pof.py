@@ -147,7 +147,7 @@ def test_floating_point_width_and_overflow() -> None:
         ("155f00", pof.UnsupportedType),
         ("15584300", pof.UnsupportedType),  # BigInteger is not a Java primitive array element
         ("1547", pof.UnsupportedType),
-        ("154f", pof.UnsupportedType),
+        ("154f", pof.TruncatedError),
     ],
 )
 def test_invalid_payloads(data: str, error: type[Exception]) -> None:

@@ -11,7 +11,7 @@ from coherence import _pof as wire
 from coherence.pof import PofError, UnsupportedType
 from coherence.serialization import PofSerializer
 from tests.pof_evolution import edit_future_record, future_records
-from tests.pof_types import new_context
+from tests.pof_types import NewAccount, new_context
 
 RECORDS = future_records()
 # Account v3 with three known properties, followed by a fourth property index.
@@ -38,6 +38,13 @@ def packed(*numbers: int) -> bytes:
 @pytest.mark.parametrize(
     "value",
     [
+        packed(-16, 2000, 2, 29),
+        packed(-17, 0, -11),
+        packed(-18, 23, 59, 60, 0, 0),  # leap second
+        packed(-18, 0, 0, 0, 999, 2, -3, 30),
+        packed(-20, 1969, 12, 31, 23, 59, 59, -999999999, 1),
+        packed(-19, 0, -5, 2, 987654321),
+        packed(-21, -1, 23, 59, 59, 999999999),
         packed(-4, -(2**127)),
         packed(-4, 2**127 - 1),
         packed(-25, -11, 0),  # empty boolean[]
@@ -60,13 +67,6 @@ def test_typed_and_opaque(value: bytes) -> None:
 @pytest.mark.parametrize(
     "value",
     [
-        packed(-16, 2000, 2, 29),
-        packed(-17, 0, -11),
-        packed(-18, 23, 59, 60, 0, 0),  # leap second
-        packed(-18, 0, 0, 0, 999, 2, -3, 30),
-        packed(-20, 1969, 12, 31, 23, 59, 59, -999999999, 1),
-        packed(-19, 0, -5, 2, 987654321),
-        packed(-21, -1, 23, 59, 59, 999999999),
         packed(-26, 0, -1),
         packed(-26, 9, 2, -4, -1, 8, -26, 1, 0, -37, -1, -1),
     ],
@@ -124,7 +124,7 @@ def test_container_limits(monkeypatch: pytest.MonkeyPatch, value: bytes) -> None
     frame = PREFIX + value + b"\x40"
     # Account, three fields, container and three slots, including sparse holes.
     monkeypatch.setattr(wire, "_MAX_VALUES", 8)
-    obj = serializer.deserialize(frame)
+    obj: NewAccount = serializer.deserialize(frame)
     assert serializer.serialize(obj) == frame
     for name, limit in (("_MAX_VALUES", 7), ("_MAX_DEPTH", 1), ("_MAX_BYTES", len(frame) - 2)):
         with monkeypatch.context() as limits:
