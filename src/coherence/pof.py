@@ -10,9 +10,11 @@ from dataclasses import dataclass, is_dataclass, replace
 from typing import Any, Callable, Self, TypeVar, cast
 
 from . import _pof
+from ._pof import BigDecimal as BigDecimal
 from ._pof import BigInteger as BigInteger
 from ._pof import Binary as Binary
 from ._pof import BooleanArray as BooleanArray
+from ._pof import Char as Char
 from ._pof import CharArray as CharArray
 from ._pof import Compact as Compact
 from ._pof import Date as Date
@@ -27,8 +29,10 @@ from ._pof import Int32 as Int32
 from ._pof import Int32Array as Int32Array
 from ._pof import Int64 as Int64
 from ._pof import Int64Array as Int64Array
+from ._pof import ObjectArray as ObjectArray
 from ._pof import Octet as Octet
 from ._pof import PofError as PofError
+from ._pof import SparseArray as SparseArray
 from ._pof import Time as Time
 from ._pof import TimeInterval as TimeInterval
 from ._pof import Timestamp as Timestamp
@@ -55,6 +59,10 @@ _NATIVE = (
     Octet,
     Binary,
     Int32Array,
+    BigDecimal,
+    Char,
+    ObjectArray,
+    SparseArray,
     BigInteger,
     BooleanArray,
     CharArray,

@@ -121,12 +121,12 @@ def test_invalid_structural_frames(root: str) -> None:
         PofFrame(bytes.fromhex("15" + root))
 
 
-def test_frame_array_limits_and_typed_boundary(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_frame_array_limits_and_typed_read(monkeypatch: pytest.MonkeyPatch) -> None:
     for root in ("5700", "4d61", "47a21302"):
         data = bytes.fromhex("15" + root)
         assert bytes(PofFrame(data)) == data
-        with pytest.raises(wire.UnsupportedType):
-            PofSerializer().deserialize(data)
+        codec = PofSerializer()
+        assert codec.serialize(codec.deserialize(data)) == data
 
     # Unknown user type 10003 with an Object[] of a collection, char and decimal.
     data = bytes.fromhex("15939c010000570355014d614dc2a347a2130240")

@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal
 from typing import Any, Sequence
 
 from . import _pof as wire
@@ -432,15 +431,17 @@ def encode_control(value: object, context: PofContext | None, *, query: bool) ->
 
 
 class ResultReader(_ObjectReader):
-    """Additional result shapes, scoped to server operations, never cache values."""
+    """Preserve the list and Decimal API for operation results."""
+
+    _in_record = False
 
     def read_value(self, tag: int, depth: int) -> object:
+        if self._in_record:
+            return super().read_value(tag, depth)
         if tag == wire._ARRAY:  # TopNAggregator
             return [self.read(depth + 1) for _ in range(self.count())]
         if tag in wire._DECIMALS:
-            unscaled, scale = self.decimal_parts(tag)
-            # Construct directly so the caller's decimal context never rounds the result.
-            return Decimal((int(unscaled < 0), tuple(map(int, str(abs(unscaled)))), -scale))
+            return self.decimal(tag).value
         return super().read_value(tag, depth)
 
     def read_record(self, type_id: int, version: int, depth: int) -> object:
@@ -459,4 +460,11 @@ class ResultReader(_ObjectReader):
             if version or self.packed() != -1:
                 raise wire.PofError("Invalid POF empty result")
             return [] if type_id == 11 else {}
-        return super().read_record(type_id, version, depth)
+        # Fields inside registered results follow the application schema.
+        if self._in_record:
+            return super().read_record(type_id, version, depth)
+        self._in_record = True
+        try:
+            return super().read_record(type_id, version, depth)
+        finally:
+            self._in_record = False

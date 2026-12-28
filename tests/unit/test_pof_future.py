@@ -8,7 +8,7 @@ import pytest
 
 from coherence import PofFrame
 from coherence import _pof as wire
-from coherence.pof import PofError, UnsupportedType
+from coherence.pof import PofError
 from coherence.serialization import PofSerializer
 from tests.pof_evolution import edit_future_record, future_records
 from tests.pof_types import NewAccount, new_context
@@ -54,6 +54,8 @@ def packed(*numbers: int) -> bytes:
         bytes.fromhex("5845018000000000000000"),  # negative zero
         # Java char[] is a sequence of UTF-16 code units, even when unpaired.
         bytes.fromhex("584d09007fc280dfbfe0a080efbfbfeda0b4edb49eeda080"),
+        packed(-26, 0, -1),
+        packed(-26, 9, 2, -4, -1, 8, -26, 1, 0, -37, -1, -1),
     ],
 )
 def test_typed_and_opaque(value: bytes) -> None:
@@ -61,21 +63,6 @@ def test_typed_and_opaque(value: bytes) -> None:
     assert bytes(PofFrame(frame)) == frame
     codec = PofSerializer()
     assert codec.serialize(codec.deserialize(frame)) == frame
-    edit_future_record(PREFIX + value + b"\x40")
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        packed(-26, 0, -1),
-        packed(-26, 9, 2, -4, -1, 8, -26, 1, 0, -37, -1, -1),
-    ],
-)
-def test_forward_only(value: bytes) -> None:
-    frame = b"\x15" + value
-    assert bytes(PofFrame(frame)) == frame
-    with pytest.raises(UnsupportedType):
-        PofSerializer().deserialize(frame)
     edit_future_record(PREFIX + value + b"\x40")
 
 
