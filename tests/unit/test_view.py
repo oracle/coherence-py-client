@@ -12,11 +12,12 @@ import pytest
 import pytest_asyncio
 from pymitter import EventEmitter
 
-from coherence import CacheView, Extractors, Filters, NamedMap, ViewStatus, request_timeout
+from coherence import CacheView, Extractors, Filters, NamedMap, ViewStatus, pof, request_timeout
 from coherence.event import MapLifecycleEvent
 from coherence.filter import MapEventFilter
 from coherence.proxy_service_messages_v1_pb2 import ProxyResponse
 from coherence.serialization import JSONSerializer, PofSerializer, Serializer
+from tests.pof_types import Key, register_key
 from tests.unit.test_repair import Transport
 from tests.unit.test_subscriptions import Wire
 
@@ -756,3 +757,57 @@ async def test_invalid_nested_view_rejected_before_subscribing(source: Source) -
         await NamedMap.view(source.cache, Filters.equals(Extractors.pof(0, str), "Ada"))
     assert not source.rows.filters
     source.check_idle()
+
+
+@pytest.mark.parametrize("version", [0, 1])
+async def test_pof_live_repair_rechecks_registered_key_changed_during_second_chunk(version: int) -> None:
+    context = pof.PofContext()
+    register_key(context)
+    serializer = PofSerializer(context)
+    source = Source(version, serializer)
+    key = Key(2**53 + 1, "west")
+    keys: list[Any] = [key, *(pof.Int16(n) for n in range(256))]
+
+    def restricted(batch: list[Any]) -> bytes:
+        return serializer.serialize_control(Filters.for_keys(Filters.always(), batch), query=True)
+
+    try:
+        if not version:
+            await source.events.change(source.manager._ensure_stream())
+        opening = source.open()
+        await source.subscribe()
+        source.row(key, "original")
+        source.rows.finish()
+        view = await opening
+        before = view.metrics.resident_bytes
+        for item in keys:
+            await source.events.event(source.ids[1], key_value=item)
+        await source.query()
+        assert source.rows.filters[-1] == restricted(keys[:256])
+        source.row(key, "stale")
+        source.rows.finish()
+        await source.query()
+        assert source.rows.filters[-1] == restricted(keys[256:])
+        await source.events.event(source.ids[1], key_value=key)
+        await asyncio.sleep(0)
+        assert view.metrics.pending_keys == 257
+        assert await view.get(key) == "original"
+        assert view.metrics.resident_bytes == before
+        source.row(keys[-1], "other")
+        source.rows.finish()
+        await source.query()
+        assert source.rows.filters[-1] == restricted([key])
+        assert view.metrics.pending_keys == 1
+        assert await view.get(key) == "original"
+        assert await view.get(keys[-1]) == "other"
+        source.row(key, "fresh")
+        source.rows.finish()
+        async with asyncio.timeout(1):
+            while view.metrics.pending_keys:
+                await asyncio.sleep(0)
+        assert await view.get(key) == "fresh"
+        assert view.metrics.resync_count == 0
+        await source.close_view(view)
+        source.check_idle()
+    finally:
+        await source.events.close()

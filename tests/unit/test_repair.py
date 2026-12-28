@@ -22,7 +22,7 @@ from coherence.pof import PofContext
 from coherence.proxy_service_messages_v1_pb2 import ProxyRequest
 from coherence.serialization import JSONSerializer, PofSerializer, Serializer
 from coherence.util import RequestFactory, RequestFactoryV1, ResponseObserver
-from tests.pof_types import Key
+from tests.pof_types import Key, register_key
 
 pytestmark = pytest.mark.asyncio
 
@@ -248,10 +248,26 @@ async def test_invalid_predicates_fail_before_rpc(wire: Transport) -> None:
 
 @pytest.mark.parametrize("version", [0, 1])
 async def test_typed_identity(version: int) -> None:
-    wire = Transport(version, PofSerializer())
+    context = PofContext()
+    register_key(context)
+    wire = Transport(version, PofSerializer(context))
     encode = wire.serializer.serialize
-    keys = [True, _pof.Int32(1), _pof.Int64(1)]
-    task = asyncio.create_task(RepairQuery(wire.cache, Filters.always()).read(keys))
+    keys = [
+        True,
+        _pof.Int16(1),
+        _pof.Int32(1),
+        _pof.Int64(1),
+        _pof.BigInteger(1),
+        _pof.Octet(1),
+        _pof.Float32(1.0),
+        _pof.Float64(1.0),
+        _pof.Float64(0.0),
+        _pof.Float64(-0.0),
+        _pof.Binary(b"\x00"),
+        Key(2**53 + 1, "west"),
+    ]
+    # Deduplicate identical frames without conflating Java widths.
+    task = asyncio.create_task(RepairQuery(wire.cache, Filters.always()).read([*keys, *keys]))
     await asyncio.wait_for(wire.sent.wait(), 1)
     assert wire.filters == [wire.serializer.serialize_control(Filters.for_keys(Filters.always(), keys), query=True)]
     for key in keys:
@@ -313,3 +329,52 @@ async def test_noncanonical_pof_key_does_not_imply_absence(version: int) -> None
     with pytest.raises(ValueError, match="non-reproducible"):
         await task
     wire.assert_closed()
+
+
+@pytest.mark.parametrize("version", [0, 1])
+async def test_data_only_record_uses_one_filtered_rescan(version: int) -> None:
+    wire = Transport(version, PofSerializer())
+    predicate = Filters.equals(Extractors.identity(), _pof.Int32(42))
+    query = RepairQuery(wire.cache, predicate)
+    record = _pof.UserType(10001, 0, ((0, "west"), (1, _pof.Int64(42))))
+    keys = (*(_pof.Int16(i) for i in range(256)), record)
+    assert list(query.batches(keys)) == [keys]
+    task = asyncio.create_task(query.read(keys))
+    await asyncio.wait_for(wire.sent.wait(), 1)
+    assert wire.filters == [wire.serializer.serialize_control(predicate, query=True)]
+    encode = wire.serializer.serialize
+    for key in (record, "outside", keys[0]):
+        wire.row(encode(key), encode(_pof.Int32(42)))
+    wire.finish()
+    assert set(await task) == {encode(record), encode(keys[0])}
+
+
+@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.parametrize("failure", ["cancel", "error", "unexpected"])
+async def test_restricted_pof_failure_never_retries_as_scan(version: int, failure: str) -> None:
+    wire = Transport(version, PofSerializer())
+    key = _pof.Float32(1.0)
+    query = RepairQuery(wire.cache, Filters.present())
+    task = asyncio.create_task(query.read([key, _pof.Int16(1)]))
+    await asyncio.wait_for(wire.sent.wait(), 1)
+    assert wire.filters == [
+        wire.serializer.serialize_control(Filters.for_keys(Filters.present(), [key, _pof.Int16(1)]), query=True)
+    ]
+    encode = wire.serializer.serialize
+    wire.row(encode(key), encode(False))
+    await asyncio.sleep(0)
+    assert not task.done()
+    error: type[BaseException]
+    if failure == "cancel":
+        task.cancel()
+        error = asyncio.CancelledError
+    elif failure == "error":
+        wire.finish(ConnectionError("interrupted"))
+        error = ConnectionError
+    else:
+        wire.row(encode(_pof.Float64(1.0)), encode("wrong width"))
+        error = ValueError
+    with pytest.raises(error):
+        await asyncio.wait_for(task, 1)
+    wire.assert_closed()
+    assert len(wire.filters) == 1
