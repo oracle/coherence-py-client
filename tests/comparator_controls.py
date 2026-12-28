@@ -13,7 +13,8 @@ from zipfile import ZipFile
 from coherence import Comparator, Extractors, Filters, Session
 from coherence.comparator import ChainedComparator, ExtractorComparator, InverseComparator, SafeComparator
 from coherence.filter import Filter
-from coherence.pof import Int32
+from coherence.pof import Int32, Int64
+from tests.index_controls import recorded_index
 from tests.pof_types import NewAccount
 
 
@@ -24,8 +25,10 @@ def has_sorted_results(deps: str) -> bool:
         return "com/oracle/coherence/grpc/proxy/common/v0/SortedResultHelper.class" in jar.namelist()
 
 
-async def comparator_controls(session: Session, service: str, fixed: bool) -> None:
+async def comparator_controls(session: Session, recorder: Session, service: str, fixed: bool) -> None:
     cache = await session.get_cache(f"{service}-{uuid4().hex}")
+    # The JSON client can decode QueryRecorder plans for the same cache when the index is added via POF.
+    observer = cache if session is recorder else await recorder.get_map(cache.name)
     identity = Extractors.identity()
     always = Filters.always()
     number = Int32 if session.format == "pof" else int
@@ -51,12 +54,18 @@ async def comparator_controls(session: Session, service: str, fixed: bool) -> No
         values = {str(i): number(i) for i in (7, 3, 5, 1)}
         await cache.put_all(values)
         order = SafeComparator()
-        await cache.add_index(identity, ordered=True, comparator=order)
-        try:
+        async with recorded_index(cache, observer, None, 3, ordered=True, comparator=order):
             await ordered(Filters.greater(identity, number(2)), order, {k: values[k] for k in "357"})
             await ordered(always, InverseComparator(), {k: values[k] for k in "7531"})
-        finally:
-            await cache.remove_index(identity)
+
+        await cache.clear()
+        # Force Long in both formats. The comparator receives the extracted balance.
+        amount = 2**32
+        await cache.put_all({"a": NewAccount("EUR", amount, "Ada"), "b": NewAccount("EUR", amount + 1, "Ben")})
+        async with recorded_index(cache, observer, "balance", amount, ordered=True, comparator=order):
+            target = Int64(amount) if session.format == "pof" else amount
+            assert [key async for key in await cache.keys(Filters.equals("balance", target))] == ["a"]
+        print(f"verified ordered indexes on v{session._protocol_version} {session.format} to {service}")
 
         await cache.clear()
         await cache.put_all({"a": "aa", "b": "ddd", "c": "b", "d": "cc"})
@@ -89,4 +98,6 @@ async def comparator_controls(session: Session, service: str, fixed: bool) -> No
         await ordered(selected, ChainedComparator([balance, InverseComparator("owner")]), ascending)
         print(f"verified sorted queries on v{session._protocol_version} {session.format} to {service} with #228")
     finally:
+        if observer is not cache:
+            await observer.release()
         await cache.release()
