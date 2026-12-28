@@ -44,10 +44,9 @@ are distinct. An empty operand set matches every collection with
 ``contains_all`` and none with ``contains_any``. Use ``array_contains_any``
 for at least one matching element of a Java object array.
 
-``Filters.regex`` uses Java full-string matching. ``Filters.like`` uses
-the Python builder's escape character (the digit ``"0"`` by default).
-Pass ``"\0"`` for Java's no-escape default. Only single, non-surrogate Java
-characters are supported as escapes.
+``Filters.regex`` uses Java full-string matching. ``Filters.like`` defaults
+to no escape, just like Java. Pass ``escape="0"`` to retain the previous
+digit-zero escape. Escapes must be a single, non-surrogate Java character.
 
 ``Processors.extract("owner,balance")`` returns a list in extractor order,
 for example ``["Ada", Int64(42)]``. A null field contributes ``None``.

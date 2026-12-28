@@ -258,8 +258,7 @@ def _control(value: Any, query: bool) -> wire.UserType:
         raise wire.UnsupportedType(f"{cls.__name__} requires a string pattern")
     if cls is f.LikeFilter:
         escape = value.escapeChar
-        if type(escape) is not str or len(escape) != 1 or ord(escape) > 0xFFFF or 0xD800 <= ord(escape) <= 0xDFFF:
-            raise wire.UnsupportedType("LikeFilter escape must be one non-surrogate Java char")
+        f.LikeFilter._validate_escape(escape)
         if type(value.ignoreCase) is not bool:
             raise wire.UnsupportedType("LikeFilter ignore_case must be a bool")
         fields: list[tuple[int, object]] = [(0, value.extractor), (1, value.value)]

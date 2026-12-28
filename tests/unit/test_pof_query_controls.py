@@ -4,7 +4,9 @@
 
 """Pin both versions of actual gRPC request fields to QueryFixtures.java."""
 
+import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -12,7 +14,8 @@ from coherence import Extractors, Filters, Processors
 from coherence._pof import Int32, Int64, UnsupportedType
 from coherence.cache_service_messages_v1_pb2 import ExecuteRequest, IndexRequest, QueryRequest
 from coherence.extractor import MultiExtractor
-from coherence.serialization import PofSerializer
+from coherence.filter import LikeFilter
+from coherence.serialization import JSONSerializer, PofSerializer
 from tests.unit.test_pof_controls import factories, unpack
 
 
@@ -30,8 +33,8 @@ def test_query_controls_match_java() -> None:
         "containsAny": Filters.contains_any(identity, values),
         "emptyAll": Filters.contains_all(identity, set()),
         "emptyAny": Filters.contains_any(identity, set()),
-        "likeDefault": Filters.like(identity, "A%", "\0"),
-        "likeZero": Filters.like(identity, "A%"),
+        "likeDefault": Filters.like(identity, "A%"),
+        "likeZero": Filters.like(identity, "A%", "0"),
         "likeCase": Filters.like(identity, "a%", "\0", True),
         "likeEscape": Filters.like(identity, "a!_%", "!", True),
         "likeUnicode": Filters.like(identity, "a£_%", "£"),
@@ -43,6 +46,9 @@ def test_query_controls_match_java() -> None:
     assert set(controls) | {"multi", "extractMulti", "projection"} == frames.keys()
     for name, predicate in [
         *controls.items(),
+        ("likeDefault", LikeFilter(identity, "A%")),
+        ("likeDefault", Filters.like(identity, "A%", "\0")),
+        ("likeZero", LikeFilter(identity, "A%", escape_char="0")),
         ("contains", Filters.array_contains(identity, Int64(1))),
         ("containsAll", Filters.array_contains_all(identity, values)),
         ("containsAny", Filters.array_contains_any(identity, values)),
@@ -57,10 +63,37 @@ def test_query_controls_match_java() -> None:
     assert PofSerializer().deserialize(frames["projection"]) == ["Ada", Int32(3)]
 
 
-@pytest.mark.parametrize("escape", ["", "xx", "🥁", "\ud800"])
-def test_like_requires_one_java_char(escape: str) -> None:
+@pytest.mark.parametrize("escape", ["\0", "0", "!", "\x01", "\x16", "\x17", "£", "中", "\ufffd", "\uffff"])
+def test_like_escape_json(escape: str) -> None:
+    v0, v1 = factories(JSONSerializer())
+    identity = Extractors.identity()
+    for predicate in (Filters.like(identity, "0%", escape, True), LikeFilter(identity, "0%", escape, True)):
+        payload = v0.keys_request(predicate).filter
+        assert unpack(v1.keys_request(predicate), QueryRequest()).filter == payload
+        control = json.loads(payload[1:])
+        assert control["@class"] == "filter.LikeFilter"
+        assert control["value"] == "0%" and control["ignoreCase"] is True
+        if escape == "\0":
+            assert "escapeChar" not in control
+            assert v0.keys_request(Filters.like(identity, "0%", ignore_case=True)).filter == payload
+            assert v0.keys_request(LikeFilter(identity, "0%", ignore_case=True)).filter == payload
+        else:
+            assert control["escapeChar"] == escape
+
+
+@pytest.mark.parametrize("escape", ["", "xx", "🥁", "\ud800", "\udfff", None, 0])
+def test_like_requires_one_java_char(escape: Any) -> None:
+    with pytest.raises(ValueError, match="escape"):
+        Filters.like("owner", "A%", escape)
+    with pytest.raises(ValueError, match="escape"):
+        LikeFilter("owner", "A%", escape_char=escape)
+
+
+def test_pof_rejects_a_mutated_invalid_escape() -> None:
+    predicate = LikeFilter("owner", "A%")
+    predicate.escapeChar = "xx"
     with pytest.raises(UnsupportedType, match="escape"):
-        PofSerializer().serialize_control(Filters.like("owner", "A%", escape))
+        PofSerializer().serialize_control(predicate)
 
 
 def test_unsupported_multi_children_and_operands() -> None:
