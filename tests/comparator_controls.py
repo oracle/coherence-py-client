@@ -14,7 +14,7 @@ from coherence import Comparator, Extractors, Filters, Session
 from coherence.comparator import ChainedComparator, ExtractorComparator, InverseComparator, SafeComparator
 from coherence.filter import Filter
 from coherence.pof import Int32, Int64
-from tests.index_controls import recorded_index
+from tests.index_controls import verify_index
 from tests.pof_types import NewAccount
 
 
@@ -54,17 +54,57 @@ async def comparator_controls(session: Session, recorder: Session, service: str,
         values = {str(i): number(i) for i in (7, 3, 5, 1)}
         await cache.put_all(values)
         order = SafeComparator()
-        async with recorded_index(cache, observer, None, 3, ordered=True, comparator=order):
-            await ordered(Filters.greater(identity, number(2)), order, {k: values[k] for k in "357"})
+        above = Filters.greater(identity, number(2))
+
+        async def check_range(state: bool | None) -> None:
+            await verify_index(
+                cache, observer, None, Filters.greater(identity, 2), state, ["3", "5", "7"], client_predicate=above
+            )
+
+        await check_range(None)
+        await cache.add_index(identity, ordered=True, comparator=order)
+        try:
+            await check_range(True)
+            await ordered(above, order, {k: values[k] for k in "357"})
             await ordered(always, InverseComparator(), {k: values[k] for k in "7531"})
+        finally:
+            await cache.remove_index(identity)
+        await check_range(None)
 
         await cache.clear()
         # Force Long in both formats. The comparator receives the extracted balance.
         amount = 2**32
-        await cache.put_all({"a": NewAccount("EUR", amount, "Ada"), "b": NewAccount("EUR", amount + 1, "Ben")})
-        async with recorded_index(cache, observer, "balance", amount, ordered=True, comparator=order):
-            target = Int64(amount) if session.format == "pof" else amount
-            assert [key async for key in await cache.keys(Filters.equals("balance", target))] == ["a"]
+        balance_field = Extractors.extract("balance")
+        target = Int64(amount) if session.format == "pof" else amount
+
+        async def check_balance(state: bool | None, *keys: str) -> None:
+            await verify_index(
+                cache,
+                observer,
+                "balance",
+                Filters.equals(balance_field, amount),
+                state,
+                keys,
+                client_predicate=Filters.equals(balance_field, target),
+            )
+
+        for comparator in (None, order):
+            await cache.put_all(
+                {
+                    "a": NewAccount("EUR", amount, "Ada"),
+                    "b": NewAccount("EUR", amount + 1, "Ben"),
+                    "c": NewAccount("EUR", amount - 1, "Carl"),
+                }
+            )
+            await check_balance(None, "a")
+            await cache.add_index(balance_field, ordered=True, comparator=comparator)
+            try:
+                await check_balance(True, "a")
+                await cache.put("b", NewAccount("EUR", amount, "Ben"))
+                await check_balance(True, "a", "b")
+            finally:
+                await cache.remove_index(balance_field)
+            await check_balance(None, "a", "b")
         print(f"verified ordered indexes on v{session._protocol_version} {session.format} to {service}")
 
         await cache.clear()

@@ -16,10 +16,10 @@ from coherence import COH_LOG, Filters, MapEntry, NamedCache, Session, request_t
 from coherence.client import CacheOptions, OperationNotSupportedError
 from coherence.comparator import SafeComparator
 from coherence.event import MapLifecycleEvent
-from coherence.extractor import ChainedExtractor, UniversalExtractor
+from coherence.extractor import ChainedExtractor, Extractors, UniversalExtractor
 from coherence.processor import ExtractorProcessor
 from tests.address import Address
-from tests.index_controls import recorded_index
+from tests.index_controls import verify_index
 from tests.person import Person
 
 K = TypeVar("K")
@@ -552,9 +552,24 @@ async def test_cache_destroy_event() -> None:
 async def test_add_remove_index(
     person_cache: NamedCache[str, Person], ordered: bool, comparator: SafeComparator | None
 ) -> None:
+    age = Extractors.extract("age")
+    predicate = Filters.equals(age, 25)
+
+    async def check(state: bool | None, *keys: str) -> None:
+        await verify_index(person_cache, person_cache, "age", predicate, state, keys)
+
+    await check(None, "Andy")
     # The comparator sees extracted ages, so it must compare integers directly.
-    async with recorded_index(person_cache, person_cache, "age", 25, ordered=ordered, comparator=comparator):
-        assert [key async for key in await person_cache.keys(Filters.equals("age", 25))] == ["Andy"]
+    await person_cache.add_index(age, ordered=ordered, comparator=comparator)
+    try:
+        await check(ordered, "Andy")
+        alice = Person.alice()
+        alice.age = 25
+        await person_cache.put(alice.name, alice)
+        await check(ordered, "Andy", "Alice")
+    finally:
+        await person_cache.remove_index(age)
+    await check(None, "Andy", "Alice")
 
 
 # noinspection PyExceptClausesOrder
