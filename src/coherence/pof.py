@@ -279,6 +279,16 @@ class PofContext:
     def _decode(self, data: bytes) -> object:
         return _ObjectReader(self, data).root()
 
+    def _validate_key(self, key: object, frame: bytes) -> None:
+        """Check application bindings against the bytes about to be sent."""
+        if type(key) not in self._by_class:
+            return
+        decoded = self._decode(frame)
+        # Equality detects omitted identity fields. A distinct encoding can
+        # also compare equal in Python and still address another Java entry.
+        if decoded != key or hash(decoded) != hash(key) or self._encode(decoded) != frame:
+            raise PofError("Application binding produced a non-reproducible POF cache key")
+
 
 class _VectorValue:
     """Built-in AI value with a fixed CE schema and no cache-key identity."""
