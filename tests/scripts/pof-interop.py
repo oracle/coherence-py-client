@@ -45,7 +45,7 @@ from tests.pof_types import Key, NewAccount, boxed_key_context, new_context, reg
 from tests.pof_uniform import edited_accounts, uniform_controls
 from tests.processor_controls import processor_controls, register_item
 from tests.query_controls import query_filters
-from tests.repair_queries import repair_queries
+from tests.repair_queries import pof_repair_keys, repair_queries
 from tests.unit.pof_manifest import load_manifest
 from tests.vector_controls import vector_controls
 from tests.view_predicates import view_predicates
@@ -643,6 +643,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                             finally:
                                 runner.run(legacy.close())
                             runner.run(key_identity(session, port, version))
+                            runner.run(pof_repair_keys(port, version))
                             runner.run(exchange(session, storage, proxy_member))
                             runner.run(key_events(session, storage, proxy_member))
                             runner.run(temporal_controls(session))

@@ -130,8 +130,16 @@ and any rechecks needed for keys that changed during loading. The request
 timeout covers this entire sequence. No partial result is returned on failure.
 ``max_entries`` bounds the number of matching rows. ``max_dirty_keys`` bounds
 distinct keys awaiting recheck, including those in a query. Restricted queries
-use batches of up to 256 keys. If a key cannot be used in a restriction,
-the view scans the original filtered result once for the batch.
+use batches of up to 256 keys under one deadline. POF restrictions preserve
+the wire identity of scalar and registered keys, including distinct numeric
+widths. A registered key must round-trip through its binding without changing
+its identity or encoded bytes.
+
+JSON restrictions support strings, booleans and signed 32-bit integers.
+For other JSON keys or data-only POF ``UserType`` records, the view scans the
+filtered result once for the entire batch and keeps only the requested keys.
+A failed or incomplete query never triggers this fallback or publishes a
+partial result.
 
 After opening, reads are local and eventually consistent. They use the last
 complete result while the server rechecks changed keys. Once all chunks in a

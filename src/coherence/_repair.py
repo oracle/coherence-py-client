@@ -149,14 +149,13 @@ class RepairQuery(Generic[K, V]):
         key = self._serializer.deserialize_key(wire)
         return key, self._checked_identity(key, wire)
 
-    def _restrictable(self, key: K) -> bool:
-        # Only use nested key conversions verified against the backing services.
-        # A legal cache key need not have the same type inside a Java collection.
-        if type(key) in (str, bool):
-            return True
+    def _restrictable(self, key: object) -> bool:
         if self._serializer.format == "pof":
-            return type(key) in (_pof.Int32, _pof.Int64)
-        return type(key) is int and -(2**31) <= key < 2**31
+            # InKeySetFilter uses the same boxed roots and registered writers as
+            # serialize_key. A data-only UserType cannot be nested in a control.
+            return not isinstance(key, _pof.UserType)
+        # JSON has no boxed-width information inside the collection.
+        return type(key) in (str, bool) or (type(key) is int and -(2**31) <= key < 2**31)
 
     def batches(self, keys: Iterable[K]) -> Iterable[tuple[K, ...]]:
         """Limit restricted requests to 256 keys. An unsupported key needs only one full rescan."""
