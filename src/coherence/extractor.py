@@ -241,12 +241,12 @@ class PofExtractor(ValueExtractor[Any, E]):
 
 
 def _require_materialized(extractor: ValueExtractor[Any, Any], depth: int = 0) -> None:
-    # A key delegate or a later step in a chain receives only the previous
-    # result. Neither has access to the original BinaryEntry.
+    # Key delegates, later extractor steps and value comparators can receive
+    # materialized objects without access to the original BinaryEntry.
     if depth >= wire._MAX_DEPTH:
-        raise ValueError("Key extractor nesting exceeds the depth limit")
+        raise ValueError("Extractor nesting exceeds the depth limit")
     if not isinstance(extractor, ValueExtractor):
-        raise TypeError("Expected a key property or a value extractor")
+        raise TypeError("Expected a value extractor")
     if isinstance(extractor, (PofExtractor, KeyExtractor)):
         raise ValueError("This extractor requires the original cache entry")
     if isinstance(extractor, AbstractCompositeExtractor):
