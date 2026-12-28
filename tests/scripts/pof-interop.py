@@ -42,6 +42,7 @@ from tests.pof_listeners import view_events
 from tests.pof_tagged import tagged_controls
 from tests.pof_temporal import temporal_controls
 from tests.pof_types import Key, NewAccount, boxed_key_context, new_context, register_key
+from tests.pof_uniform import edited_accounts, uniform_controls
 from tests.processor_controls import processor_controls, register_item
 from tests.query_controls import query_filters
 from tests.repair_queries import repair_queries
@@ -571,6 +572,9 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
         subprocess.run(["java", "-cp", cp, "grpc.client.interop.EvolutionFixtures", *edited], check=True, timeout=60)
         edits = [pof_evolution.edit_future_record(record).hex() for record in pof_evolution.future_records().values()]
         subprocess.run(["java", "-cp", cp, "grpc.client.interop.FutureFixtures", *edits], check=True, timeout=60)
+        subprocess.run(
+            ["java", "-cp", cp, "grpc.client.interop.UniformFixtures", *edited_accounts()], check=True, timeout=60
+        )
         verify_controls(
             subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ControlFixtures"], text=True, timeout=60)
         )
@@ -644,6 +648,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                             for service in ("pof", "java"):
                                 runner.run(array_controls(session, service))
                                 runner.run(tagged_controls(session, service))
+                                runner.run(uniform_controls(session, service))
                                 runner.run(query_controls(session, service))
                                 runner.run(query_filters(session, service, storage))
                                 runner.run(listener_controls(session, service))

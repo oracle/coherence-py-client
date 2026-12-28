@@ -36,6 +36,8 @@ from ._pof import SparseArray as SparseArray
 from ._pof import Time as Time
 from ._pof import TimeInterval as TimeInterval
 from ._pof import Timestamp as Timestamp
+from ._pof import UniformCollection as UniformCollection
+from ._pof import UniformMap as UniformMap
 from ._pof import UnsupportedType as UnsupportedType
 from ._pof import UserType as UserType
 from ._pof import YearMonthInterval as YearMonthInterval
@@ -63,6 +65,8 @@ _NATIVE = (
     Char,
     ObjectArray,
     SparseArray,
+    UniformCollection,
+    UniformMap,
     BigInteger,
     BooleanArray,
     CharArray,
