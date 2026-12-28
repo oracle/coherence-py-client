@@ -9,7 +9,7 @@ from typing import Any, Generic, Iterable, Set, TypeVar
 
 from .extractor import ExtractorExpression, Extractors, ValueExtractor
 from .pof import UnsupportedType
-from .serialization import proxy
+from .serialization import mappings, proxy
 
 E = TypeVar("E")
 K = TypeVar("K")
@@ -24,6 +24,10 @@ class Filter(ABC):
         Constructs a new `Filter`.
         """
         super().__init__()
+
+    def associated_with(self, key: K) -> KeyAssociatedFilter[K]:
+        """Query this predicate only in the partition of the supplied anchor key."""
+        return KeyAssociatedFilter(self, key)
 
     def And(self, other: Filter) -> Filter:
         """
@@ -404,6 +408,38 @@ class ContainsAllFilter(ComparisonFilter):
         super().__init__(extractor_or_method, values)
 
 
+@proxy("filter.KeyAssociatedFilter")
+@mappings({"host_key": "hostKey"})
+class KeyAssociatedFilter(Filter, Generic[K]):
+    """Restrict a backing query to the partition of an anchor, even if the anchor is absent."""
+
+    def __init__(self, filter: Filter, key: K) -> None:
+        super().__init__()
+        self.filter = filter
+        self.host_key = key
+        self._validate()
+
+    def _validate(self) -> None:
+        def check(predicate: Filter, ancestors: tuple[int, ...]) -> None:
+            if id(predicate) in ancestors or not isinstance(predicate, Filter):
+                raise ValueError("KeyAssociatedFilter requires a backing query predicate")
+            if isinstance(predicate, (KeyAssociatedFilter, InKeySetFilter, MapEventFilter)):
+                raise ValueError("Cannot nest event or query-only restrictions in KeyAssociatedFilter")
+            if isinstance(predicate, NotFilter):
+                check(predicate.filter, ancestors + (id(predicate),))
+            elif isinstance(predicate, ArrayFilter):
+                for part in predicate.filters:
+                    check(part, ancestors + (id(predicate),))
+
+        check(self.filter, ())
+        if self.host_key is None or isinstance(self.host_key, Filter):
+            raise ValueError("KeyAssociatedFilter requires an anchor key")
+        try:
+            hash(self.host_key)
+        except TypeError as error:
+            raise ValueError("KeyAssociatedFilter requires a hashable anchor key") from error
+
+
 @proxy("filter.InKeySetFilter")
 class InKeySetFilter(Filter, Generic[K]):
     """Restrict a query to a snapshot of the supplied keys. Not a listener predicate."""
@@ -587,6 +623,11 @@ class MapEventFilter(Filter, Generic[K, V]):
 
 
 class Filters:
+    @staticmethod
+    def associated_with(filter: Filter, key: K) -> KeyAssociatedFilter[K]:
+        """Use as the outermost filter of an entries, keys or values query."""
+        return KeyAssociatedFilter(filter, key)
+
     @staticmethod
     def for_keys(filter: Filter, keys: Iterable[K]) -> InKeySetFilter[K]:
         """Return a query-only restriction for entries, keys and values."""

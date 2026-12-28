@@ -25,6 +25,7 @@ from coherence.filter import LikeFilter, MapEventFilter
 from coherence.serialization import proxy
 from tests import pof_evolution, pof_frames
 from tests.aggregation_controls import aggregation_controls
+from tests.association import associated_queries, register_routes, routed_keys
 from tests.balanced_indexes import balanced_indexes, ownership, wait_for_balance
 from tests.cache_views import cache_views
 from tests.comparator_controls import comparator_controls, has_sorted_results
@@ -521,6 +522,7 @@ async def connect(port: str, version: int, wire: str) -> Session:
     if context is not None:
         register_key(context)
         register_item(context)
+        register_routes(context)
     options = Options(address=f"127.0.0.1:{port}", ser_format=wire, pof_context=context)
     assert options.address == f"127.0.0.1:{port}"
     session = await Session.create(options) if version else Session(options)
@@ -599,6 +601,8 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
         item_type = ET.parse("tests/fixtures/pof/processor-pof-config.xml").find(".//{*}user-type")
         assert item_type is not None
         types.append(item_type)
+        for route in ET.parse("tests/fixtures/pof/association-pof-config.xml").findall(".//{*}user-type"):
+            types.append(route)
         ET.register_namespace("", "http://xmlns.oracle.com/coherence/coherence-pof-config")
         ET.register_namespace("xsi", "http://www.w3.org/2001/XMLSchema-instance")
         mapping.write(config, encoding="utf-8")
@@ -646,6 +650,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                             runner.run(pof_repair_keys(port, version))
                             runner.run(exchange(session, storage, proxy_member))
                             runner.run(key_events(session, storage, proxy_member))
+                            runner.run(routed_keys(session, storage))
                             runner.run(temporal_controls(session))
                             for service in ("pof", "java"):
                                 runner.run(array_controls(session, service))
@@ -668,6 +673,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(path_controls(session, service, storage))
                                 runner.run(near_invalidation(session, writer, service))
                                 runner.run(subscription_recovery(session, writer, service))
+                                runner.run(associated_queries(session, storage, service))
                                 runner.run(repair_queries(session, writer, service))
                                 runner.run(cache_views(session, writer, service))
                                 runner.run(view_predicates(session, writer, service))
