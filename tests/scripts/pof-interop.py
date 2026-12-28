@@ -2,14 +2,14 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Exercise the Python client on split and balanced clusters using the pinned S2 mappings."""
+"""Exercise the Python client on split, balanced and rebalancing clusters using the pinned S2 mappings."""
 
+import argparse
 import asyncio
 import importlib.util
 import json
 import os
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -31,6 +31,7 @@ from tests.comparator_controls import comparator_controls, has_sorted_results
 from tests.conformance import matrix
 from tests.conformance.overlap import overlap
 from tests.encoded_near import encoded_near
+from tests.index_transfer import run_transfers
 from tests.near_fills import near_fills
 from tests.near_invalidation import java_writer, near_invalidation
 from tests.near_lifecycle import near_lifecycle
@@ -472,17 +473,18 @@ async def connect(port: str, version: int, wire: str) -> Session:
     return session
 
 
-def run(fixtures: Path, classpath: Path) -> None:
+def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool) -> None:
     if not __debug__:
         raise RuntimeError("The S2 interoperability checks require Python assertions")
     assert load_manifest(fixtures / "pof/manifest.json") == load_manifest()
     deps = classpath.read_text().strip()
     # The v0 transport has no negotiation response with a server version.
-    (core,) = [
-        Path(path).name
+    (core_path,) = [
+        Path(path)
         for path in deps.split(os.pathsep)
         if Path(path).name.startswith("coherence-") and Path(path).name[len("coherence-") :][:1].isdigit()
     ]
+    core = core_path.name
     sorted_results = has_sorted_results(deps)
     # The 14.1.2 core has no AI classes or POF registrations.
     vectors_available = not core.startswith("coherence-14.1.2")
@@ -492,6 +494,11 @@ def run(fixtures: Path, classpath: Path) -> None:
     spec.loader.exec_module(s2)
     proxy("account")(NewAccount)
     with tempfile.TemporaryDirectory() as temp, asyncio.Runner() as runner:
+        member = Path("tests/fixtures/pof/IndexMember.java")
+        if transfer_only:
+            cp = s2.compile_fixture(deps, temp, [member])
+            run_transfers(s2, cp, core_path, runner, connect, strict_index)
+            return
         extra = [
             s2.MAIN / "java/grpc/client/interop/PortableFixtures.java",
             *(
@@ -499,7 +506,7 @@ def run(fixtures: Path, classpath: Path) -> None:
                 for source in ("InteropBarriers", "InteropReferenceCache", "RecoveryCommands")
             ),
             Path("tests/fixtures/pof/TypedMember.java"),
-            Path("tests/fixtures/pof/IndexMember.java"),
+            member,
             *(
                 src
                 for src in sorted(Path("tests/fixtures/pof").glob("*Fixtures.java"))
@@ -631,6 +638,13 @@ def run(fixtures: Path, classpath: Path) -> None:
                 finally:
                     runner.run(recorder.close())
 
+        run_transfers(s2, cp, core_path, runner, connect, strict_index)
+
 
 if __name__ == "__main__":
-    run(Path(sys.argv[1]), Path(sys.argv[2]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("fixtures", type=Path)
+    parser.add_argument("classpath", type=Path)
+    parser.add_argument("--transfer-only", action="store_true", help="Run only the ordered-index transfer scenarios")
+    parser.add_argument("--strict-index", action="store_true", help="Require direct lookups even on known #244 builds")
+    run(**vars(parser.parse_args()))
