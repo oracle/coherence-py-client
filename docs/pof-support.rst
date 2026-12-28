@@ -35,6 +35,19 @@ An unimplemented v1 handshake permits v0. A rejected POF handshake fails.
 Unknown serializer names and a POF context on a JSON session raise
 ``ValueError``. Java serialization is a storage option in this matrix.
 
+Primitive arrays and BigInteger
+-------------------------------
+
+Use the explicit numeric and array types in ``coherence.pof`` described in
+:doc:`serialization`. The client checks Java's signed int128 range for
+``BigInteger``. The Python tests reuse the
+`JS Java type fixtures <https://github.com/oracle/coherence-js-client/tree/37681e8d7d751ab490b13a159058a689d36180bd/test/pof>`_
+and ``FutureFixtures`` for the shared primitive arrays and integer cases.
+The live checks cover v0 and v1 against both storage formats, including
+distinct Long and BigInteger keys, equality queries, previous values
+and exact encoded reads. This coverage uses the five CE lines above
+through 27.01 snapshot build 74.
+
 Query filters and projections
 -----------------------------
 
