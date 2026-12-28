@@ -12,6 +12,7 @@ inert indexed records. The caller must select POF before invoking the framed cod
 
 from __future__ import annotations
 
+import calendar
 import math
 import struct
 from dataclasses import dataclass, field
@@ -24,11 +25,12 @@ _MAX_VALUES = 100_000
 _MAX_DEPTH = 64
 
 # com.tangosol.io.pof.PofConstants
-_INT16, _INT32, _INT64 = -1, -2, -3
+_INT16, _INT32, _INT64, _INT128 = -1, -2, -3, -4
 _FLOAT32, _FLOAT64 = -5, -6
 _DECIMALS = {-8: (7, 96), -9: (16, 384), -10: (34, 6144)}  # precision, maximum scale
 _BOOLEAN, _OCTET, _BINARY, _CHAR, _STRING = -11, -12, -13, -14, -15
-_COLLECTION, _ARRAY, _UNIFORM_ARRAY, _MAP = -22, -24, -25, -28
+_DATE, _YEAR_MONTH_INTERVAL, _TIME, _TIME_INTERVAL, _DATETIME, _DAY_TIME_INTERVAL = -16, -17, -18, -19, -20, -21
+_COLLECTION, _ARRAY, _UNIFORM_ARRAY, _SPARSE_ARRAY, _MAP = -22, -24, -25, -26, -28
 _FALSE, _TRUE, _EMPTY_STRING, _EMPTY_COLLECTION, _NULL = -33, -34, -35, -36, -37
 _POS_INFINITY, _NEG_INFINITY, _NAN = -38, -39, -40
 _MINUS_ONE, _ZERO, _TWENTY_TWO = -41, -42, -64
@@ -380,14 +382,7 @@ class _Reader(_Budget):
             except UnicodeDecodeError as error:
                 raise PofError("Invalid UTF-8 string") from error
         if tag == _UNIFORM_ARRAY:
-            element_type = self.packed()
-            if element_type == _OCTET:
-                return self.take(self.packed())
-            if element_type == _INT32:
-                count = self.count()
-                self.consume(depth + 1, count)
-                return Int32Array(tuple(self.packed() for _ in range(count)))
-            raise UnsupportedType(f"Unsupported uniform array type {element_type}")
+            return self.read_uniform_array(self.packed(), depth)
         if tag == _COLLECTION:
             return [self.read(depth + 1) for _ in range(self.count())]
         if tag == _MAP:
@@ -421,6 +416,15 @@ class _Reader(_Budget):
         if tag in (_POS_INFINITY, _NEG_INFINITY, _NAN):
             return Compact(Float64({_POS_INFINITY: math.inf, _NEG_INFINITY: -math.inf, _NAN: math.nan}[tag]))
         raise UnsupportedType(f"Unsupported POF type {tag}")
+
+    def read_uniform_array(self, element_type: int, depth: int) -> object:
+        if element_type == _OCTET:
+            return self.take(self.packed())
+        if element_type == _INT32:
+            count = self.count()
+            self.consume(depth + 1, count)
+            return Int32Array(tuple(self.packed() for _ in range(count)))
+        raise UnsupportedType(f"Unsupported uniform array type {element_type}")
 
     def read_record(self, type_id: int, version: int, depth: int) -> object:
         if type_id in (930, 935):
@@ -465,20 +469,111 @@ class _FrameReader(_Reader):
         # Keep intermediate map keys distinct from strings, numbers and collections.
         if tag == _ARRAY:
             return tuple(self.read(depth + 1) for _ in range(self.count()))
+        if tag == _INT128:
+            return tag, self.packed(128)
+        if tag == _SPARSE_ARRAY:
+            return self._sparse_array(depth)
+        if tag in (_DATE, _YEAR_MONTH_INTERVAL, _TIME, _TIME_INTERVAL, _DATETIME, _DAY_TIME_INTERVAL):
+            start = self.pos
+            self._temporal(tag)
+            return tag, self.data[start : self.pos]
         if tag in _DECIMALS:
             return self.decimal_parts(tag)
         if tag == _CHAR:
-            # One UTF-8 BMP scalar with no length prefix. Never consume a fourth byte.
-            first = self.byte()
-            if 0x80 <= first < 0xC2 or first >= 0xF0:
-                raise PofError("Invalid POF character")
-            extra = 0 if first < 0x80 else 1 if first < 0xE0 else 2
-            try:
-                char = (bytes([first]) + self.take(extra)).decode("utf-8")
-            except UnicodeDecodeError as error:
-                raise PofError("Invalid POF character") from error
-            return tag, char
+            return tag, self._character(array=False)
         return super().read_value(tag, depth)
+
+    def _character(self, *, array: bool) -> str:
+        # Java char[] stores UTF-16 code units individually, even unpaired surrogates.
+        # A standalone character still requires one Unicode scalar in the BMP.
+        first = self.byte()
+        if 0x80 <= first < 0xC2 or first >= 0xF0:
+            raise PofError("Invalid POF character")
+        extra = 0 if first < 0x80 else 1 if first < 0xE0 else 2
+        try:
+            return (bytes([first]) + self.take(extra)).decode("utf-8", "surrogatepass" if array else "strict")
+        except UnicodeDecodeError as error:
+            raise PofError("Invalid POF character") from error
+
+    def read_uniform_array(self, element_type: int, depth: int) -> object:
+        if element_type not in (_BOOLEAN, _INT16, _INT64, _FLOAT32, _FLOAT64, _CHAR):
+            return super().read_uniform_array(element_type, depth)
+
+        start = self.pos
+        count = self.count()
+        self.consume(depth + 1, count)
+        if element_type in (_FLOAT32, _FLOAT64):
+            # No conversion or normalization of IEEE payloads.
+            self.take(count * (4 if element_type == _FLOAT32 else 8))
+        elif element_type == _CHAR:
+            for _ in range(count):
+                self._character(array=True)
+        else:
+            for _ in range(count):
+                self.read_value(element_type, depth + 1)
+        return _UNIFORM_ARRAY, element_type, self.data[start : self.pos]
+
+    def _sparse_array(self, depth: int) -> tuple[int, bytes]:
+        # Java LongArray writes a logical length, then indexed values up to -1.
+        # Bound the span including holes, without allocating a dense array.
+        start = self.pos
+        length = self.packed()
+        if length < 0:
+            raise PofError("Negative sparse array length")
+        self.consume(depth + 1, length)
+        for index, _ in self.property_indexes():
+            if index >= length:
+                raise PofError("Sparse array index outside declared length")
+            # The element itself was charged above. Its children still consume budget.
+            self.read_value(self.packed(), depth + 1)
+        return _SPARSE_ARRAY, self.data[start : self.pos]
+
+    def _temporal(self, tag: int) -> None:
+        # Follow Java PofHelper checks, without narrowing years to Python datetime.
+        if tag in (_DATE, _DATETIME):
+            year, month, day = self.packed(), self.packed(), self.packed()
+            if not 1 <= month <= 12 or not 1 <= day <= calendar.monthrange(year, month)[1]:
+                raise PofError("Invalid POF date")
+            if tag == _DATE:
+                return
+        if tag == _YEAR_MONTH_INTERVAL:
+            years, months = self.packed(), self.packed()
+            if years == 0 and abs(months) > 11:
+                raise PofError("Invalid POF month interval")
+            return
+
+        if tag in (_TIME, _DATETIME):
+            self._clock()
+            return
+
+        days = self.packed() if tag == _DAY_TIME_INTERVAL else 0
+        parts = [self.packed() for _ in range(4)]
+        if days == 0:
+            # Only the first nonzero interval component can carry the sign.
+            for i, part in enumerate(parts):
+                if part:
+                    parts[i] = abs(part)
+                    break
+        self._check_time(*parts)
+
+    def _clock(self) -> None:
+        hour, minute, second, fraction = self.packed(), self.packed(), self.packed(), self.packed()
+        # Clock fractions are milliseconds when positive and nanoseconds when negative.
+        self._check_time(hour, minute, second, fraction * 1_000_000 if fraction > 0 else -fraction)
+        zone = self.byte()
+        if zone == 2:
+            hours, minutes = self.packed(), self.packed()
+            if abs(hours) > 23 or not 0 <= minutes <= 59:
+                raise PofError("Invalid POF zone offset")
+        elif zone not in (0, 1):
+            raise PofError("Invalid POF zone type")
+
+    @staticmethod
+    def _check_time(hour: int, minute: int, second: int, nanos: int) -> None:
+        if not (0 <= hour < 24 and 0 <= minute < 60 and 0 <= second <= 60 and 0 <= nanos < 1_000_000_000):
+            raise PofError("Invalid POF time")
+        if second == 60 and nanos:
+            raise PofError("Fractional POF leap second")
 
 
 def encode_raw(value: object) -> bytes:

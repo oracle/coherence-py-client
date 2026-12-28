@@ -566,6 +566,8 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
         cp = s2.compile_fixture(deps, temp, extra)
         edited = [pof_evolution.edit_account(suffix).hex() for suffix in pof_evolution.SUFFIXES]
         subprocess.run(["java", "-cp", cp, "grpc.client.interop.EvolutionFixtures", *edited], check=True, timeout=60)
+        edits = [pof_evolution.edit_future_record(record).hex() for record in pof_evolution.future_records().values()]
+        subprocess.run(["java", "-cp", cp, "grpc.client.interop.FutureFixtures", *edits], check=True, timeout=60)
         verify_controls(
             subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ControlFixtures"], text=True, timeout=60)
         )
