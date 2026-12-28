@@ -254,6 +254,8 @@ class PofSerializer(Serializer):
                 _pof.Char,
                 _pof.ObjectArray,
                 _pof.SparseArray,
+                _pof.UniformCollection,
+                _pof.UniformMap,
             ),
         ):
             raise _pof.UnsupportedType(f"Unsupported POF cache key: {type(key).__name__}")

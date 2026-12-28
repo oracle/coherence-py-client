@@ -142,6 +142,38 @@ Aggregate and processor results retain the existing Python list and
 Decimal representations for object arrays and decimals. Registered
 objects within those results still follow their declared field types.
 
+Uniform containers
+~~~~~~~~~~~~~~~~~~
+
+Use a uniform POF encoding when a Java schema declares the type of every
+element once in the container header. The type is retained even when the
+container is empty.
+
+.. code-block:: python
+
+    from coherence import pof
+
+    readings = pof.UniformCollection(pof.Int64, (pof.Int64(1), pof.Int64(2)))
+    labels = pof.ObjectArray(("left", "right"), element_type=str)
+    codes = pof.SparseArray(20, ((7, "X"),), element_type=str)
+    prices = pof.UniformMap(str, (("a", pof.Int64(2)),), value_type=pof.Int64)
+    properties = pof.UniformMap(str, (("id", pof.Int32(1)), ("name", None)))
+
+* Collections, sparse arrays and map declarations accept ``str``, ``bool``,
+  ``Char``, ``Octet``, ``Binary``, ``Int16``, ``Int32``, ``Int64``, ``BigInteger``,
+  ``Float32`` and ``Float64``. Uniform user-type declarations are unsupported.
+* Uniform object arrays accept ``str``, ``Binary`` and ``BigInteger``. Java
+  writes uniform boxed primitive arrays with the corresponding primitive
+  array encoding. For example, an ``Integer[]`` written with the uniform
+  Integer type reads as ``Int32Array``.
+* A declared type requires exact, non-null elements. Omit ``value_type``
+  for a map with uniform keys and individually tagged values. For nulls
+  in other positions, use a plain list, dictionary, or a tagged object
+  or sparse array. Java can select these forms when it sees a null.
+* Uniform containers are values only. Choose POF storage when the wire
+  declaration must survive. Conversion through Java storage can return
+  ordinary lists, dictionaries and tagged arrays with the same contents.
+
 POF dates, times and intervals
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

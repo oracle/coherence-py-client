@@ -31,7 +31,9 @@ _FLOAT32, _FLOAT64 = -5, -6
 _DECIMALS = {-8: (32, 7, 96), -9: (64, 16, 384), -10: (128, 34, 6144)}  # bits, precision, maximum scale
 _BOOLEAN, _OCTET, _BINARY, _CHAR, _STRING = -11, -12, -13, -14, -15
 _DATE, _YEAR_MONTH_INTERVAL, _TIME, _TIME_INTERVAL, _DATETIME, _DAY_TIME_INTERVAL = -16, -17, -18, -19, -20, -21
-_COLLECTION, _ARRAY, _UNIFORM_ARRAY, _SPARSE_ARRAY, _MAP = -22, -24, -25, -26, -28
+_COLLECTION, _UNIFORM_COLLECTION, _ARRAY, _UNIFORM_ARRAY = -22, -23, -24, -25
+_SPARSE_ARRAY, _UNIFORM_SPARSE_ARRAY = -26, -27
+_MAP, _UNIFORM_KEYS_MAP, _UNIFORM_MAP = -28, -29, -30
 _FALSE, _TRUE, _EMPTY_STRING, _EMPTY_COLLECTION, _NULL = -33, -34, -35, -36, -37
 _POS_INFINITY, _NEG_INFINITY, _NAN = -38, -39, -40
 _MINUS_ONE, _ZERO, _TWENTY_TWO = -41, -42, -64
@@ -135,11 +137,14 @@ class BigDecimal:
 
 @dataclass(frozen=True, slots=True)
 class ObjectArray:
-    """A Java Object[] with each element's type encoded separately."""
+    """Java Object[]. An optional element type selects uniform object encoding."""
 
     values: tuple[object, ...]
+    element_type: type | None = None
 
     def __post_init__(self) -> None:
+        if self.element_type is not None and self.element_type not in _OBJECT_ELEMENTS:
+            raise UnsupportedType("Use a primitive array for primitive element types")
         if type(self.values) is not tuple:
             raise PofError("Expected a tuple of array elements")
         if len(self.values) > _MAX_VALUES:
@@ -148,14 +153,17 @@ class ObjectArray:
 
 @dataclass(frozen=True, slots=True)
 class SparseArray:
-    """A tagged Java LongArray with holes distinct from explicit nulls."""
+    """A Java LongArray with holes distinct from explicit nulls."""
 
     length: int
     entries: tuple[tuple[int, object], ...]
+    element_type: type | None = None
 
     def __post_init__(self) -> None:
         if type(self.length) is not int or self.length < 0 or type(self.entries) is not tuple:
             raise PofError("Invalid POF sparse array")
+        if self.element_type is not None:
+            _element_tag(self.element_type)
         if self.length > _MAX_VALUES:
             raise LimitError("POF value limit exceeded")
         previous = -1
@@ -207,6 +215,72 @@ class Binary:
     """Java Binary. Plain Python bytes represent a Java byte array."""
 
     value: bytes
+
+
+# Intrinsics with a single tag and an unambiguous payload. Keep type
+# declarations even when the container is empty.
+_SCALARS: dict[type, int] = {
+    Int16: _INT16,
+    Int32: _INT32,
+    Int64: _INT64,
+    BigInteger: _INT128,
+    Float32: _FLOAT32,
+    Float64: _FLOAT64,
+    bool: _BOOLEAN,
+    Octet: _OCTET,
+    Binary: _BINARY,
+    Char: _CHAR,
+    str: _STRING,
+}
+_SCALAR_CLASSES = tuple(_SCALARS)
+_ELEMENT_TYPES = {tag: kind for kind, tag in _SCALARS.items()}
+_OBJECT_ELEMENTS = (str, Binary, BigInteger)
+
+
+def _element_tag(kind: type) -> int:
+    if type(kind) is not type or kind not in _SCALARS:
+        raise UnsupportedType("Unsupported uniform POF element type")
+    return _SCALARS[kind]
+
+
+@dataclass(frozen=True, slots=True)
+class UniformCollection:
+    """POF collection with one shared type and no null elements."""
+
+    element_type: type
+    values: tuple[object, ...]
+
+    def __post_init__(self) -> None:
+        _element_tag(self.element_type)
+        if type(self.values) is not tuple:
+            raise PofError("Expected a tuple of collection elements")
+        if len(self.values) > _MAX_VALUES:
+            raise LimitError("POF value limit exceeded")
+
+
+@dataclass(frozen=True, slots=True)
+class UniformMap:
+    """Ordered pairs with a shared key type and optionally a shared value type."""
+
+    key_type: type
+    entries: tuple[tuple[object, object], ...]
+    value_type: type | None = None
+
+    def __post_init__(self) -> None:
+        _element_tag(self.key_type)
+        if self.value_type is not None:
+            _element_tag(self.value_type)
+        if type(self.entries) is not tuple:
+            raise PofError("Expected a tuple of map entries")
+        if len(self.entries) * 2 > _MAX_VALUES:
+            raise LimitError("POF value limit exceeded")
+        seen = set()
+        for entry in self.entries:
+            if type(entry) is not tuple or len(entry) != 2 or type(entry[0]) is not self.key_type:
+                raise PofError("Expected pairs with the declared key type")
+            if entry[0] in seen:
+                raise PofError("Duplicate map key")
+            seen.add(entry[0])
 
 
 @dataclass(frozen=True, slots=True)
@@ -562,53 +636,64 @@ class _Writer(_Budget):
         else:
             raise UnsupportedType("No compact encoding for this value")
 
-    def write(self, value: object, depth: int = 0) -> None:
-        self.consume(depth)
-        if value is None:
-            self.packed(_NULL)
-        elif type(value) is bool:
-            self.packed(_BOOLEAN)
+    def _scalar(self, value: object) -> None:
+        # The caller has already written the tag or the container header.
+        if type(value) is bool:
             self.packed(int(value))
         elif isinstance(value, Int16):
-            self.packed(_INT16)
             self.packed(value.value, 16)
         elif isinstance(value, Int32):
-            self.packed(_INT32)
             self.packed(value.value)
         elif isinstance(value, Int64):
-            self.packed(_INT64)
             self.packed(value.value, 64)
-        elif isinstance(value, _Temporal):
-            self._temporal(value)
         elif isinstance(value, BigInteger):
-            self.packed(_INT128)
             self.packed(value.value, 128)
         elif isinstance(value, (Float32, Float64)):
-            self.packed(_FLOAT32 if isinstance(value, Float32) else _FLOAT64)
             self.append(value._wire)
-        elif isinstance(value, BigDecimal):
-            self.packed(next(tag for tag, (bits, _, _) in _DECIMALS.items() if bits == value.bits))
-            self.packed(value.unscaled, 128)
-            self.packed(value.scale)
         elif isinstance(value, Char):
-            self.packed(_CHAR)
             self.append(value.value.encode("utf-8"))
         elif isinstance(value, Octet):
             if type(value.value) is not int or not 0 <= value.value <= 255:
                 raise PofError("Expected unsigned octet")
-            self.packed(_OCTET)
             self.append(bytes([value.value]))
         elif isinstance(value, str):
             if len(value) > _MAX_BYTES - len(self.data):
                 raise LimitError("POF byte limit exceeded")
-            self.packed(_STRING)
             try:
                 self.blob(value.encode("utf-8"))
             except UnicodeEncodeError as error:
                 raise PofError("Invalid Unicode string") from error
         elif isinstance(value, Binary):
-            self.packed(_BINARY)
             self.blob(value.value)
+        else:
+            raise UnsupportedType("Unsupported scalar type")
+
+    def _element(self, item: object, kind: type | None, depth: int) -> None:
+        if kind is None:
+            self.write(item, depth)
+        else:
+            if type(item) is not kind:
+                raise PofError("Expected a non-null value of the declared uniform type")
+            self.consume(depth)
+            self._scalar(item)
+
+    def write(self, value: object, depth: int = 0) -> None:
+        self.consume(depth)
+        if value is None:
+            self.packed(_NULL)
+        elif isinstance(value, _SCALAR_CLASSES):
+            tag = _SCALARS.get(type(value))
+            if tag is None:
+                # Plain unregistered reads and writes permit scalar subclasses.
+                tag = next(t for cls, t in _SCALARS.items() if isinstance(value, cls))
+            self.packed(tag)
+            self._scalar(value)
+        elif isinstance(value, _Temporal):
+            self._temporal(value)
+        elif isinstance(value, BigDecimal):
+            self.packed(next(tag for tag, (bits, _, _) in _DECIMALS.items() if bits == value.bits))
+            self.packed(value.unscaled, 128)
+            self.packed(value.scale)
         elif isinstance(value, bytes):
             self.packed(_UNIFORM_ARRAY)
             self.packed(_OCTET)
@@ -623,14 +708,31 @@ class _Writer(_Budget):
         elif isinstance(value, (BooleanArray, _IntegerArray, _FloatArray)):
             self.uniform_array(value, depth)
         elif isinstance(value, SparseArray):
-            self.packed(_SPARSE_ARRAY)
+            self.packed(_SPARSE_ARRAY if value.element_type is None else _UNIFORM_SPARSE_ARRAY)
+            if value.element_type is not None:
+                self.packed(_element_tag(value.element_type))
             self.packed(value.length)
             # Each present element is charged by write. Charge the holes here.
             self.consume(depth + 1, value.length - len(value.entries))
             for index, item in value.entries:
                 self.packed(index)
-                self.write(item, depth + 1)
+                self._element(item, value.element_type, depth + 1)
             self.packed(-1)
+        elif isinstance(value, (UniformCollection, ObjectArray)) and value.element_type is not None:
+            self.packed(_UNIFORM_ARRAY if isinstance(value, ObjectArray) else _UNIFORM_COLLECTION)
+            self.packed(_element_tag(value.element_type))
+            self.packed(len(value.values))
+            for item in value.values:
+                self._element(item, value.element_type, depth + 1)
+        elif isinstance(value, UniformMap):
+            self.packed(_UNIFORM_KEYS_MAP if value.value_type is None else _UNIFORM_MAP)
+            self.packed(_element_tag(value.key_type))
+            if value.value_type is not None:
+                self.packed(_element_tag(value.value_type))
+            self.packed(len(value.entries))
+            for key, item in value.entries:
+                self._element(key, value.key_type, depth + 1)
+                self._element(item, value.value_type, depth + 1)
         elif isinstance(value, (list, ObjectArray)):
             self.packed(_ARRAY if isinstance(value, ObjectArray) else _COLLECTION)
             elements = value.values if isinstance(value, ObjectArray) else value
@@ -752,8 +854,8 @@ class _Reader(_Budget):
             return self.decimal(tag)
         if tag == _ARRAY:
             return ObjectArray(tuple(self.read(depth + 1) for _ in range(self.count())))
-        if tag == _SPARSE_ARRAY:
-            return self._sparse_array(depth)
+        if tag in (_SPARSE_ARRAY, _UNIFORM_SPARSE_ARRAY):
+            return self._sparse_array(depth, self._element_type() if tag == _UNIFORM_SPARSE_ARRAY else None)
         if tag == _DATE:
             return self._date()
         if tag == _TIME:
@@ -781,8 +883,21 @@ class _Reader(_Budget):
                 raise PofError("Invalid UTF-8 string") from error
         if tag == _UNIFORM_ARRAY:
             return self.read_uniform_array(self.packed(), depth)
+        if tag == _UNIFORM_COLLECTION:
+            kind = self._element_type()
+            return UniformCollection(kind, self._elements(kind, depth))
         if tag == _COLLECTION:
             return [self.read(depth + 1) for _ in range(self.count())]
+        if tag in (_UNIFORM_KEYS_MAP, _UNIFORM_MAP):
+            key_type = self._element_type()
+            value_type = self._element_type() if tag == _UNIFORM_MAP else None
+            entries = []
+            for _ in range(self.count(2)):
+                self.consume(depth + 1, 2)
+                k = self.read_value(_SCALARS[key_type], depth + 1)
+                v = self.read_value(self.packed() if value_type is None else _SCALARS[value_type], depth + 1)
+                entries.append((k, v))
+            return UniformMap(key_type, tuple(entries), value_type)
         if tag == _MAP:
             result: dict[object, object] = {}
             for _ in range(self.count(2)):
@@ -841,7 +956,21 @@ class _Reader(_Budget):
         except UnicodeDecodeError as error:
             raise PofError("Invalid POF character") from error
 
+    def _element_type(self) -> type:
+        tag = self.packed()
+        if tag not in _ELEMENT_TYPES:
+            raise UnsupportedType(f"Unsupported uniform element type {tag}")
+        return _ELEMENT_TYPES[tag]
+
+    def _elements(self, kind: type, depth: int) -> tuple[object, ...]:
+        count = self.count()
+        self.consume(depth + 1, count)
+        return tuple(self.read_value(_SCALARS[kind], depth + 1) for _ in range(count))
+
     def read_uniform_array(self, element_type: int, depth: int) -> object:
+        if element_type in (_STRING, _INT128, _BINARY):
+            kind = _ELEMENT_TYPES[element_type]
+            return ObjectArray(self._elements(kind, depth), kind)
         if element_type == _OCTET:
             return self.take(self.packed())
         count = self.count()
@@ -900,7 +1029,7 @@ class _Reader(_Budget):
             yield index, start
             previous = index
 
-    def _sparse_array(self, depth: int) -> object:
+    def _sparse_array(self, depth: int, kind: type | None) -> object:
         length = self.packed()
         if length < 0:
             raise PofError("Negative sparse array length")
@@ -910,18 +1039,19 @@ class _Reader(_Budget):
             if index >= length:
                 raise PofError("Sparse array index outside declared length")
             # The element itself was charged above. Its children still consume budget.
-            entries.append((index, self.read_value(self.packed(), depth + 1)))
-        return SparseArray(length, tuple(entries))
+            element_tag = self.packed() if kind is None else _SCALARS[kind]
+            entries.append((index, self.read_value(element_tag, depth + 1)))
+        return SparseArray(length, tuple(entries), kind)
 
 
 class _FrameReader(_Reader):
     """Structural reads never resolve classes or retain application objects."""
 
-    def _sparse_array(self, depth: int) -> object:
+    def _sparse_array(self, depth: int, kind: type | None) -> object:
         # Opaque sparse keys may contain unhashable values.
         start = self.pos
-        super()._sparse_array(depth)
-        return _SPARSE_ARRAY, self.data[start : self.pos]
+        super()._sparse_array(depth, kind)
+        return _SPARSE_ARRAY, kind, self.data[start : self.pos]
 
 
 def encode_raw(value: object) -> bytes:

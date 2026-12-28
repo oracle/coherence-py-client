@@ -145,7 +145,7 @@ def test_floating_point_width_and_overflow() -> None:
         ("1501000064", pof.TruncatedError),
         ("155e0064", pof.UnsupportedType),
         ("155f00", pof.UnsupportedType),
-        ("15584300", pof.UnsupportedType),  # BigInteger is not a Java primitive array element
+        ("15584600", pof.UnsupportedType),  # No float128 binding
         ("1547", pof.TruncatedError),
         ("154f", pof.TruncatedError),
     ],
