@@ -39,6 +39,7 @@ from tests.path_controls import path_controls
 from tests.pof_arrays import array_controls
 from tests.pof_controls import verify_controls
 from tests.pof_listeners import view_events
+from tests.pof_temporal import temporal_controls
 from tests.pof_types import Key, NewAccount, boxed_key_context, new_context, register_key
 from tests.processor_controls import processor_controls, register_item
 from tests.query_controls import query_filters
@@ -638,6 +639,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                             runner.run(key_identity(session, port, version))
                             runner.run(exchange(session, storage, proxy_member))
                             runner.run(key_events(session, storage, proxy_member))
+                            runner.run(temporal_controls(session))
                             for service in ("pof", "java"):
                                 runner.run(array_controls(session, service))
                                 runner.run(query_controls(session, service))

@@ -6,7 +6,7 @@
 
 Java numbers have explicit widths, including inside maps. Bare Python int and float
 are ambiguous. Float32 rounds to IEEE binary32, Float64 uses binary64. Decimal,
-temporal, reference and sparse encodings are outside the typed value subset. User types are
+reference and sparse encodings are outside the typed value subset. User types are
 inert indexed records. The caller must select POF before invoking the framed codec.
 """
 
@@ -16,7 +16,7 @@ import calendar
 import math
 import struct
 from dataclasses import dataclass, field
-from typing import ClassVar, Iterator, Self
+from typing import ClassVar, Iterator, Literal, Self
 
 _MARKER = b"\x15"
 _MAX_INDEX = 0x7FFFFFFE  # Java reserves Integer.MAX_VALUE for the end of a record.
@@ -221,6 +221,122 @@ class Float64Array(_FloatArray):
 _INTEGER_ARRAYS = {_INT16: (Int16Array, 16), _INT32: (Int32Array, 32), _INT64: (Int64Array, 64)}
 
 
+def _check_components(*parts: int) -> None:
+    if any(type(n) is not int or not -(2**31) <= n < 2**31 for n in parts):
+        raise PofError("Expected signed 32-bit integers for POF calendar components")
+
+
+def _check_clock(hour: int, minute: int, second: int, nanos: int) -> None:
+    if not (0 <= hour < 24 and 0 <= minute < 60 and 0 <= second <= 60 and 0 <= nanos < 1_000_000_000):
+        raise PofError("Invalid POF time")
+    if second == 60 and nanos:
+        raise PofError("Fractional POF leap second")
+
+
+def _check_interval(days: int, hours: int, minutes: int, seconds: int, nanos: int) -> None:
+    _check_components(days, hours, minutes, seconds, nanos)
+    # Java PofHelper allows a sign on the first nonzero component only.
+    parts = [hours, minutes, seconds, nanos]
+    if days == 0:
+        for i, part in enumerate(parts):
+            if part:
+                parts[i] = abs(part)
+                break
+    _check_clock(*parts)
+
+
+class _Temporal:
+    """Wire calendar and interval values. No implicit conversion to a local instant."""
+
+    __slots__ = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Date(_Temporal):
+    year: int
+    month: int
+    day: int
+
+    def __post_init__(self) -> None:
+        _check_components(self.year, self.month, self.day)
+        if not 1 <= self.month <= 12 or not 1 <= self.day <= calendar.monthrange(self.year, self.month)[1]:
+            raise PofError("Invalid POF date")
+
+
+@dataclass(frozen=True, slots=True)
+class ZoneOffset:
+    """Signed hours and unsigned offset minutes as encoded by Java RawTime."""
+
+    hours: int
+    minutes: int = 0
+
+    def __post_init__(self) -> None:
+        _check_components(self.hours, self.minutes)
+        if abs(self.hours) > 23 or not 0 <= self.minutes <= 59:
+            raise PofError("Invalid POF zone offset")
+
+
+@dataclass(frozen=True, slots=True)
+class Time(_Temporal):
+    """Wall time. An unspecified zone, UTC and an explicit zero offset are distinct."""
+
+    hour: int
+    minute: int
+    second: int
+    nanos: int = 0
+    zone: Literal["UTC"] | ZoneOffset | None = None
+
+    def __post_init__(self) -> None:
+        _check_components(self.hour, self.minute, self.second, self.nanos)
+        _check_clock(self.hour, self.minute, self.second, self.nanos)
+        if self.zone is not None and type(self.zone) is not ZoneOffset and self.zone != "UTC":
+            raise PofError("Invalid POF time zone")
+
+
+@dataclass(frozen=True, slots=True)
+class Timestamp(_Temporal):
+    date: Date
+    time: Time
+
+    def __post_init__(self) -> None:
+        if type(self.date) is not Date or type(self.time) is not Time:
+            raise PofError("Expected POF Date and Time")
+
+
+@dataclass(frozen=True, slots=True)
+class YearMonthInterval(_Temporal):
+    years: int
+    months: int
+
+    def __post_init__(self) -> None:
+        _check_components(self.years, self.months)
+        if self.years == 0 and abs(self.months) > 11:
+            raise PofError("Invalid POF month interval")
+
+
+@dataclass(frozen=True, slots=True)
+class TimeInterval(_Temporal):
+    hours: int
+    minutes: int
+    seconds: int
+    nanos: int = 0
+
+    def __post_init__(self) -> None:
+        _check_interval(0, self.hours, self.minutes, self.seconds, self.nanos)
+
+
+@dataclass(frozen=True, slots=True)
+class DayTimeInterval(_Temporal):
+    days: int
+    hours: int
+    minutes: int
+    seconds: int
+    nanos: int = 0
+
+    def __post_init__(self) -> None:
+        _check_interval(self.days, self.hours, self.minutes, self.seconds, self.nanos)
+
+
 @dataclass(frozen=True, slots=True)
 class UserType:
     type_id: int
@@ -296,6 +412,52 @@ class _Writer(_Budget):
             for number in array.values:
                 self.packed(number, bits)
 
+    def _date(self, value: Date) -> None:
+        self.packed(value.year)
+        self.packed(value.month)
+        self.packed(value.day)
+
+    def _clock(self, value: Time) -> None:
+        self.packed(value.hour)
+        self.packed(value.minute)
+        self.packed(value.second)
+        millis, remainder = divmod(value.nanos, 1_000_000)
+        self.packed(-value.nanos if remainder else millis)
+        if isinstance(value.zone, ZoneOffset):
+            self.packed(2)
+            self.packed(value.zone.hours)
+            self.packed(value.zone.minutes)
+        else:
+            self.packed(1 if value.zone == "UTC" else 0)
+
+    def _temporal(self, value: _Temporal) -> None:
+        if isinstance(value, Date):
+            self.packed(_DATE)
+            self._date(value)
+        elif isinstance(value, Time):
+            self.packed(_TIME)
+            self._clock(value)
+        elif isinstance(value, Timestamp):
+            self.packed(_DATETIME)
+            self._date(value.date)
+            self._clock(value.time)
+        elif isinstance(value, YearMonthInterval):
+            self.packed(_YEAR_MONTH_INTERVAL)
+            self.packed(value.years)
+            self.packed(value.months)
+        elif isinstance(value, (TimeInterval, DayTimeInterval)):
+            if isinstance(value, DayTimeInterval):
+                self.packed(_DAY_TIME_INTERVAL)
+                self.packed(value.days)
+            else:
+                self.packed(_TIME_INTERVAL)
+            self.packed(value.hours)
+            self.packed(value.minutes)
+            self.packed(value.seconds)
+            self.packed(value.nanos)
+        else:
+            raise UnsupportedType("Unsupported temporal value")
+
     def compact(self, value: object) -> None:
         if type(value) is bool:
             self.packed(_TRUE if value else _FALSE)
@@ -326,6 +488,8 @@ class _Writer(_Budget):
         elif isinstance(value, Int64):
             self.packed(_INT64)
             self.packed(value.value, 64)
+        elif isinstance(value, _Temporal):
+            self._temporal(value)
         elif isinstance(value, BigInteger):
             self.packed(_INT128)
             self.packed(value.value, 128)
@@ -480,6 +644,18 @@ class _Reader(_Budget):
             return Int64(self.packed(64))
         if tag == _INT128:
             return BigInteger(self.packed(128))
+        if tag == _DATE:
+            return self._date()
+        if tag == _TIME:
+            return self._clock()
+        if tag == _DATETIME:
+            return Timestamp(self._date(), self._clock())
+        if tag == _YEAR_MONTH_INTERVAL:
+            return YearMonthInterval(self.packed(), self.packed())
+        if tag == _TIME_INTERVAL:
+            return TimeInterval(self.packed(), self.packed(), self.packed(), self.packed())
+        if tag == _DAY_TIME_INTERVAL:
+            return DayTimeInterval(self.packed(), self.packed(), self.packed(), self.packed(), self.packed())
         if tag == _FLOAT32:
             return Float32(struct.unpack(">f", self.take(4))[0])
         if tag == _FLOAT64:
@@ -528,6 +704,20 @@ class _Reader(_Budget):
         if tag in (_POS_INFINITY, _NEG_INFINITY, _NAN):
             return Compact(Float64({_POS_INFINITY: math.inf, _NEG_INFINITY: -math.inf, _NAN: math.nan}[tag]))
         raise UnsupportedType(f"Unsupported POF type {tag}")
+
+    def _date(self) -> Date:
+        return Date(self.packed(), self.packed(), self.packed())
+
+    def _clock(self) -> Time:
+        hour, minute, second, fraction = self.packed(), self.packed(), self.packed(), self.packed()
+        # Clock fractions are milliseconds when positive and nanoseconds when negative.
+        nanos = fraction * 1_000_000 if fraction > 0 else -fraction
+        zone = self.byte()
+        if zone == 2:
+            return Time(hour, minute, second, nanos, ZoneOffset(self.packed(), self.packed()))
+        if zone not in (0, 1):
+            raise PofError("Invalid POF zone type")
+        return Time(hour, minute, second, nanos, "UTC" if zone else None)
 
     def _character(self, *, array: bool) -> str:
         # Java char[] stores UTF-16 code units individually, even unpaired surrogates.
@@ -610,10 +800,6 @@ class _FrameReader(_Reader):
             return tuple(self.read(depth + 1) for _ in range(self.count()))
         if tag == _SPARSE_ARRAY:
             return self._sparse_array(depth)
-        if tag in (_DATE, _YEAR_MONTH_INTERVAL, _TIME, _TIME_INTERVAL, _DATETIME, _DAY_TIME_INTERVAL):
-            start = self.pos
-            self._temporal(tag)
-            return tag, self.data[start : self.pos]
         if tag in _DECIMALS:
             return self.decimal_parts(tag)
         if tag == _CHAR:
@@ -634,53 +820,6 @@ class _FrameReader(_Reader):
             # The element itself was charged above. Its children still consume budget.
             self.read_value(self.packed(), depth + 1)
         return _SPARSE_ARRAY, self.data[start : self.pos]
-
-    def _temporal(self, tag: int) -> None:
-        # Follow Java PofHelper checks, without narrowing years to Python datetime.
-        if tag in (_DATE, _DATETIME):
-            year, month, day = self.packed(), self.packed(), self.packed()
-            if not 1 <= month <= 12 or not 1 <= day <= calendar.monthrange(year, month)[1]:
-                raise PofError("Invalid POF date")
-            if tag == _DATE:
-                return
-        if tag == _YEAR_MONTH_INTERVAL:
-            years, months = self.packed(), self.packed()
-            if years == 0 and abs(months) > 11:
-                raise PofError("Invalid POF month interval")
-            return
-
-        if tag in (_TIME, _DATETIME):
-            self._clock()
-            return
-
-        days = self.packed() if tag == _DAY_TIME_INTERVAL else 0
-        parts = [self.packed() for _ in range(4)]
-        if days == 0:
-            # Only the first nonzero interval component can carry the sign.
-            for i, part in enumerate(parts):
-                if part:
-                    parts[i] = abs(part)
-                    break
-        self._check_time(*parts)
-
-    def _clock(self) -> None:
-        hour, minute, second, fraction = self.packed(), self.packed(), self.packed(), self.packed()
-        # Clock fractions are milliseconds when positive and nanoseconds when negative.
-        self._check_time(hour, minute, second, fraction * 1_000_000 if fraction > 0 else -fraction)
-        zone = self.byte()
-        if zone == 2:
-            hours, minutes = self.packed(), self.packed()
-            if abs(hours) > 23 or not 0 <= minutes <= 59:
-                raise PofError("Invalid POF zone offset")
-        elif zone not in (0, 1):
-            raise PofError("Invalid POF zone type")
-
-    @staticmethod
-    def _check_time(hour: int, minute: int, second: int, nanos: int) -> None:
-        if not (0 <= hour < 24 and 0 <= minute < 60 and 0 <= second <= 60 and 0 <= nanos < 1_000_000_000):
-            raise PofError("Invalid POF time")
-        if second == 60 and nanos:
-            raise PofError("Fractional POF leap second")
 
 
 def encode_raw(value: object) -> bytes:

@@ -241,7 +241,7 @@ class PofSerializer(Serializer):
     def _check_key(key: object) -> None:
         # Java arrays and collections are not scalar cache keys. Compact
         # constants lose boxed type information (notably Integer vs Long).
-        if key is None or isinstance(key, (bytes, list, dict, _pof.Compact, _pof._PrimitiveArray)):
+        if key is None or isinstance(key, (bytes, list, dict, _pof.Compact, _pof._PrimitiveArray, _pof._Temporal)):
             raise _pof.UnsupportedType(f"Unsupported POF cache key: {type(key).__name__}")
         if isinstance(key, _VectorValue):
             raise _pof.UnsupportedType("AI vectors and documents cannot be used as POF cache keys")

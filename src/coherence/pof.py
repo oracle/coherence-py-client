@@ -15,6 +15,8 @@ from ._pof import Binary as Binary
 from ._pof import BooleanArray as BooleanArray
 from ._pof import CharArray as CharArray
 from ._pof import Compact as Compact
+from ._pof import Date as Date
+from ._pof import DayTimeInterval as DayTimeInterval
 from ._pof import Float32 as Float32
 from ._pof import Float32Array as Float32Array
 from ._pof import Float64 as Float64
@@ -27,8 +29,14 @@ from ._pof import Int64 as Int64
 from ._pof import Int64Array as Int64Array
 from ._pof import Octet as Octet
 from ._pof import PofError as PofError
+from ._pof import Time as Time
+from ._pof import TimeInterval as TimeInterval
+from ._pof import Timestamp as Timestamp
 from ._pof import UnsupportedType as UnsupportedType
 from ._pof import UserType as UserType
+from ._pof import YearMonthInterval as YearMonthInterval
+
+ZoneOffset = _pof.ZoneOffset
 
 T = TypeVar("T")
 _Schema = tuple[tuple[int, type[Any], bool], ...]
@@ -54,6 +62,12 @@ _NATIVE = (
     Int64Array,
     Float32Array,
     Float64Array,
+    Date,
+    Time,
+    Timestamp,
+    YearMonthInterval,
+    TimeInterval,
+    DayTimeInterval,
     Compact,
 )
 
