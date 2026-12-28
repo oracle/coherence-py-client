@@ -6,7 +6,7 @@
 
 from dataclasses import dataclass
 
-from coherence.pof import Evolvable, PofContext, PofReader, PofWriter
+from coherence.pof import Evolvable, Int64, PofContext, PofReader, PofWriter
 
 
 @dataclass
@@ -41,6 +41,22 @@ def register_key(context: PofContext) -> None:
         writer.write_int64(1, key.id)
 
     context.register(10001, Key, read=lambda r: Key(tenant=r.read_string(0), id=r.read_int64(1)), write=write)
+
+
+def boxed_key_context() -> PofContext:
+    """Same type ID as Key, using Java writeObject(Long) instead of writeLong."""
+
+    def read(reader: PofReader) -> Key:
+        tenant = reader.read_string(0)
+        value = reader.read_object(1, Int64)
+        assert value is not None
+        return Key(value.value, tenant)
+
+    def write(writer: PofWriter, key: Key) -> None:
+        writer.write_string(0, key.tenant)
+        writer.write_object(1, Int64(key.id), Int64)
+
+    return PofContext().register(10001, Key, read=read, write=write)
 
 
 @dataclass(slots=True, frozen=True)

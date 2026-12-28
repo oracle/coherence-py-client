@@ -179,6 +179,9 @@ class PofSerializer(Serializer):
         self._context = context._snapshot() if context is not None else None
 
     def serialize(self, obj: object) -> bytes:
+        return self._encode(obj)
+
+    def _encode(self, obj: object) -> bytes:
         if self._context is not None:
             return self._context._encode(obj)
         writer = _ValueWriter()
@@ -203,20 +206,36 @@ class PofSerializer(Serializer):
             return None
         return ResultReader(self._context or PofContext(), value).root()
 
-    def serialize_key(self, key: object) -> bytes:
+    def _encode_key(self, key: object) -> bytes:
         self._check_key(key)
         return self.serialize(key)
 
+    def serialize_key(self, key: object) -> bytes:
+        frame = self._encode_key(key)
+        if self._context is not None:
+            self._context._validate_key(key, frame)
+        return frame
+
     def serialize_keys(self, keys: Iterable[object]) -> list[bytes]:
-        encoded = super().serialize_keys(keys)
+        batch = tuple(keys)
+        encoded = [self._encode_key(key) for key in batch]
         if len(set(encoded)) != len(encoded):
             raise _pof.PofError("Multiple cache keys have the same POF encoding")
+        if self._context is not None:
+            for key, frame in zip(batch, encoded, strict=True):
+                self._context._validate_key(key, frame)
         return encoded
 
     def deserialize_key(self, data: bytes) -> Any:
         key: object = self.deserialize(data)
-        self._check_key(key)
+        self._check_received_key(key, data, self._encode)
         return key
+
+    @staticmethod
+    def _check_received_key(key: object, data: bytes, encode: Callable[[object], bytes]) -> None:
+        PofSerializer._check_key(key)
+        if encode(key) != data:
+            raise _pof.PofError("Received a non-reproducible POF cache key")
 
     @staticmethod
     def _check_key(key: object) -> None:

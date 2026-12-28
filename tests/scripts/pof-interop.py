@@ -38,7 +38,7 @@ from tests.near_lifecycle import near_lifecycle
 from tests.path_controls import path_controls
 from tests.pof_controls import verify_controls
 from tests.pof_listeners import view_events
-from tests.pof_types import Key, NewAccount, new_context, register_key
+from tests.pof_types import Key, NewAccount, boxed_key_context, new_context, register_key
 from tests.processor_controls import processor_controls, register_item
 from tests.query_controls import query_filters
 from tests.repair_queries import repair_queries
@@ -86,6 +86,33 @@ async def operation(session: Session, name: str, op: str) -> str:
 
 def typed_keys() -> dict[str, object]:
     return {"integer": pof.Int32(1), "long": pof.Int64(1), "boolean": True, "key": Key(2**53 + 1, "west")}
+
+
+async def key_identity(session: Session, port: str, version: int) -> None:
+    """Store an explicit boxed Long, then try to reuse it with a primitive binding."""
+    options = Options(address=f"127.0.0.1:{port}", ser_format="pof", pof_context=boxed_key_context())
+    peer = await Session.create(options) if version else Session(options)
+    try:
+        name = "pof-" + uuid4().hex
+        boxed, primitive = await peer.get_cache(name), await session.get_cache(name)
+        key = Key(1, "west")
+        await boxed.put(key, "one")
+        assert [k async for k in await boxed.keys()] == [key]
+        try:
+            async for _ in await primitive.keys():
+                raise AssertionError("A different binary key escaped the query")
+        except pof.PofError as error:
+            assert "non-reproducible" in str(error)
+        else:
+            raise AssertionError("The key mismatch was silently dropped")
+        assert await boxed.remove(key) == "one"
+        shared = Key(42, "west")
+        await boxed.put(shared, "answer")
+        assert [k async for k in await primitive.keys()] == [shared]
+        assert await primitive.remove(shared) == "answer"
+        print(f"verified v{version} boxed and primitive POF key identity")
+    finally:
+        await peer.close()
 
 
 async def exchange(session: Session, storage: Any, proxy_member: Any) -> None:
@@ -582,6 +609,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                         runner.run(comparator_controls(client, legacy, service, sorted_results))
                             finally:
                                 runner.run(legacy.close())
+                            runner.run(key_identity(session, port, version))
                             runner.run(exchange(session, storage, proxy_member))
                             runner.run(key_events(session, storage, proxy_member))
                             for service in ("pof", "java"):

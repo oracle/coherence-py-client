@@ -359,7 +359,7 @@ class _ControlWriter(_ObjectWriter):
         self.consume(depth)
         self.packed(wire._MAP)
         self.packed(len(operand.entries))
-        seen: set[bytes] = set()
+        seen: dict[bytes, object] = {}
         for key, value in operand.entries.items():
             PofSerializer._check_key(key)
             start = len(self.data)
@@ -367,8 +367,10 @@ class _ControlWriter(_ObjectWriter):
             encoded = bytes(self.data[start:])
             if encoded in seen:
                 raise wire.PofError("Duplicate POF processor key")
-            seen.add(encoded)
+            seen[encoded] = key
             self._write_operand(value, depth + 1, operand.versionable)
+        for encoded, key in seen.items():
+            self._context._validate_key(key, wire._MARKER + encoded)
 
     def write(self, value: object, depth: int = 0) -> None:
         if self._operand:
@@ -411,6 +413,8 @@ class _ControlWriter(_ObjectWriter):
                 offset = len(self.data)
                 super().write(item, depth + 1)
                 frames.append(bytes(self.data[offset:]))
+                if value.keys:
+                    self._context._validate_key(item, wire._MARKER + frames[-1])
             if value.keys:
                 if len(set(frames)) != len(frames):
                     raise wire.PofError("Multiple cache keys have the same POF encoding")
@@ -442,10 +446,16 @@ class ResultReader(_ObjectReader):
 
     def read_record(self, type_id: int, version: int, depth: int) -> object:
         if type_id == 936:
-            record = wire.UserType(type_id, version, tuple((i, v) for i, v, _ in self.properties(depth)))
-            result = _pof_ai.result(record)
-            PofSerializer._check_key(result.key)
-            return result
+            fields = []
+            for index, _ in self.property_indexes():
+                start = self.pos
+                value = self.read(depth + 1)
+                if index == 0:
+                    PofSerializer._check_received_key(
+                        value, wire._MARKER + self.data[start : self.pos], self._context._encode
+                    )
+                fields.append((index, value))
+            return _pof_ai.result(wire.UserType(type_id, version, tuple(fields)))
         if type_id in (11, 17):  # NullImplementation.getSet() and getMap()
             if version or self.packed() != -1:
                 raise wire.PofError("Invalid POF empty result")

@@ -239,6 +239,15 @@ compact constants and duplicate POF encodings within a bulk request before
 sending it. Python can collapse equal keys when building a set or dictionary,
 before the client sees them. Use explicit widths from the start.
 
+A registered key must round-trip to an equal object with the same hash
+and the same POF bytes. The client checks the binding before sending the
+key and checks that every decoded key reproduces its original bytes.
+A mismatch raises ``PofError``. Use deterministic readers and writers.
+For example, if Java writes a property with ``writeObject`` and a boxed
+``Long``, use ``read_object`` and ``write_object`` with ``Int64``. The primitive
+``write_int64`` can omit zero or compact one, changing the binary key.
+Ordinary value decoding does not require this byte-for-byte match.
+
 A missing key contributes no row to ``get_all``. For POF, ``get_or_default``
 returns the default only for a missing entry. A present serialized null
 returns ``None``.
