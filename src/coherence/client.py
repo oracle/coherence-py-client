@@ -66,6 +66,7 @@ from .pof import PofContext, PofFrame
 from .processor import EntryProcessor
 from .proxy_service_messages_v1_pb2 import ProxyRequest, ProxyResponse
 from .proxy_service_v1_pb2_grpc import ProxyServiceStub
+from .queue import NamedQueue, _Queues
 from .serialization import Serializer, SerializerRegistry, _FrameSerializer
 from .services_pb2_grpc import NamedCacheServiceStub
 from .util import (
@@ -2190,6 +2191,7 @@ class Session:
 
         self._handshake = _Handshake(self)
         self._messaging = Messaging(self)
+        self._queues = _Queues(self)
 
         self._emitter: EventEmitter = EventEmitter()
         self._state_change: Task[None] | None = None
@@ -2317,6 +2319,14 @@ class Session:
                 f"Session(id={self.session_id}, closed={self.closed}, state={self._channel.get_state(False)},"
                 f" caches/maps={len(self._caches)}, protocol-version={self._protocol_version} options={self.options})"
             )
+
+    async def get_queue(self, name: str) -> NamedQueue[V]:
+        """Return a shared JSON FIFO queue on a v1 session."""
+        return await self._queues.get(name, False)
+
+    async def get_paged_queue(self, name: str) -> NamedQueue[V]:
+        """Return a shared JSON paged queue on a v1 session."""
+        return await self._queues.get(name, True)
 
     # noinspection PyProtectedMember
     @_pre_call_session
