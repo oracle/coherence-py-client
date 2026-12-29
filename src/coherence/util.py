@@ -26,6 +26,7 @@ from .cache_service_messages_v1_pb2 import PutAllRequest as V1PutAllRequest
 from .cache_service_messages_v1_pb2 import PutRequest as V1PutRequest
 from .cache_service_messages_v1_pb2 import QueryRequest
 from .cache_service_messages_v1_pb2 import ReplaceMappingRequest as V1ReplaceMappingRequest
+from .cache_service_messages_v1_pb2 import ResponseType
 from .common_messages_v1_pb2 import BinaryKeyAndValue, CollectionOfBytesValues, OptionalValue
 from .comparator import Comparator
 from .entry import MapEntry
@@ -176,7 +177,8 @@ class IntValueTransformer(ResponseTransformer[int]):
 
     def transform(self, response: NamedCacheResponse) -> int:
         value = Int32Value()
-        response.message.Unpack(value)
+        if not response.message.Unpack(value):
+            raise ValueError("Expected Int32Value for cache size")
         return value.value
 
 
@@ -186,7 +188,8 @@ class BoolValueTransformer(ResponseTransformer[bool]):
 
     def transform(self, response: NamedCacheResponse) -> bool:
         bool_value = BoolValue()
-        response.message.Unpack(bool_value)
+        if not response.message.Unpack(bool_value):
+            raise ValueError("Expected BoolValue for cache response")
         return bool_value.value
 
 
@@ -231,6 +234,8 @@ class CookieTransformer(ResponseTransformer[bytes]):
 class CacheIdTransformer(ResponseTransformer[int]):
 
     def transform(self, response: NamedCacheResponse) -> int:
+        if response.cacheId <= 0 or response.HasField("message"):
+            raise ValueError("Expected an assigned cache ID without a payload")
         return response.cacheId
 
 
@@ -262,20 +267,41 @@ class ResponseObserver(ABC):
 
 
 class UnaryDispatcher(ResponseObserver, Dispatcher, ScalarResultProducer[T]):
-    def __init__(self, timeout: float, request: ProxyRequest, transformer: Optional[ResponseTransformer[T]] = None):
+    def __init__(
+        self,
+        timeout: float,
+        request: ProxyRequest,
+        transformer: Optional[ResponseTransformer[T]] = None,
+        *,
+        cache_id: int,
+    ):
         ResponseObserver.__init__(self, request)
         Dispatcher.__init__(self, timeout)
-        self._waiter = Event()
         self._transformer = transformer
-        self._result: T
-        self._complete: bool = False
+        self._cache_id = cache_id
+        self._received = False
+        self._result: T | None = None
 
     def _next(self, response: NamedCacheResponse) -> None:
-        if self._complete is True:
+        if self._complete:
             return
+        if self._transformer is None:
+            raise ValueError("Unexpected result for acknowledgement-only cache request")
+        if self._received:
+            raise ValueError("Multiple results for unary cache request")
+        if response.type != ResponseType.Message:
+            raise ValueError("Expected cache response of type Message")
+        # The Java proxy omits cacheId for some replies. EnsureCache assigns a new ID.
+        if self._cache_id and response.cacheId not in (0, self._cache_id):
+            raise ValueError("Unexpected cache ID in unary response")
+        self._result = self._transformer.transform(response)
+        # A decoded null is still a result. Only Complete can confirm it.
+        self._received = True
 
-        if self._transformer is not None:
-            self._result = self._transformer.transform(response)
+    def _done(self) -> None:
+        if self._error is None and self._transformer is not None and not self._received:
+            self._error = ValueError("Missing result for unary cache request")
+        super()._done()
 
     async def dispatch(self, stream_handler: Any) -> None:
         from . import _TIMEOUT_CONTEXT_VAR
@@ -299,7 +325,11 @@ class UnaryDispatcher(ResponseObserver, Dispatcher, ScalarResultProducer[T]):
             raise
 
     def result(self) -> T:
-        return self._result
+        if not self._complete:
+            raise RuntimeError("Unary cache request has not completed")
+        if self._error is not None:
+            raise self._error
+        return cast(T, self._result)
 
 
 class QueryIterator(AsyncIterator[T]):
@@ -911,6 +941,13 @@ class RequestFactoryV1:
 
         return ProxyRequest(id=2, init=init_request)
 
+    def _unary(
+        self, request: NamedCacheRequest, transformer: ResponseTransformer[T] | None = None
+    ) -> UnaryDispatcher[T]:
+        return UnaryDispatcher(
+            self.request_timeout, self.create_proxy_request(request), transformer, cache_id=request.cacheId
+        )
+
     def ensure_request(self, cache_name: str) -> UnaryDispatcher[int]:
         cache_request = EnsureCacheRequest(cache=cache_name)
 
@@ -921,9 +958,7 @@ class RequestFactoryV1:
             type=NamedCacheRequestType.EnsureCache,
             message=any_cache_request,
         )
-        return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(named_cache_request), CacheIdTransformer(self._serializer)
-        )
+        return self._unary(named_cache_request, CacheIdTransformer(self._serializer))
 
     def put_request(self, key: K, value: V, ttl: int = 0) -> UnaryDispatcher[Optional[V]]:
         request: NamedCacheRequest = self._create_named_cache_request(
@@ -935,20 +970,14 @@ class RequestFactoryV1:
             NamedCacheRequestType.Put,
         )
 
-        return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(request), BytesValueTransformer(self._serializer)
-        )
+        return self._unary(request, BytesValueTransformer(self._serializer))
 
     def get_request(self, key: K, default: Optional[V] = None) -> UnaryDispatcher[Optional[V]]:
         request: NamedCacheRequest = self._create_named_cache_request(
             BytesValue(value=self._serializer.serialize_key(key)), NamedCacheRequestType.Get
         )
 
-        return UnaryDispatcher(
-            self.request_timeout,
-            self.create_proxy_request(request),
-            OptionalValueTransformer(self._serializer, default),
-        )
+        return self._unary(request, OptionalValueTransformer(self._serializer, default))
 
     def get_all_request(self, keys: set[K]) -> StreamingDispatcher[MapEntry[K, V]]:
         if keys is None:
@@ -975,9 +1004,7 @@ class RequestFactoryV1:
             NamedCacheRequestType.PutIfAbsent,
         )
 
-        return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(request), BytesValueTransformer(self._serializer)
-        )
+        return self._unary(request, BytesValueTransformer(self._serializer))
 
     def put_all_request(self, kv_map: dict[K, V], ttl: Optional[int] = 0) -> Dispatcher:
         # oracle/coherence#234: the non-default v1 expiry path can acknowledge a
@@ -995,14 +1022,14 @@ class RequestFactoryV1:
             NamedCacheRequestType.PutAll,
         )
 
-        return UnaryDispatcher(self.request_timeout, self.create_proxy_request(request))
+        return self._unary(request)
 
     def clear_request(self) -> Dispatcher:
         named_cache_request = NamedCacheRequest(
             type=NamedCacheRequestType.Clear,
             cacheId=self.cache_id,
         )
-        return UnaryDispatcher(self.request_timeout, self.create_proxy_request(named_cache_request))
+        return self._unary(named_cache_request)
 
     def destroy_request(self) -> Dispatcher:
         named_cache_request: NamedCacheRequest = NamedCacheRequest(
@@ -1010,23 +1037,22 @@ class RequestFactoryV1:
             cacheId=self.cache_id,
         )
 
-        return UnaryDispatcher(self.request_timeout, self.create_proxy_request(named_cache_request))
+        return self._unary(named_cache_request)
 
     def truncate_request(self) -> Dispatcher:
         named_cache_request: NamedCacheRequest = NamedCacheRequest(
             type=NamedCacheRequestType.Truncate,
             cacheId=self.cache_id,
         )
-        return UnaryDispatcher(self.request_timeout, self.create_proxy_request(named_cache_request))
+        return self._unary(named_cache_request)
 
     def remove_request(self, key: K) -> UnaryDispatcher[Optional[V]]:
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
             BytesValue(value=self._serializer.serialize_key(key)), NamedCacheRequestType.Remove
         )
 
-        return UnaryDispatcher(
-            self.request_timeout,
-            self.create_proxy_request(named_cache_request),
+        return self._unary(
+            named_cache_request,
             BytesValueTransformer(self._serializer),
         )
 
@@ -1036,9 +1062,7 @@ class RequestFactoryV1:
             NamedCacheRequestType.RemoveMapping,
         )
 
-        return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(named_cache_request), BoolValueTransformer(self._serializer)
-        )
+        return self._unary(named_cache_request, BoolValueTransformer(self._serializer))
 
     def replace_request(self, key: K, value: V) -> UnaryDispatcher[Optional[V]]:
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
@@ -1046,9 +1070,8 @@ class RequestFactoryV1:
             NamedCacheRequestType.Replace,
         )
 
-        return UnaryDispatcher(
-            self.request_timeout,
-            self.create_proxy_request(named_cache_request),
+        return self._unary(
+            named_cache_request,
             BytesValueTransformer(self._serializer),
         )
 
@@ -1062,36 +1085,28 @@ class RequestFactoryV1:
             NamedCacheRequestType.ReplaceMapping,
         )
 
-        return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(named_cache_request), BoolValueTransformer(self._serializer)
-        )
+        return self._unary(named_cache_request, BoolValueTransformer(self._serializer))
 
     def contains_entry_request(self, key: K, value: V) -> UnaryDispatcher[bool]:
         request = self._create_named_cache_request(
             BinaryKeyAndValue(key=self._serializer.serialize_key(key), value=self._serializer.serialize(value)),
             NamedCacheRequestType.ContainsEntry,
         )
-        return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(request), BoolValueTransformer(self._serializer)
-        )
+        return self._unary(request, BoolValueTransformer(self._serializer))
 
     def contains_key_request(self, key: K) -> UnaryDispatcher[bool]:
         named_cache_request = self._create_named_cache_request(
             BytesValue(value=self._serializer.serialize_key(key)), NamedCacheRequestType.ContainsKey
         )
 
-        return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(named_cache_request), BoolValueTransformer(self._serializer)
-        )
+        return self._unary(named_cache_request, BoolValueTransformer(self._serializer))
 
     def contains_value_request(self, value: V) -> UnaryDispatcher[bool]:
         named_cache_request = self._create_named_cache_request(
             BytesValue(value=self._serializer.serialize(value)), NamedCacheRequestType.ContainsValue
         )
 
-        return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(named_cache_request), BoolValueTransformer(self._serializer)
-        )
+        return self._unary(named_cache_request, BoolValueTransformer(self._serializer))
 
     def is_empty_request(self) -> UnaryDispatcher[bool]:
         named_cache_request = NamedCacheRequest(
@@ -1099,9 +1114,7 @@ class RequestFactoryV1:
             cacheId=self.cache_id,
         )
 
-        return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(named_cache_request), BoolValueTransformer(self._serializer)
-        )
+        return self._unary(named_cache_request, BoolValueTransformer(self._serializer))
 
     def is_ready_request(self) -> UnaryDispatcher[bool]:
         named_cache_request = NamedCacheRequest(
@@ -1109,9 +1122,7 @@ class RequestFactoryV1:
             cacheId=self.cache_id,
         )
 
-        return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(named_cache_request), BoolValueTransformer(self._serializer)
-        )
+        return self._unary(named_cache_request, BoolValueTransformer(self._serializer))
 
     def size_request(self) -> UnaryDispatcher[int]:
         named_cache_request = NamedCacheRequest(
@@ -1119,9 +1130,7 @@ class RequestFactoryV1:
             cacheId=self.cache_id,
         )
 
-        return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(named_cache_request), IntValueTransformer(self._serializer)
-        )
+        return self._unary(named_cache_request, IntValueTransformer(self._serializer))
 
     def invoke_request(self, key: K, processor: EntryProcessor[R]) -> UnaryDispatcher[Optional[R]]:
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
@@ -1134,9 +1143,8 @@ class RequestFactoryV1:
             NamedCacheRequestType.Invoke,
         )
 
-        return UnaryDispatcher(
-            self.request_timeout,
-            self.create_proxy_request(named_cache_request),
+        return self._unary(
+            named_cache_request,
             ValueTransformer(self._serializer, control_result=True),
         )
 
@@ -1208,9 +1216,8 @@ class RequestFactoryV1:
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
             cache_request, NamedCacheRequestType.Aggregate
         )
-        return UnaryDispatcher(
-            self.request_timeout,
-            self.create_proxy_request(named_cache_request),
+        return self._unary(
+            named_cache_request,
             BytesValueTransformer(self._serializer, control_result=True, record_type=mode),
         )
 
@@ -1360,13 +1367,8 @@ class RequestFactoryV1:
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
             listener_request, NamedCacheRequestType.MapListener
         )
-        proxy_request: ProxyRequest = self.create_proxy_request(named_cache_request)
-
-        return (
-            UnaryDispatcher(self.request_timeout, proxy_request),
-            proxy_request,
-            listener_request.filterId,
-        )
+        dispatcher: UnaryDispatcher[Any] = self._unary(named_cache_request)
+        return dispatcher, dispatcher._request, listener_request.filterId
 
     def add_index_request(
         self, extractor: ValueExtractor[T, E], ordered: bool = False, comparator: Optional[Comparator] = None
@@ -1376,7 +1378,7 @@ class RequestFactoryV1:
             request.comparator = self._serializer.serialize_control(comparator)
         named_cache_request = self._create_named_cache_request(request, NamedCacheRequestType.Index)
 
-        return UnaryDispatcher(self.request_timeout, self.create_proxy_request(named_cache_request))
+        return self._unary(named_cache_request)
 
     def remove_index_request(self, extractor: ValueExtractor[T, E]) -> Dispatcher:
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
@@ -1387,4 +1389,4 @@ class RequestFactoryV1:
             NamedCacheRequestType.Index,
         )
 
-        return UnaryDispatcher(self.request_timeout, self.create_proxy_request(named_cache_request))
+        return self._unary(named_cache_request)

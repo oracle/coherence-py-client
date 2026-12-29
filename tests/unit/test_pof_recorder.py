@@ -61,6 +61,7 @@ async def test_record_requests_and_results(mode: RecordType, frame: str) -> None
     client._client_stub.aggregate = aggregate
     assert await NamedCacheClient.aggregate(client, agent, filter=predicate) == expected
     dispatcher._next(response(FRAMES[frame]))
+    dispatcher._done()
     assert dispatcher.result() == expected
     assert wire.encode(wire.decode(FRAMES[frame])) == FRAMES[frame]
 

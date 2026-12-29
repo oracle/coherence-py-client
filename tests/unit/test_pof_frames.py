@@ -221,6 +221,7 @@ def test_v1_empty_and_missing_are_distinct() -> None:
         response.message.Pack(OptionalValue(present=present, value=value))
         get: Any = factory.get_request("key")
         get._next(response)
+        get._done()
         assert get.result() == expected
     response.message.Pack(OptionalValue(present=True, value=b""))
     with pytest.raises(wire.FramingError):
@@ -229,6 +230,7 @@ def test_v1_empty_and_missing_are_distinct() -> None:
         response.message.Pack(BytesValue(value=value))
         put = factory.put_request("key", SECOND)
         put._next(response)
+        put._done()
         assert put.result() == expected
 
 

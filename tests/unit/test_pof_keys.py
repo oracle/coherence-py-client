@@ -170,6 +170,7 @@ async def test_get_or_default_distinguishes_absent_from_null() -> None:
         response.message.Pack(result)
         dispatcher = factory.get_request("key", default)
         dispatcher._next(response)
+        dispatcher._done()
         assert dispatcher.result() == expected
 
 
