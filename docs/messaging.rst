@@ -57,8 +57,45 @@ stream, acquire a fresh handle by name. A timeout or cancellation while
 offering or polling can leave the remote outcome unknown. Check application
 state before retrying. The client never replays these operations.
 
-Public queue operations require JSON. The following protocol assessment
-also covers test-only operations and POF strings.
+JSON topics and publishers
+--------------------------
+
+A v1 proxy with TopicService can publish a value or an ordered batch.
+Create the receiving group or subscriber before publication when the
+messages must be retained for that consumer.
+
+.. code-block:: python
+
+    news = await session.get_topic("news")
+    publisher = await news.create_publisher(channel=0)
+    try:
+        result = await publisher.publish_many(["first", "second"])
+        if not result.successful:
+            print(result.accepted_count, result.topic_full, result.statuses)
+    finally:
+        await publisher.close()
+
+``publish(value)`` and ``publish_many(values)`` return a ``PublishResult``.
+The default channel is zero. To override it on one call, pass
+``channel=n`` with ``0 <= n < publisher.channel_count``. Calls on one
+publisher are serialized. Ordering applies within a channel only.
+
+Check ``successful`` before treating a batch as complete. The proxy can
+report a full topic, accept only a prefix or report an individual error.
+``statuses`` records each reported position or error in submission order.
+``remaining_capacity`` is the server's observation at publication. There
+is no automatic retry of unreported values. A lost reply can leave the
+outcome unknown. Null values and empty batches are rejected.
+
+Each publisher has its own stream on the existing session channel.
+``close()`` waits for an in-flight publish and the child close acknowledgement
+within the request timeout. It leaves other children and the topic usable.
+``await news.release()`` retires the shared local handle and its children.
+``await news.destroy()`` removes the topic remotely for all clients.
+Obtain fresh handles after a stream fails.
+
+Public messaging operations require JSON. The protocol checks below also
+exercise test-only subscribers and POF strings.
 
 Service availability
 --------------------
@@ -155,7 +192,7 @@ Proposed increments and acceptance tests
 3. **Deque ends** (#415). Extend the ordering checks to mixed head and tail
    operations from two clients. Check empty reads, wrong-kind opens and
    cancellation during a poll. Verify the surviving handle after peer release.
-4. **Topic publishers.** Test channel selection and ordering per channel,
+4. **Topic publishers** (#416). Test channel selection and ordering per channel,
    partial acceptance, capacity limits and per-value errors. Close a
    publisher with work outstanding and check the topic and sibling handles.
    Loss of a publish reply must not trigger a blind retry.

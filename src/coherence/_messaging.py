@@ -68,18 +68,30 @@ class Messaging:
         self._retained: set[Stream] = set()
         self._tasks: set[asyncio.Task[None]] = set()
 
-    async def open(self, protocol: Protocol) -> Stream:
+    async def open(self, protocol: Protocol, *, independent: bool = False) -> Stream:
         from .client import OperationNotSupportedError
 
         if self.session.closed:
             raise RuntimeError("Session is closed")
         if self.session._protocol_version != 1:
             raise OperationNotSupportedError(f"{protocol} requires gRPC v1")
+        if independent:
+            dedicated = self.child(protocol)
+            await dedicated.ready()
+            return dedicated
         stream = self._streams.get(protocol)
         if stream is None or stream.closed:
             stream = Stream(self, protocol)
             self._streams[protocol] = stream
         await stream.ready()
+        return stream
+
+    def child(self, protocol: Protocol) -> Stream:
+        """Register a separately cancellable stream before its first await."""
+        if self.session.closed:
+            raise RuntimeError("Session is closed")
+        stream = Stream(self, protocol)
+        self._retained.add(stream)
         return stream
 
     def track(self, task: asyncio.Task[None]) -> None:

@@ -17,6 +17,36 @@ NamedQueue
 .. autoclass:: coherence.NamedQueue
     :members:
 
+NamedTopic
+----------
+.. autoclass:: coherence.NamedTopic
+    :members:
+    :inherited-members:
+
+Publisher
+---------
+.. autoclass:: coherence.Publisher
+    :members:
+    :inherited-members:
+
+PublishResult
+-------------
+.. autoclass:: coherence.PublishResult
+    :members:
+    :inherited-members:
+
+PublishStatus
+-------------
+.. autoclass:: coherence.PublishStatus
+    :members:
+    :inherited-members:
+
+TopicPosition
+-------------
+.. autoclass:: coherence.TopicPosition
+    :members:
+    :inherited-members:
+
 Aggregators
 -----------
 .. autoclass:: coherence.Aggregators
