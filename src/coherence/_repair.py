@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterable
 from copy import deepcopy
+from inspect import isawaitable
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 from . import _pof
@@ -104,6 +105,17 @@ class ViewCapacityError(BufferError):
     """The matching result cannot fit in the view. Retrying would not restore completeness."""
 
 
+# Complete entries retain their decoded values. Projected rows retain only a
+# validated frame. A null projection and a key-only row both occupy just a key.
+_ViewRow = MapEntry[K, V] | bytes | None
+
+
+def _row_size(identity: bytes, row: _ViewRow[K, V]) -> int:
+    if isinstance(row, MapEntry):
+        return len(identity) + row._value_size
+    return len(identity) + (len(row) if row is not None else 0)
+
+
 class RepairQuery(Generic[K, V]):
     """Read an entire view or the matches among dirty keys using the same server predicate.
 
@@ -121,11 +133,13 @@ class RepairQuery(Generic[K, V]):
         max_bytes: int = 64 * 1024 * 1024,
         reserve_pending: Callable[[int], None] | None = None,
         keys_only: bool = False,
+        project: Callable[[V | None], object] | None = None,
     ) -> None:
         if max_entries < 1 or max_dirty_keys < 1:
             raise ValueError("View capacity must be positive")
         self._cache = cache
         self._keys_only = keys_only
+        self._project = project
         self._serializer: Serializer = cache.session._serializer
         self._max_entries = max_entries
         self._max_bytes = max_bytes
@@ -181,7 +195,22 @@ class RepairQuery(Generic[K, V]):
             for start in range(0, len(pending), 256):
                 yield pending[start : start + 256]
 
-    async def read(self, keys: Iterable[K] | None = None) -> dict[bytes, MapEntry[K, V] | None]:
+    async def _stage(self, entry: MapEntry[K, V] | None) -> _ViewRow[K, V]:
+        if self._project is None or entry is None:
+            return entry
+        result = self._project(entry.value)
+        if isawaitable(result):
+            result = await result
+        if result is None:
+            return None
+        frame = self._serializer.serialize(result)
+        # Validate before publication. A later get or snapshot decodes its own copy.
+        decoded: object = self._serializer.deserialize(frame)
+        if type(decoded) is not type(result):
+            raise TypeError("Projected value changed type during serialization")
+        return frame
+
+    async def read(self, keys: Iterable[K] | None = None) -> dict[bytes, _ViewRow[K, V]]:
         """Stage matches by serialized key. None requests a full scan, an empty batch does no I/O."""
         from . import _TIMEOUT_CONTEXT_VAR
 
@@ -215,7 +244,7 @@ class RepairQuery(Generic[K, V]):
                 if self._keys_only
                 else await self._cache.entries(filter=predicate)
             )
-            matches: dict[bytes, MapEntry[K, V] | None] = {}
+            matches: dict[bytes, _ViewRow[K, V]] = {}
             try:
                 count = 0
                 resident = 0
@@ -239,14 +268,15 @@ class RepairQuery(Generic[K, V]):
                         raise ValueError("Duplicate view key")
                     if len(matches) >= self._max_entries:
                         raise ViewCapacityError("View entry limit exceeded")
-                    size = len(frame) + (entry._value_size if entry is not None else 0)
+                    staged = await self._stage(entry)
+                    size = _row_size(frame, staged)
                     if requested is None:
                         resident += size
                         if resident > self._max_bytes:
                             raise ViewCapacityError("View byte limit exceeded")
                     elif self._reserve_pending is not None:
                         self._reserve_pending(size)
-                    matches[frame] = entry
+                    matches[frame] = staged
             finally:
                 close = getattr(stream, "aclose", None)
                 if close is not None:
