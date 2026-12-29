@@ -38,6 +38,7 @@ from google.protobuf.json_format import MessageToJson
 from grpc.aio import Channel, StreamStreamMultiCallable
 from pymitter import EventEmitter
 
+from . import queue_service_messages_v1_pb2 as queue_pb
 from ._messaging import Messaging
 from ._near import NearCache
 from ._pof_query import decode_record, record_mode
@@ -66,7 +67,7 @@ from .pof import PofContext, PofFrame
 from .processor import EntryProcessor
 from .proxy_service_messages_v1_pb2 import ProxyRequest, ProxyResponse
 from .proxy_service_v1_pb2_grpc import ProxyServiceStub
-from .queue import NamedQueue, _Queues
+from .queue import NamedDeque, NamedQueue, _Queues
 from .serialization import Serializer, SerializerRegistry, _FrameSerializer
 from .services_pb2_grpc import NamedCacheServiceStub
 from .util import (
@@ -2322,11 +2323,15 @@ class Session:
 
     async def get_queue(self, name: str) -> NamedQueue[V]:
         """Return a shared JSON FIFO queue on a v1 session."""
-        return await self._queues.get(name, False)
+        return await self._queues.get(name, queue_pb.Queue)
 
     async def get_paged_queue(self, name: str) -> NamedQueue[V]:
         """Return a shared JSON paged queue on a v1 session."""
-        return await self._queues.get(name, True)
+        return await self._queues.get(name, queue_pb.PagedQueue)
+
+    async def get_deque(self, name: str) -> NamedDeque[V]:
+        """Return a shared JSON double-ended queue on a v1 session."""
+        return cast(NamedDeque[V], await self._queues.get(name, queue_pb.Deque))
 
     # noinspection PyProtectedMember
     @_pre_call_session

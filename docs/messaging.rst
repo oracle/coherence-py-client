@@ -6,8 +6,8 @@
 Queue, deque and topic interoperability
 =======================================
 
-JSON queues
------------
+JSON queues and deques
+----------------------
 
 A v1 session can open a FIFO or paged queue. Both support the same
 non-blocking operations. Choose a distinct name for each queue kind.
@@ -31,6 +31,24 @@ Use ``await session.get_paged_queue("batch-jobs")`` for a paged queue.
 without removing it. ``poll`` removes it. Both return ``None`` for an empty
 queue, so ``None`` cannot be offered. False, zero and empty strings are
 ordinary values. A concurrent consumer can remove an element between calls.
+
+Use a deque when consumers need access to both ends.
+
+.. code-block:: python
+
+    jobs = await session.get_deque("priority-jobs")
+    try:
+        await jobs.offer_tail("normal")
+        await jobs.offer_head("urgent")
+        first = await jobs.poll_head()  # "urgent"
+        last = await jobs.peek_tail()   # "normal" remains in the deque
+    finally:
+        await jobs.release()
+
+The deque also supports ``peek_head()`` and ``poll_tail()``. Its FIFO
+methods ``offer``, ``peek`` and ``poll`` append at the tail and read or remove
+at the head. Each operation is independent, so use a single poll to claim
+an item when consumers race.
 
 A session shares one active handle per name. ``release()`` retires that
 handle locally for all its users. ``clear()`` removes the contents and
@@ -134,7 +152,7 @@ Proposed increments and acceptance tests
    null handling explicitly. Test local release separately from remote
    destruction and same-name recreation. Interrupt an offer and a destructive
    poll before the reply and surface uncertainty without automatic replay.
-3. **Deque ends.** Extend the ordering checks to mixed head and tail
+3. **Deque ends** (#415). Extend the ordering checks to mixed head and tail
    operations from two clients. Check empty reads, wrong-kind opens and
    cancellation during a poll. Verify the surviving handle after peer release.
 4. **Topic publishers.** Test channel selection and ordering per channel,

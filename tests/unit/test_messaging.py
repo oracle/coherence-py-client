@@ -360,3 +360,50 @@ async def test_failed_queue_ensure_leaves_no_placeholder(session: Session) -> No
         wire.respond(second.id, complete=Complete())
         assert (await task).paged
         assert wire.sent.empty()
+
+
+@pytest.mark.parametrize("op", ["offer_head", "peek_tail", "poll_tail"])
+async def test_fifo_has_no_deque_operations(session: Session, op: str) -> None:
+    wire = Wire()
+    q = await acquire_queue(session, wire)
+    assert not hasattr(q, op)
+    with pytest.raises(ValueError):
+        await session.get_deque("jobs")
+    assert wire.sent.empty()
+
+
+async def test_deque_cancelled_tail_read_and_late_success(session: Session) -> None:
+    session._serializer = JSONSerializer()
+    wire = Wire()
+    with patch("coherence._messaging.ProxyServiceStub") as stub:
+        stub.return_value.subChannel.return_value = wire
+        opening = asyncio.create_task(session.get_deque("jobs"))
+        await wire.init(fmt="json")
+        frame = await wire.sent.get()
+        request = unpack(frame.message, queue.NamedQueueRequest())
+        assert unpack(request.message, queue.EnsureQueueRequest()).type == queue.Deque
+        wire.result(frame.id)
+        wire.respond(frame.id, complete=Complete())
+        q = await opening
+        with pytest.raises(ValueError):
+            await session.get_queue("jobs")
+        with pytest.raises(ValueError):
+            await q.offer_head(None)
+        poll = asyncio.create_task(q.poll_tail())
+        tail = await wire.sent.get()
+        assert unpack(tail.message, queue.NamedQueueRequest()).type == queue.PollTail
+        poll.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await poll
+        wire.result(tail.id)
+        wire.respond(tail.id, complete=Complete())
+        peek = asyncio.create_task(q.peek_head())
+        next_frame = await wire.sent.get()
+        assert unpack(next_frame.message, queue.NamedQueueRequest()).type == queue.PeekHead
+        wire.respond(next_frame.id, error=ErrorMessage(message="read denied"))
+        with pytest.raises(RemoteError, match="read denied"):
+            await peek
+        assert wire.sent.empty() and q.active
+        await q.release()
+        with pytest.raises(RuntimeError):
+            await q.peek_tail()

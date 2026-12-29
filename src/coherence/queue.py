@@ -28,12 +28,12 @@ class NamedQueue(Generic[V]):
     affects all its local users. Destruction removes the remote queue.
     """
 
-    def __init__(self, owner: _Queues, stream: Stream, name: str, identifier: int, paged: bool):
+    def __init__(self, owner: _Queues, stream: Stream, name: str, identifier: int, kind: pb.NamedQueueType):
         self._owner = owner
         self._stream = stream
         self._name = name
         self._id = identifier
-        self._paged = paged
+        self._kind = kind
         self._released = False
         self._destroyed = False
         self._destroying = False
@@ -46,7 +46,7 @@ class NamedQueue(Generic[V]):
     @property
     def paged(self) -> bool:
         """Whether this handle uses a paged queue."""
-        return self._paged
+        return self._kind == pb.PagedQueue
 
     @property
     def destroyed(self) -> bool:
@@ -137,6 +137,34 @@ class NamedQueue(Generic[V]):
                 self._destroying = False
 
 
+class NamedDeque(NamedQueue[V]):
+    """A double-ended queue. The inherited FIFO operations use the same data."""
+
+    async def offer_head(self, value: V) -> bool:
+        """Prepend a non-null element, returning whether it was accepted."""
+        return await self._offer("OfferHead", value)
+
+    async def offer_tail(self, value: V) -> bool:
+        """Append an element, equivalent to offer."""
+        return await self.offer(value)
+
+    async def peek_head(self) -> V | None:
+        """Inspect the first element, equivalent to peek."""
+        return await self.peek()
+
+    async def peek_tail(self) -> V | None:
+        """Read the last element without removing it, or None when empty."""
+        return await self._read("PeekTail")
+
+    async def poll_head(self) -> V | None:
+        """Remove the first element, equivalent to poll."""
+        return await self.poll()
+
+    async def poll_tail(self) -> V | None:
+        """Remove the last element, or return None when empty."""
+        return await self._read("PollTail")
+
+
 class _Queues:
     """Resolve names once per stream and fence stale queue IDs."""
 
@@ -146,7 +174,7 @@ class _Queues:
         self._handles: dict[str, NamedQueue] = {}
         self._bindings: dict[Stream, _Bindings] = {}
 
-    async def get(self, name: str, paged: bool) -> NamedQueue:
+    async def get(self, name: str, kind: pb.NamedQueueType) -> NamedQueue:
         from .client import OperationNotSupportedError
 
         if not isinstance(name, str) or not name.strip():
@@ -156,13 +184,13 @@ class _Queues:
         async with asyncio.timeout(timeout(self._session)), self.lock:
             current = self._handles.get(name)
             if current is not None:
-                if current.paged != paged:
+                if current._kind != kind:
                     raise ValueError(f"Conflicting queue kind for {name!r}")
                 return current
             stream = await self._session._messaging.open("QueueService")
             if stream not in self._bindings:
                 self._bindings[stream] = _Bindings(self, stream)
-            return await self._bindings[stream].ensure(name, paged)
+            return await self._bindings[stream].ensure(name, kind)
 
     def interrupted_destroy(self, handle: NamedQueue) -> None:
         if self._handles.get(handle.name) is handle:
@@ -190,26 +218,27 @@ class _Bindings:
         self.owner = owner
         self.stream = stream
         self.handles: dict[int, NamedQueue] = {}
-        self.kinds: dict[str, bool] = {}
+        self.kinds: dict[str, pb.NamedQueueType] = {}
         self.retired: set[int] = set()
         self.opening = False
         self.detached = False
         stream.on_event = self._event
         stream.on_close = self._reset
 
-    async def ensure(self, name: str, paged: bool) -> NamedQueue:
-        if self.kinds.get(name, paged) != paged:
+    async def ensure(self, name: str, kind: pb.NamedQueueType) -> NamedQueue:
+        if self.kinds.get(name, kind) != kind:
             raise ValueError(f"Conflicting queue kind for {name!r}")
-        request = pb.EnsureQueueRequest(queue=name, type=pb.PagedQueue if paged else pb.Queue)
+        request = pb.EnsureQueueRequest(queue=name, type=kind)
         self.opening = True
         try:
             result = await self.stream.call("EnsureQueue", body=request)
             identifier = result.queueId
             if self.stream.closed or identifier <= 0 or identifier in self.retired or identifier in self.handles:
                 raise ConnectionError(f"Invalid or retired proxy ID for queue {name!r}")
-            handle: NamedQueue = NamedQueue(self.owner, self.stream, name, identifier, paged)
+            cls = NamedDeque if kind == pb.Deque else NamedQueue
+            handle: NamedQueue = cls(self.owner, self.stream, name, identifier, kind)
             self.owner._handles[name] = self.handles[identifier] = handle
-            self.kinds[name] = paged
+            self.kinds[name] = kind
             return handle
         except (asyncio.CancelledError, TimeoutError):
             # The proxy might already have assigned a kind to this name.
