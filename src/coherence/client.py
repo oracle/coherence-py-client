@@ -38,7 +38,7 @@ from google.protobuf.json_format import MessageToJson
 from grpc.aio import Channel, StreamStreamMultiCallable
 from pymitter import EventEmitter
 
-from ._near import Mutation, NearCache
+from ._near import NearCache
 from ._pof_query import decode_record, record_mode
 from .aggregator import AverageAggregator, EntryAggregator, PriorityAggregator, SumAggregator
 from .cache_service_messages_v1_pb2 import MapEventMessage, NamedCacheResponse, ResponseType
@@ -59,6 +59,7 @@ from .extractor import ValueExtractor
 from .filter import Filter, KeyAssociatedFilter
 from .local_cache import CacheStats, NearCacheOptions
 from .messages_pb2 import PageRequest
+from .near import NearReader, _CacheMutation, _ReaderGroup
 from .nslookup import AsyncNSLookup
 from .pof import PofContext, PofFrame
 from .processor import EntryProcessor
@@ -292,6 +293,13 @@ class NamedMap(abc.ABC, Generic[K, V]):
         if not isinstance(self, (NamedCacheClient, NamedCacheClientV1)):
             raise OperationNotSupportedError("Encoded values require a gRPC cache")
         return EncodedCache(self)
+
+    async def near(self, options: NearCacheOptions | None = None) -> NearReader[K, V]:
+        """Open an independent invalidating reader after its lite subscription is acknowledged."""
+        if not isinstance(self, _NearCacheClient):
+            raise OperationNotSupportedError("Near readers require a gRPC cache")
+        reader = NearReader(self, options, self._serializer, self._get_remote, self._get_all_remote)
+        return await reader._start()
 
     async def view(
         self,
@@ -803,6 +811,13 @@ class EncodedCache(Generic[K]):
             cache.name, cache.cache_id, cache.session.scope, self._serializer, cache._events_manager._timeout
         )
 
+    async def near(self, options: NearCacheOptions | None = None) -> NearReader[K, PofFrame]:
+        """Open an independent invalidating reader that owns POF value frames."""
+        reader = NearReader(
+            self._cache, options, self._serializer, self._get_remote, self._get_all_remote, encoded=True
+        )
+        return await reader._start()
+
     async def get(self, key: K) -> PofFrame | None:
         """Return the stored frame, including a POF null, or None for a missing entry."""
         cache = self._cache
@@ -815,16 +830,16 @@ class EncodedCache(Generic[K]):
                 key, lambda: token is not None and token == cache._near_token(), lambda: self._get_remote(key)
             )
 
-    async def _get_remote(self, key: K) -> PofFrame | None:
+    async def _get_remote(self, key: K, default: PofFrame | None = None) -> PofFrame | None:
         cache = self._cache
         if not cache.active or cache.session.closed:
             raise RuntimeError("Cache released during encoded read")
         if isinstance(cache, NamedCacheClientV1):
-            request: UnaryDispatcher[PofFrame | None] = self._v1(cache).get_request(key)
+            request: UnaryDispatcher[PofFrame | None] = self._v1(cache).get_request(key, default)
             await request.dispatch(cache._stream_handler)
             return request.result()
         reply = await cache._client_stub.get(self._v0.get_request(key))
-        return PofFrame(reply.value) if reply.present else None
+        return PofFrame(reply.value) if reply.present else default
 
     async def get_all(self, keys: set[K]) -> AsyncIterator[MapEntry[K, PofFrame]]:
         """Stream present entries with typed keys and owned frames. Missing keys are omitted."""
@@ -861,11 +876,11 @@ class EncodedCache(Generic[K]):
         expiry = cache._default_expiry if ttl is None else ttl
         if isinstance(cache, NamedCacheClientV1):
             request: UnaryDispatcher[PofFrame | None] = self._v1(cache).put_request(key, value, expiry)
-            with Mutation(cache._near_cache, (key,)):
+            with _CacheMutation(cache, (key,)):
                 await request.dispatch(cache._stream_handler)
                 return request.result()
         put = self._v0.put_request(key, value, expiry)
-        with Mutation(cache._near_cache, (key,)):
+        with _CacheMutation(cache, (key,)):
             reply = await cache._client_stub.put(put)
             return PofFrame(reply.value) if reply.value else None
 
@@ -875,11 +890,11 @@ class EncodedCache(Generic[K]):
         cache = self._cache
         if isinstance(cache, NamedCacheClientV1):
             request = self._v1(cache).put_all_request(entries, ttl)
-            with Mutation(cache._near_cache, entries):
+            with _CacheMutation(cache, entries):
                 await request.dispatch(cache._stream_handler)
         else:
             put = self._v0.put_all_request(entries, ttl)
-            with Mutation(cache._near_cache, entries):
+            with _CacheMutation(cache, entries):
                 await cache._client_stub.putAll(put)
 
 
@@ -903,6 +918,7 @@ class _NearCacheClient(NamedCache[K, V]):
         self._near_cache: Optional[NearCache[K, V]] = (
             NearCache(self.name, near_options, codec) if near_options is not None else None
         )
+        self._readers = _ReaderGroup()
         self._near_generation = 0
         self._near_cache_listener: Optional[MapListener[K, V]] = None
 
@@ -915,6 +931,8 @@ class _NearCacheClient(NamedCache[K, V]):
             self._near_cache._invalidate()
 
     def _stop_near_cache(self) -> None:
+        for reader in tuple(self._readers.active):
+            reader._retire()
         if self._near_cache is not None:
             self._near_cache_listener = None
             self._events_manager._gap_handlers.discard(self._invalidate_near_cache)
@@ -924,7 +942,7 @@ class _NearCacheClient(NamedCache[K, V]):
         # A token covers the whole front. Truncate can retire it without a stream change.
         if self._near_cache is None or self._near_cache.disabled or self._near_cache_listener is None:
             return None
-        if not self._events_manager._ready.is_set():
+        if self._events_manager._lite_gap or not self._events_manager._ready.is_set():
             return None
         return self._near_generation
 
@@ -941,7 +959,7 @@ class _NearCacheClient(NamedCache[K, V]):
                         identity = near.identity(event.key)
                     except Exception:
                         near.disabled = True
-                        self._stop_near_cache()
+                        self._invalidate_near_cache()
                         COH_LOG.exception("Near cache disabled after an unreadable listener key")
                         return
                     near.revoke(identity)
@@ -959,7 +977,9 @@ class _NearCacheClient(NamedCache[K, V]):
                     # processing a remove
                     near.evict(event.key)
 
-            listener = _InternalListener[K, V](synchronous=True).on_any(callback)  # type: ignore
+            listener = _InternalListener[K, V](synchronous=True)
+            listener.on_any(callback)
+            listener._on_lite_gap = self._invalidate_near_cache
             await self.add_map_listener(listener, lite=near.options.mode == "invalidate")
             if not near.disabled:
                 self._near_cache_listener = listener
@@ -991,6 +1011,8 @@ class _NearCacheClient(NamedCache[K, V]):
         def on_truncated(name: str) -> None:
             if name == cache_name:
                 this._invalidate_near_cache()
+                for reader in this._readers.active:
+                    reader._reset()
                 emitter.emit(MapLifecycleEvent.TRUNCATED.value, name)
 
         internal_emitter.on(MapLifecycleEvent.DESTROYED.value, on_destroyed)
@@ -1024,19 +1046,17 @@ class _NearCacheClient(NamedCache[K, V]):
         # Invalidate mode distinguishes a present null from absence. Preserve
         # the legacy update mode's default for either result.
         missing = cast(V, object()) if near.options.mode == "invalidate" else None
-        absent = False
 
         async def fetch() -> Optional[V]:
-            nonlocal absent
             if not self.active or self._session.closed:
                 raise RuntimeError("Cache released during read")
-            value = await self._get_remote(key, missing)
-            absent = value is missing
-            return None if absent else value
+            return await self._get_remote(key, missing)
 
         async with asyncio.timeout(self._events_manager._timeout()):
-            value = await near.read(key, lambda: token is not None and token == self._near_token(), fetch)
-            return default_value if absent else value
+            value = await near.read(
+                key, lambda: token is not None and token == self._near_token(), fetch, missing=missing
+            )
+            return default_value if value is missing else value
 
     async def get_all(self, keys: set[K]) -> AsyncIterator[MapEntry[K, V]]:
         token = self._near_token()
@@ -1125,27 +1145,27 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def put(self, key: K, value: V, ttl: Optional[int] = None) -> Optional[V]:
         p = self._request_factory.put_request(key, value, ttl if ttl is not None else self._default_expiry)
-        with Mutation(self._near_cache, (key,)):
+        with _CacheMutation(self, (key,)):
             v = await self._client_stub.put(p)
             return self._request_factory.serializer.deserialize(v.value) if v.value else None
 
     @_pre_call_cache
     async def put_if_absent(self, key: K, value: V, ttl: Optional[int] = None) -> Optional[V]:
         p = self._request_factory.put_if_absent_request(key, value, ttl if ttl is not None else self._default_expiry)
-        with Mutation(self._near_cache, (key,)):
+        with _CacheMutation(self, (key,)):
             v = await self._client_stub.putIfAbsent(p)
             return self._request_factory.serializer.deserialize(v.value) if v.value else None
 
     @_pre_call_cache
     async def put_all(self, map: dict[K, V], ttl: Optional[int] = 0) -> None:
         p = self._request_factory.put_all_request(map, ttl)
-        with Mutation(self._near_cache, map):
+        with _CacheMutation(self, map):
             await self._client_stub.putAll(p)
 
     @_pre_call_cache
     async def clear(self) -> None:
         r = self._request_factory.clear_request()
-        with Mutation(self._near_cache, None):
+        with _CacheMutation(self, None):
             await self._client_stub.clear(r)
 
     async def destroy(self) -> None:
@@ -1164,34 +1184,34 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     async def truncate(self) -> None:
         self._internal_emitter.once(MapLifecycleEvent.TRUNCATED.value)
         r = self._request_factory.truncate_request()
-        with Mutation(self._near_cache, None):
+        with _CacheMutation(self, None):
             await self._client_stub.truncate(r)
 
     @_pre_call_cache
     async def remove(self, key: K) -> Optional[V]:
         r = self._request_factory.remove_request(key)
-        with Mutation(self._near_cache, (key,)):
+        with _CacheMutation(self, (key,)):
             v = await self._client_stub.remove(r)
             return self._request_factory.serializer.deserialize(v.value) if v.value else None
 
     @_pre_call_cache
     async def remove_mapping(self, key: K, value: V) -> bool:
         r = self._request_factory.remove_mapping_request(key, value)
-        with Mutation(self._near_cache, (key,)):
+        with _CacheMutation(self, (key,)):
             v = await self._client_stub.removeMapping(r)
             return v.value
 
     @_pre_call_cache
     async def replace(self, key: K, value: V) -> Optional[V]:
         r = self._request_factory.replace_request(key, value)
-        with Mutation(self._near_cache, (key,)):
+        with _CacheMutation(self, (key,)):
             v = await self._client_stub.replace(r)
             return self._request_factory.serializer.deserialize(v.value) if v.value else None
 
     @_pre_call_cache
     async def replace_mapping(self, key: K, old_value: V, new_value: V) -> bool:
         r = self._request_factory.replace_mapping_request(key, old_value, new_value)
-        with Mutation(self._near_cache, (key,)):
+        with _CacheMutation(self, (key,)):
             v = await self._client_stub.replaceMapping(r)
             return v.value
 
@@ -1240,7 +1260,7 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def invoke(self, key: K, processor: EntryProcessor[R]) -> Optional[R]:
         r = self._request_factory.invoke_request(key, processor)
-        with Mutation(self._near_cache, (key,)):
+        with _CacheMutation(self, (key,)):
             v = await self._client_stub.invoke(r)
             return self._request_factory.serializer.deserialize_result(v.value)
 
@@ -1249,12 +1269,11 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         self, processor: EntryProcessor[R], keys: Optional[set[K]] = None, filter: Optional[Filter] = None
     ) -> AsyncIterator[MapEntry[K, R]]:
         r = self._request_factory.invoke_all_request(processor, keys, filter)
-        write = Mutation(self._near_cache, keys)
+        write = _CacheMutation(self, keys)
         try:
             stream = self._client_stub.invokeAll(r)
-            if self._near_cache is not None:
-                # The RPC can finish even if the returned iterator is never consumed.
-                stream.add_done_callback(lambda call: write.finish(call.cancelled()))
+            # A reader can open during the RPC even if no front was attached at dispatch.
+            stream.add_done_callback(lambda call: write.finish(call.cancelled()))
         except BaseException:
             write.finish(True)
             raise
@@ -1454,7 +1473,7 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
         dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.put_request(
             key, value, ttl if ttl is not None else self._default_expiry
         )
-        with Mutation(self._near_cache, (key,)):
+        with _CacheMutation(self, (key,)):
             await dispatcher.dispatch(self._stream_handler)
             return dispatcher.result()
 
@@ -1463,7 +1482,7 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
         dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.put_if_absent_request(
             key, value, ttl if ttl is not None else self._default_expiry
         )
-        with Mutation(self._near_cache, (key,)):
+        with _CacheMutation(self, (key,)):
             await dispatcher.dispatch(self._stream_handler)
             return dispatcher.result()
 
@@ -1499,13 +1518,13 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def put_all(self, kv_map: dict[K, V], ttl: Optional[int] = 0) -> None:
         dispatcher: Dispatcher = self._request_factory.put_all_request(kv_map, ttl)
-        with Mutation(self._near_cache, kv_map):
+        with _CacheMutation(self, kv_map):
             await dispatcher.dispatch(self._stream_handler)
 
     @_pre_call_cache
     async def clear(self) -> None:
         dispatcher: Dispatcher = self._request_factory.clear_request()
-        with Mutation(self._near_cache, None):
+        with _CacheMutation(self, None):
             await dispatcher.dispatch(self._stream_handler)
 
     async def destroy(self) -> None:
@@ -1535,20 +1554,20 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def truncate(self) -> None:
         dispatcher: Dispatcher = self._request_factory.truncate_request()
-        with Mutation(self._near_cache, None):
+        with _CacheMutation(self, None):
             await dispatcher.dispatch(self._stream_handler)
 
     @_pre_call_cache
     async def remove(self, key: K) -> Optional[V]:
         dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.remove_request(key)
-        with Mutation(self._near_cache, (key,)):
+        with _CacheMutation(self, (key,)):
             await dispatcher.dispatch(self._stream_handler)
             return dispatcher.result()
 
     @_pre_call_cache
     async def remove_mapping(self, key: K, value: V) -> bool:
         dispatcher: UnaryDispatcher[bool] = self._request_factory.remove_mapping_request(key, value)
-        with Mutation(self._near_cache, (key,)) as write:
+        with _CacheMutation(self, (key,)) as write:
             await dispatcher.dispatch(self._stream_handler)
             changed = dispatcher.result()
             write.unchanged = not changed
@@ -1557,14 +1576,14 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def replace(self, key: K, value: V) -> Optional[V]:
         dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.replace_request(key, value)
-        with Mutation(self._near_cache, (key,)):
+        with _CacheMutation(self, (key,)):
             await dispatcher.dispatch(self._stream_handler)
             return dispatcher.result()
 
     @_pre_call_cache
     async def replace_mapping(self, key: K, old_value: V, new_value: V) -> bool:
         dispatcher: UnaryDispatcher[bool] = self._request_factory.replace_mapping_request(key, old_value, new_value)
-        with Mutation(self._near_cache, (key,)) as write:
+        with _CacheMutation(self, (key,)) as write:
             await dispatcher.dispatch(self._stream_handler)
             changed = dispatcher.result()
             write.unchanged = not changed
@@ -1607,7 +1626,7 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def invoke(self, key: K, processor: EntryProcessor[R]) -> Optional[R]:
         dispatcher: UnaryDispatcher[Optional[R]] = self._request_factory.invoke_request(key, processor)
-        with Mutation(self._near_cache, (key,)):
+        with _CacheMutation(self, (key,)):
             await dispatcher.dispatch(self._stream_handler)
             return dispatcher.result()
 
@@ -1620,7 +1639,7 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
         )
         # Returning the iterator does not complete the mutation. Finish even if the
         # caller never iterates, cancels, or receives a terminal error after rows.
-        write = Mutation(self._near_cache, keys)
+        write = _CacheMutation(self, keys)
         dispatcher._on_terminal = write.finish
         try:
             await dispatcher.dispatch(self._stream_handler)

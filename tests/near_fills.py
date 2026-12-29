@@ -32,14 +32,14 @@ async def near_fills(session: Session, writer: Session, service: str) -> None:
     held, resume = asyncio.Event(), asyncio.Event()
     read = near.read
 
-    async def delayed(key: str, current: Any, fetch: Any) -> Any:
+    async def delayed(key: str, current: Any, fetch: Any, *, missing: Any = None) -> Any:
         async def hold() -> Any:
             value = await fetch()
             held.set()
             await resume.wait()
             return value
 
-        return await read(key, current, hold)
+        return await read(key, current, hold, missing=missing)
 
     await peer.put("other", 12)
     await next_event("other", MapEventType.ENTRY_INSERTED)

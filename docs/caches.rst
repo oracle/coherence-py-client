@@ -33,7 +33,65 @@ Here are some examples:
 Near Caches
 ===========
 
-A near cache stores entries locally after a read. Enable it with
+A near cache stores entries locally after a read. Choose an independent
+reader for each consumer or configure the cache handle once for all callers.
+
+Independent readers
+~~~~~~~~~~~~~~~~~~~
+
+Open a read-only reader with ``await cache.near()`` on v0 or v1. Each call
+waits for acknowledged all-entry event coverage and starts with an empty
+cache. Without options, a reader invalidates on change, holds up to 1,000
+entries and expires them locally after 60 seconds. To supply your own
+limits, specify ``mode="invalidate"`` and exactly one positive entry or byte
+limit. Set ``ttl`` in milliseconds if you also want local expiry.
+
+.. code-block:: python
+
+   from coherence import NearCacheOptions
+
+   cache = await session.get_cache("people")
+   options = NearCacheOptions(mode="invalidate", high_units=500, ttl=30_000)
+   async with await cache.near(options) as reader:
+       person = await reader.get("ada")
+       for_key = await reader.get_or_default("ada", "unknown")
+       print(reader.stats.hits, reader.stats.bytes)
+       async for entry in await reader.get_all({"ada", "grace"}):
+           print(entry.key, entry.value)
+
+A POF session also supports an independent reader of original value frames.
+The choice of factory selects typed or framed values. Keys stay typed.
+
+.. code-block:: python
+
+   accounts = await pof_session.get_cache("accounts")
+   limit = NearCacheOptions(mode="invalidate", high_units_memory=1_048_576)
+   async with await accounts.near() as typed, await accounts.encoded().near(limit) as frames:
+       account = await typed.get("ada")
+       frame = await frames.get("ada")
+       print(typed.stats.size, frames.stats.bytes)
+
+Both readers use the same rules for invalidation and admission as the
+handle's invalidate mode below. Each reader owns its entries, pending
+fills and statistics. Bulk reads finish before returning a detached
+iterator. Closing the reader with ``await reader.close()`` is idempotent.
+It clears local entries, stops pending reads and rejects new ones with
+``RuntimeError``. A batch already returned remains usable. Use ``reader.closed``
+to check the lifetime. Releasing or destroying the source, or closing
+the session, retires all its readers. A new handle starts empty.
+
+Write through the source cache or its encoded facade. Local mutations
+guard all affected readers, including readers opened while a write is
+outstanding. Reads through the source keep their original behavior and
+statistics. Closing one reader leaves the source, other readers, views
+and public listeners active. Compatible subscriptions share a server
+registration. If returning to lite delivery requires a new registration,
+the readers clear their entries and bypass local reads until acknowledgment.
+
+Handle configuration
+~~~~~~~~~~~~~~~~~~~~
+
+Enable a near cache on the handle itself with
 ``CacheOptions(near_cache_options=...)``. Choose how to handle changes
 from the server with ``NearCacheOptions.mode``.
 
@@ -74,8 +132,8 @@ when creating the cache. Use a POF session with invalidate mode on v0 or v1.
    frame = await raw.get("ada")
    print(cache.near_cache_stats.bytes)
 
-All encoded handles on this cache share the same entries, listener and
-statistics. A hit returns an owned ``PofFrame``. The byte budget includes
+All direct encoded reads on this handle share the same entries, listener
+and statistics. A hit returns an owned ``PofFrame``. The byte budget includes
 the framed key and value. A stored null uses the two-byte frame ``15 64``
 and can be cached. A miss returns ``None`` and stays out of the front.
 Typed reads go to the server without updating these statistics. Writes

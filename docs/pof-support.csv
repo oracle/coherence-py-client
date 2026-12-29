@@ -13,6 +13,8 @@ NamedMap,aggregate,Yes,Yes,Count returns Int32
 NamedMap,add_index remove_index,Yes,Yes,Mapped extractor and optional comparator on add
 NamedMap,add_map_listener remove_map_listener on,Yes,Yes,Typed events or lifecycle callbacks. Lite values may be omitted.
 NamedMap,view,Yes,Yes,Read-only CacheView with supported predicates
+NamedMap,near,Yes,Yes,Independent invalidating typed readers
+EncodedCache,near,Yes,Yes,Independent invalidating POF frame readers
 NamedMap,near_cache_stats,Yes,Yes,POF invalidate mode only
 NamedMap,clear truncate release destroy,Yes,Yes,No value result
 NamedMap,encoded,Yes,Yes,POF-only value facade

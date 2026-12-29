@@ -37,6 +37,7 @@ from tests.index_transfer import run_transfers
 from tests.near_fills import near_fills
 from tests.near_invalidation import java_writer, near_invalidation
 from tests.near_lifecycle import near_lifecycle
+from tests.near_readers import near_readers
 from tests.path_controls import path_controls
 from tests.pof_arrays import array_controls
 from tests.pof_controls import verify_controls
@@ -680,6 +681,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(membership(session, service))
                                 runner.run(path_controls(session, service, storage))
                                 runner.run(near_invalidation(session, writer, service))
+                                runner.run(near_readers(session, writer, service))
                                 runner.run(subscription_recovery(session, writer, service))
                                 runner.run(associated_queries(session, storage, service))
                                 runner.run(event_metadata(session, writer, service))

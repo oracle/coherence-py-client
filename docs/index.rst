@@ -12,6 +12,7 @@
    caches
    basics
    querying
+   view-contracts
    aggregation
    entryprocessing
    events

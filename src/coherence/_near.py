@@ -98,7 +98,9 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
     def blocked(self, key: Any) -> bool:
         return bool(self._global_writes or key in self._writes)
 
-    async def read(self, key: K, current: Callable[[], bool], fetch: Callable[[], Awaitable[V | None]]) -> V | None:
+    async def read(
+        self, key: K, current: Callable[[], bool], fetch: Callable[[], Awaitable[V | None]], *, missing: V | None = None
+    ) -> V | None:
         # Joiners wait for the owner to settle or lose its reservation. Cancellation
         # of either caller never cancels another caller's read.
         original = key
@@ -122,7 +124,9 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         start = cur_time_millis()
         try:
             value = await fetch()
-            if value is not None and current() and self._fills.get(key) is owners[key]:
+            # Return the caller's absence sentinel unchanged, without admitting
+            # it as a value. A typed null is also ineligible for admission.
+            if value is not None and value is not missing and current() and self._fills.get(key) is owners[key]:
                 await self.put(key, self._encode(value))
             return value
         finally:

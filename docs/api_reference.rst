@@ -90,6 +90,11 @@ NamedMap
     :show-inheritance:
     :members:
 
+NearReader
+----------
+.. autoclass:: coherence.NearReader
+    :members:
+
 NearCacheOptions
 ----------------
 .. autoclass:: coherence.NearCacheOptions

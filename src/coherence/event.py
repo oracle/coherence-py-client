@@ -330,6 +330,8 @@ class MapListener(Generic[K, V]):
 class _InternalListener(MapListener[K, V]):
     """Ordered client state updates only. Never issue an RPC from this callback."""
 
+    _on_lite_gap: Callable[[], None] | None = None
+
 
 @dataclass
 class _ListenerGroup(Generic[K, V]):
@@ -368,6 +370,7 @@ class _MapEventsManager(Generic[K, V], ABC):
         self._filter_map: dict[object, _ListenerGroup[K, V]] = {}
         self._filter_id_listener_group_map: dict[int, _ListenerGroup[K, V]] = {}
         self._changes = asyncio.Lock()
+        self._lite_gap = False
         self._closed = False
         self._generation = 0
         self._ready = asyncio.Event()
@@ -469,11 +472,14 @@ class _MapEventsManager(Generic[K, V], ABC):
             while not self._paused and not self._closed:
                 if delay:
                     await asyncio.sleep(delay)
-                async with self._changes:
-                    generation = self._generation
-                    try:
-                        async with asyncio.timeout(self._timeout()):
-                            await self._restore_transport()
+                generation = self._generation
+                try:
+                    async with asyncio.timeout(self._timeout()):
+                        # Readiness blocks new subscriptions. Let private listeners
+                        # detach while reconnecting, then serialize replay with
+                        # pending changes and take a fresh snapshot of the groups.
+                        await self._restore_transport()
+                        async with self._changes:
                             for group in (*self._key_map.values(), *self._filter_map.values()):
                                 if generation != self._generation:
                                     break
@@ -481,13 +487,13 @@ class _MapEventsManager(Generic[K, V], ABC):
                             if generation == self._generation:
                                 self._ready.set()
                                 return
-                    except (Exception, asyncio.CancelledError) as error:
-                        if isinstance(error, asyncio.CancelledError) and task.cancelling():
-                            raise
-                        _LOG.warning("Failed to restore subscriptions for %s: %s", self._map_name, error)
-                        if generation == self._generation:
-                            # The new stream may already own some of the subscriptions.
-                            self._invalidate()
+                except (Exception, asyncio.CancelledError) as error:
+                    if isinstance(error, asyncio.CancelledError) and task.cancelling():
+                        raise
+                    _LOG.warning("Failed to restore subscriptions for %s: %s", self._map_name, error)
+                    if generation == self._generation:
+                        # The new stream may already own some of the subscriptions.
+                        self._invalidate()
                 delay = min(5.0, max(0.05, 2 * delay))
         finally:
             if self._recovery is asyncio.current_task():
@@ -584,7 +590,7 @@ class _MapEventsManager(Generic[K, V], ABC):
                 await self._remove_filter_listener(listener, target)
                 return
             except (Exception, asyncio.CancelledError) as error:
-                _LOG.warning("Could not unsubscribe view on %s: %s", self._map_name, error)
+                _LOG.warning("Could not unsubscribe private listener on %s: %s", self._map_name, error)
         async with self._changes:
             identity = self._serializer.serialize_control(target)
             group = self._filter_map.get(identity)
@@ -645,6 +651,12 @@ class _MapEventsManager(Generic[K, V], ABC):
                 # A full registration may be added over a lite one. The server
                 # requires removal before it will return to lite delivery.
                 if previous and not old_options[0] and group.options[0]:
+                    # No event coverage between remove and re-subscribe. Retire
+                    # any readers on this route until the replacement is ACKed.
+                    for retained in updated:
+                        if isinstance(retained, _InternalListener) and retained._on_lite_gap is not None:
+                            self._lite_gap = True
+                            retained._on_lite_gap()
                     group.listeners = previous
                     await self._send(group, False)
                     detached = True
@@ -668,6 +680,8 @@ class _MapEventsManager(Generic[K, V], ABC):
                         if generation == self._generation:
                             self._lost()
                 raise
+            finally:
+                self._lite_gap = False
 
 
 class _MapEventsManagerV1(_MapEventsManager[K, V]):
