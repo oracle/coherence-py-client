@@ -24,7 +24,16 @@ from coherence import queue_service_messages_v1_pb2 as queue_pb
 from coherence import topic_service_messages_v1_pb2 as topic_pb
 from coherence._messaging import RemoteError, Stream, unpack
 from coherence.common_messages_v1_pb2 import OptionalValue
-from tests.messaging_api import check_deque, check_publishers, check_queues, witness
+from tests.messaging_api import (
+    check_anonymous,
+    check_assignment,
+    check_deque,
+    check_publishers,
+    check_queues,
+    check_recovery,
+    check_subscribers,
+    witness,
+)
 
 
 def status(result: Any) -> str:
@@ -198,6 +207,10 @@ async def probe(member: Any, port: str, expect_topics: bool) -> None:
                 await check_deque(session, member)
                 if expect_topics:
                     await check_publishers(session, member)
+                    await check_subscribers(session, member)
+                    await check_recovery(session, member)
+                    await check_assignment(session, member)
+                    await check_anonymous(session, member)
                 else:
                     try:
                         await session.get_topic("unavailable")

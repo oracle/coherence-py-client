@@ -8,7 +8,7 @@ import asyncio
 from typing import Any
 from uuid import uuid4
 
-from coherence import NamedDeque, NamedQueue, NamedTopic, Options, Session
+from coherence import NamedDeque, NamedQueue, NamedTopic, Options, Session, Subscriber, TopicElement
 
 
 async def witness(java: Any, op: str, name: str) -> str:
@@ -126,3 +126,149 @@ async def check_publishers(session: Session, java: Any) -> None:
     assert fresh.active and fresh is not other
     await fresh.destroy()
     print("verified public Publisher", session.format)
+
+
+async def delivery(sub: Subscriber[str]) -> TopicElement[str]:
+    # An acknowledgement can precede visibility to a non-blocking reader.
+    # A transient empty read is the only reason to make another request.
+    async with asyncio.timeout(15):
+        while (row := await sub.receive()) is None:
+            await asyncio.sleep(0.05)
+        return row
+
+
+async def check_subscribers(session: Session, java: Any) -> None:
+    name = "subscribe-" + uuid4().hex
+    topic: NamedTopic[str] = await session.get_topic(name)
+    await topic.ensure_subscriber_group("python")
+    assert "python" in await topic.get_subscriber_groups()
+    sub = await topic.create_subscriber("python", complete_on_empty=True)
+    await sub.heartbeat()
+    positions = (await witness(java, "publish", name)).split()
+    assert len(positions) == 2
+    assert await topic.get_remaining_messages("python") == 2
+    for value, expected in zip(("one", "two"), positions):
+        row = await delivery(sub)
+        assert row.value == value
+        assert row.channel == 0
+        assert f"{row.position.page}/{row.position.offset}" == expected
+        assert row.timestamp.tzinfo is not None
+        result = await sub.commit(row)
+        assert result.successful and result.position == row.position and result.channel == row.channel
+    assert await sub.receive() is None
+    assert 0 in await sub.get_owned_channels()
+    assert await witness(java, "remaining", name) == "0"
+    assert await topic.get_remaining_messages("python") == 0
+    await sub.close()
+    assert sub.closed and "python" in await topic.get_subscriber_groups()
+    await topic.destroy_subscriber_group("python")
+    assert "python" not in await topic.get_subscriber_groups()
+    await topic.destroy()
+    print("verified public Subscriber", session.format)
+
+
+async def check_recovery(session: Session, java: Any) -> None:
+    topic: NamedTopic[str] = await session.get_topic("resume-" + uuid4().hex)
+    publisher = await topic.create_publisher()
+    group = "workers"
+    worker = await topic.create_subscriber(group, complete_on_empty=True)
+    published = await publisher.publish_many(["committed", "redeliver"])
+    assert published.successful
+    first = await delivery(worker)
+    assert first.value == "committed"
+    assert first.channel == published.channel
+    assert first.position == published.statuses[0].position
+    assert (await worker.commit(first)).successful
+    second = await delivery(worker)
+    assert second.value == "redeliver"
+    assert second.channel == published.channel
+    assert second.position == published.statuses[1].position
+    assert await topic.get_remaining_messages(group) == 1
+    # Force the loss of only this subscriber's stream.
+    worker._stream.close()
+    assert worker.closed and not publisher.closed
+    resumed = await topic.create_subscriber(group, complete_on_empty=True)
+    again = await delivery(resumed)
+    assert again.channel == second.channel
+    assert again.value == second.value and again.position == second.position
+    assert (await resumed.commit(again)).successful
+    assert await topic.get_remaining_messages(group) == 0
+    assert await resumed.receive() is None
+    duplicate = await resumed.commit(again)
+    assert duplicate.successful
+    await resumed.close()
+    waiter = await topic.create_subscriber(group)
+    pending = asyncio.create_task(waiter.receive())
+    async with asyncio.timeout(3):
+        while not waiter._receiving:
+            await asyncio.sleep(0)
+    await asyncio.sleep(0.15)
+    assert not pending.done()
+    assert (await publisher.publish("unblock")).successful
+    row = await asyncio.wait_for(pending, 10)
+    assert row is not None and row.value == "unblock"
+    assert (await waiter.commit(row)).successful
+    blocked = asyncio.create_task(waiter.receive())
+    async with asyncio.timeout(3):
+        while not waiter._receiving:
+            await asyncio.sleep(0)
+    await waiter.close()
+    try:
+        await blocked
+    except ConnectionError:
+        pass
+    else:
+        raise AssertionError("Blocked receive was not interrupted by close")
+    assert (await publisher.publish("independent")).successful
+    await publisher.close()
+    await topic.destroy_subscriber_group(group)
+    await topic.destroy()
+    print("verified public Recovery", session.format)
+
+
+async def check_assignment(session: Session, java: Any) -> None:
+    topic: NamedTopic[str] = await session.get_topic("assign-" + uuid4().hex)
+    publisher = await topic.create_publisher()
+    channels = frozenset(range(publisher.channel_count))
+    assert len(channels) > 1
+    group = "balance"
+    left = await topic.create_subscriber(group, complete_on_empty=True)
+    # The first receive initializes the subscriber and its channel assignment.
+    assert await left.receive() is None
+    assert await left.get_owned_channels() == channels
+    right = await topic.create_subscriber(group, complete_on_empty=True)
+    assert await right.receive() is None
+    async with asyncio.timeout(15):
+        while True:
+            first, second = await asyncio.gather(left.get_owned_channels(), right.get_owned_channels())
+            if first and second and not first.intersection(second) and first.union(second) == channels:
+                break
+            await asyncio.sleep(0.1)
+    await right.close()
+    async with asyncio.timeout(15):
+        while await left.get_owned_channels() != channels:
+            await asyncio.sleep(0.1)
+    await topic.destroy_subscriber_group(group)
+    assert left.closed and not publisher.closed
+    await topic.destroy()
+    print("verified public Assignment", session.format)
+
+
+async def check_anonymous(session: Session, java: Any) -> None:
+    topic: NamedTopic[str] = await session.get_topic("anon-" + uuid4().hex)
+    anonymous = await topic.create_subscriber(complete_on_empty=True)
+    publisher = await topic.create_publisher()
+    assert await anonymous.receive() is None
+    assert not await topic.get_subscriber_groups()
+    published = await publisher.publish("broadcast")
+    assert published.successful
+    event = await delivery(anonymous)
+    assert event.value == "broadcast"
+    assert event.channel == published.channel
+    assert event.position == published.statuses[0].position
+    assert await anonymous.receive() is None
+    await topic.release()
+    assert anonymous.closed and publisher.closed
+    fresh: NamedTopic[str] = await session.get_topic(topic.name)
+    await fresh.destroy()
+    print("verified public Anonymous", session.format)
