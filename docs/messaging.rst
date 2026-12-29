@@ -6,10 +6,41 @@
 Queue, deque and topic interoperability
 =======================================
 
-The Python client has **no public messaging API**. A test-only client exchanged
-strings with a native Java peer to determine which services could support one.
-JSON is the initial target for interoperability with Go. POF strings also worked
-with Java when the session explicitly selected POF.
+JSON queues
+-----------
+
+A v1 session can open a FIFO or paged queue. Both support the same
+non-blocking operations. Choose a distinct name for each queue kind.
+
+.. code-block:: python
+
+    from coherence import Session
+
+    async def process_items(session: Session) -> None:
+        jobs = await session.get_queue("jobs")
+        try:
+            if await jobs.offer("build"):
+                item = await jobs.poll()
+                if item is not None:
+                    print(item)
+        finally:
+            await jobs.release()
+
+Use ``await session.get_paged_queue("batch-jobs")`` for a paged queue.
+``offer`` returns a boolean indicating acceptance. ``peek`` reads the head
+without removing it. ``poll`` removes it. Both return ``None`` for an empty
+queue, so ``None`` cannot be offered. False, zero and empty strings are
+ordinary values. A concurrent consumer can remove an element between calls.
+
+A session shares one active handle per name. ``release()`` retires that
+handle locally for all its users. ``clear()`` removes the contents and
+``destroy()`` removes the queue for all clients. After destruction or a lost
+stream, acquire a fresh handle by name. A timeout or cancellation while
+offering or polling can leave the remote outcome unknown. Check application
+state before retrying. The client never replays these operations.
+
+Public queue operations require JSON. The following protocol assessment
+also covers test-only operations and POF strings.
 
 Service availability
 --------------------
@@ -98,7 +129,7 @@ Proposed increments and acceptance tests
    and late responses. Fail outstanding calls when their stream closes.
    After reconnect, negotiate again and reject stale IDs. Check that
    unrelated streams remain usable and session close retires all handles.
-2. **FIFO and paged queues.** Add JSON offer, peek, poll and size. Repeat
+2. **FIFO and paged queues** (#414). JSON offer, peek, poll and size. Repeat
    the Java exchange with empty, false, zero and rejected offers. Define
    null handling explicitly. Test local release separately from remote
    destruction and same-name recreation. Interrupt an offer and a destructive

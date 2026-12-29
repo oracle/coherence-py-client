@@ -24,15 +24,12 @@ from coherence import queue_service_messages_v1_pb2 as queue_pb
 from coherence import topic_service_messages_v1_pb2 as topic_pb
 from coherence._messaging import RemoteError, Stream, unpack
 from coherence.common_messages_v1_pb2 import OptionalValue
+from tests.messaging_api import check_queues, witness
 
 
 def status(result: Any) -> str:
     enum = result.DESCRIPTOR.fields_by_name["status"].enum_type
     return str(enum.values_by_number[result.status].name)
-
-
-async def witness(java: Any, op: str, name: str) -> str:
-    return await asyncio.to_thread(java.request, f"{op} {name}", "OK")
 
 
 async def ensure_queue(service: Stream, name: str, kind: str) -> int:
@@ -196,6 +193,8 @@ async def probe(member: Any, port: str, expect_topics: bool) -> None:
             await cache.put("k", "ready")
             await queues(session, member)
             await topics(session, expect_topics, member)
+            if wire == "json":
+                await check_queues(session, member)
             assert await cache.get("k") == "ready"
             await cache.destroy()
             print("verified messaging reuse", wire)

@@ -16,7 +16,7 @@ serializer for the server-side caches, it must be able to deserialize the client
 a serializer configured on the server to match that used by the client.
 
 JSON is the default. See :ref:`native-pof` for the experimental POF subset.
-For the status of queues, deques and topics, see :doc:`messaging`.
+For queue examples and service availability, see :doc:`messaging`.
 
 A `Session` is constructed using an `Options` instance, or a generic object with the same keys and values.
 

@@ -11,13 +11,14 @@ import grpc
 import pytest
 import pytest_asyncio
 
-from coherence import Options, Session
+from coherence import NamedQueue, Options, Session
 from coherence import queue_service_messages_v1_pb2 as queue
 from coherence import request_timeout
-from coherence._messaging import RemoteError, Stream, pack
+from coherence._messaging import RemoteError, Stream, pack, unpack
 from coherence.client import OperationNotSupportedError
 from coherence.common_messages_v1_pb2 import Complete, ErrorMessage, HeartbeatMessage
 from coherence.proxy_service_messages_v1_pb2 import InitResponse, ProxyRequest, ProxyResponse
+from coherence.serialization import JSONSerializer
 
 pytestmark = pytest.mark.asyncio
 
@@ -48,11 +49,11 @@ class Wire:
     def result(self, key: int, target: int = 7) -> None:
         self.respond(key, message=pack(queue.NamedQueueResponse(queueId=target)))
 
-    async def init(self, name: str = "QueueService") -> None:
+    async def init(self, name: str = "QueueService", fmt: str = "pof") -> None:
         frame = await self.sent.get()
         assert frame.init.protocol == name
         assert frame.init.protocolVersion == frame.init.supportedProtocolVersion == 1
-        assert frame.init.format == "pof" and frame.init.scope == "tenant"
+        assert frame.init.format == fmt and frame.init.scope == "tenant"
         self.respond(frame.id, init=InitResponse(protocolVersion=1))
 
 
@@ -240,3 +241,122 @@ async def test_limit_before_dispatch(session: Session) -> None:
         wire.respond(identifier, complete=Complete())
         assert await first is None
     assert wire.sent.empty()
+
+
+async def acquire_queue(session: Session, wire: Wire, identifier: int = 7) -> NamedQueue[Any]:
+    session._serializer = JSONSerializer()
+    with patch("coherence._messaging.ProxyServiceStub") as stub:
+        stub.return_value.subChannel.return_value = wire
+        a = asyncio.create_task(session.get_queue("jobs"))
+        b = asyncio.create_task(session.get_queue("jobs"))
+        await wire.init(fmt="json")
+        init = await wire.sent.get()
+        request = unpack(init.message, queue.NamedQueueRequest())
+        assert request.type == queue.EnsureQueue
+        assert unpack(request.message, queue.EnsureQueueRequest()).queue == "jobs"
+        wire.result(init.id, identifier)
+        wire.respond(init.id, complete=Complete())
+        result: NamedQueue[Any] = await a
+        assert result is await b
+        assert wire.sent.empty()
+        return result
+
+
+async def test_reject_unsupported_queue_before_send(session: Session) -> None:
+    with patch("coherence._messaging.ProxyServiceStub") as stub:
+        with pytest.raises(OperationNotSupportedError):
+            await session.get_queue("jobs")
+        with pytest.raises(ValueError):
+            await session.get_queue(" ")
+        session._serializer = JSONSerializer()
+        session._handshake._protocol_version = 0
+        with pytest.raises(OperationNotSupportedError):
+            await session.get_paged_queue("jobs")
+        stub.assert_not_called()
+
+
+async def test_queue_rejection_release_and_kind(session: Session) -> None:
+    wire = Wire()
+    q = await acquire_queue(session, wire)
+    with pytest.raises(ValueError):
+        await session.get_paged_queue("jobs")
+    with pytest.raises(ValueError):
+        await q.offer(None)
+    assert wire.sent.empty()
+    offer = asyncio.create_task(q.offer(0))
+    request = await wire.sent.get()
+    wire.respond(
+        request.id,
+        message=pack(queue.NamedQueueResponse(queueId=7, message=pack(queue.QueueOfferResult(succeeded=False)))),
+    )
+    wire.respond(request.id, complete=Complete())
+    assert await offer is False
+    await q.release()
+    await q.release()
+    assert q.released and not q.destroyed
+    with pytest.raises(RuntimeError):
+        await q.poll()
+    with pytest.raises(ValueError):
+        await session.get_paged_queue("jobs")
+    assert wire.sent.empty()
+
+
+@pytest.mark.parametrize("success", [True, False])
+async def test_queue_destroy_needs_terminal(session: Session, success: bool) -> None:
+    wire = Wire()
+    q = await acquire_queue(session, wire)
+    task = asyncio.create_task(q.destroy())
+    request = await wire.sent.get()
+    wire.respond(0, message=pack(queue.NamedQueueResponse(queueId=7, type=queue.Destroyed)))
+    while not q.destroyed:
+        await asyncio.sleep(0)
+    assert not task.done() and not wire.cancelled
+    if success:
+        wire.respond(request.id, complete=Complete())
+        await task
+    else:
+        wire.respond(request.id, error=ErrorMessage(message="denied"))
+        with pytest.raises(RemoteError, match="denied"):
+            await task
+    assert not q.active and q.destroyed
+    assert wire.sent.empty() and wire.cancelled
+    replacement = await acquire_queue(session, Wire())
+    assert replacement.active and replacement is not q
+    await q.release()
+    assert replacement.active
+
+
+@pytest.mark.parametrize("operation", ["offer", "poll", "destroy"])
+async def test_queue_interruption_never_replays(session: Session, operation: str) -> None:
+    wire = Wire()
+    q = await acquire_queue(session, wire)
+    task = asyncio.create_task(q.offer("item") if operation == "offer" else getattr(q, operation)())
+    request = await wire.sent.get()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    wire.respond(request.id, complete=Complete())
+    await asyncio.sleep(0)
+    assert q.active == (operation != "destroy")
+    assert wire.sent.empty()
+    await session.close()
+    assert not q.active
+
+
+async def test_failed_queue_ensure_leaves_no_placeholder(session: Session) -> None:
+    session._serializer = JSONSerializer()
+    wire = Wire()
+    with patch("coherence._messaging.ProxyServiceStub") as stub:
+        stub.return_value.subChannel.return_value = wire
+        task = asyncio.create_task(session.get_queue("q"))
+        await wire.init(fmt="json")
+        request = await wire.sent.get()
+        wire.respond(request.id, error=ErrorMessage(message="ensure refused"))
+        with pytest.raises(RemoteError, match="ensure refused"):
+            await task
+        task = asyncio.create_task(session.get_paged_queue("q"))
+        second = await wire.sent.get()
+        wire.result(second.id)
+        wire.respond(second.id, complete=Complete())
+        assert (await task).paged
+        assert wire.sent.empty()

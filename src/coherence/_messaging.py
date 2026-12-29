@@ -65,6 +65,7 @@ class Messaging:
     def __init__(self, session: Session):
         self.session = session
         self._streams: dict[Protocol, Stream] = {}
+        self._retained: set[Stream] = set()
         self._tasks: set[asyncio.Task[None]] = set()
 
     async def open(self, protocol: Protocol) -> Stream:
@@ -86,7 +87,7 @@ class Messaging:
         task.add_done_callback(self._tasks.discard)
 
     def close(self) -> None:
-        for stream in self._streams.values():
+        for stream in [*self._streams.values(), *self._retained]:
             stream.close()
         self._streams.clear()
 
@@ -108,6 +109,7 @@ class Stream:
         self._ready = asyncio.Event()
         self._waiters = 0
         self._error: Exception | None = None
+        self._draining = False
         self._pending: dict[int, _Call] = {}
         self._queued: dict[int, tuple[ProxyRequest, float]] = {}
         self._wake = asyncio.Event()
@@ -139,7 +141,7 @@ class Stream:
                 self.close()
 
     async def call(self, op: str, target: int = 0, body: Message | None = None) -> Any:
-        if self.closed or self.session.closed:
+        if self.closed or self._draining or self.session.closed:
             raise ConnectionError(f"{self.protocol} stream is closed")
         if len(self._pending) >= _MAX_PENDING:
             raise BufferError("Too many pending messaging operations")
@@ -160,7 +162,7 @@ class Stream:
         if self._bytes + frame.ByteSize() > _MAX_BYTES:
             raise BufferError("Messaging buffer limit exceeded")
         future = asyncio.get_running_loop().create_future()
-        self._pending[key] = _Call(future, target, op == "Destroy")
+        self._pending[key] = _Call(future, target, op in ("Destroy", "Clear"))
         self._queued[key] = (frame, end)
         self._bytes += frame.ByteSize()
         self._wake.set()
@@ -169,6 +171,20 @@ class Stream:
                 return await future
         finally:
             self._retire(key)
+            if self._draining and not self._pending:
+                self.close()
+
+    def detach(self, *, drain: bool) -> None:
+        """Use a fresh stream for new names. Existing handles keep their IDs."""
+        if self.closed:
+            return
+        if self._owner._streams.get(self.protocol) is self:
+            del self._owner._streams[self.protocol]
+        self._owner._retained.add(self)
+        if drain:
+            self._draining = True
+            if not self._pending:
+                self.close()
 
     def _retire(self, key: int) -> None:
         if (call := self._pending.pop(key, None)) is not None:
@@ -271,6 +287,7 @@ class Stream:
             return
         self._error = cause or ConnectionError(f"{self.protocol} stream closed")
         self._ready.set()
+        self._owner._retained.discard(self)
         self._rpc.cancel()
         for task in (self._reader, self._writer):
             if task is not None and task is not asyncio.current_task():

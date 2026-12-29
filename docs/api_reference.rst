@@ -6,6 +6,11 @@
 Python Client API Reference for Oracle Coherence
 ================================================
 
+NamedQueue
+----------
+.. autoclass:: coherence.NamedQueue
+    :members:
+
 Aggregators
 -----------
 .. autoclass:: coherence.Aggregators
