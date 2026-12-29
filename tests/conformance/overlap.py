@@ -7,13 +7,31 @@
 
 import asyncio
 import json
-from typing import Any
+from typing import Any, Callable
 from unittest.mock import patch
 from uuid import uuid4
 
-from coherence import CacheOptions, Extractors, Filters, NearCacheOptions, Session, _pof
+from coherence import CacheOptions, Extractors, Filters, NamedCache, NearCacheOptions, Session, _pof
 from coherence._repair import ViewCapacityError
-from coherence.event import MapListener
+from coherence.event import MapEvent, MapListener
+
+
+async def _gap_writes(peer: NamedCache[str, Any], number: Callable[[int], Any]) -> None:
+    # A write can complete while the proxy still has its event queued. Observe
+    # both events on the writer's stream before restoring the reader's routes.
+    events: asyncio.Queue[MapEvent[str, Any]] = asyncio.Queue()
+    witness = MapListener().on_any(events.put_nowait)
+    await peer.add_map_listener(witness)
+    try:
+        await peer.put("k", number(15))
+        await peer.remove("b")
+        async with asyncio.timeout(5):
+            # Different partitions can deliver in either order.
+            received = [await events.get() for _ in range(2)]
+        observed = {(e.key, e.type.value, e.old, e.new) for e in received}
+        assert observed == {("k", "update", number(31), number(15)), ("b", "delete", number(22), None)}, observed
+    finally:
+        await peer.remove_map_listener(witness)
 
 
 async def overlap(session: Session, writer: Session, service: str, near: bool, core: str) -> None:
@@ -27,16 +45,19 @@ async def overlap(session: Session, writer: Session, service: str, near: bool, c
     initial = set(manager._gap_handlers)
     stats = cache.near_cache_stats
     number = _pof.Int32 if session.format == "pof" else int
-    seen: asyncio.Queue[str] = asyncio.Queue()
-    listener = MapListener().on_any(lambda event: seen.put_nowait(event.key))
+    seen: asyncio.Queue[MapEvent[str, Any]] = asyncio.Queue()
+    listener = MapListener().on_any(seen.put_nowait)
     views: list[Any] = []
     predicates = [Filters.greater(Extractors.identity(), number(limit)) for limit in (10, 20, 10)]
     volume = 0
 
-    async def change(key: str, value: int) -> None:
+    async def change(key: str, value: int, *, old: int | None = None) -> None:
         nonlocal volume
         await peer.put(key, number(value))
-        assert await asyncio.wait_for(seen.get(), 5) == key
+        event = await asyncio.wait_for(seen.get(), 5)
+        actual = event.key, event.type.value, event.old, event.new
+        expected_old = None if old is None else number(old)
+        assert actual == (key, "insert" if old is None else "update", expected_old, number(value)), actual
         volume += 1
 
     async def compare() -> None:
@@ -76,20 +97,21 @@ async def overlap(session: Session, writer: Session, service: str, near: bool, c
         assert len(manager._gap_handlers) == len(initial) + 3
         await views.pop().close()
         predicates.pop()
-        await change("k", 31)
+        await change("k", 31, old=12)
         assert await cache.get("k") == number(31)
         await compare()
         manager._disconnect()
         assert all(not v.ready and not v.metrics.resident_bytes for v in views)
         if near:
             assert stats.bytes == 0
-        await peer.put("k", number(15))
-        await peer.remove("b")
-        await manager._reconnect()
+        try:
+            await _gap_writes(peer, number)
+        finally:
+            await manager._reconnect()
         await compare()
         assert all(v.metrics.resync_count == 1 for v in views)
         assert await cache.get("k") == number(15) and await cache.get("b") is None
-        await change("k", 0)
+        await change("k", 0, old=15)
         await compare()
         # Exercise the byte bound, including a key too large to admit.
         oversized = "x" * 150
