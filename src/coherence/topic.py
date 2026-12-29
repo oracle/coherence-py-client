@@ -2,21 +2,24 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Named topics and channel-ordered publishing over TopicService v1."""
+"""Named topics, channel-ordered publishing and explicit subscriber commits over TopicService v1."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import Enum
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 from google.protobuf.empty_pb2 import Empty
-from google.protobuf.wrappers_pb2 import Int32Value, StringValue
+from google.protobuf.wrappers_pb2 import BoolValue, Int32Value, StringValue
 
 from . import topic_service_messages_v1_pb2 as pb
-from ._messaging import _MAX_BYTES, Stream, timeout, unpack
+from ._messaging import _MAX_BYTES, Stream, pack, timeout, unpack
+from .common_messages_v1_pb2 import CollectionOfInt32, CollectionOfStringValues
 
 if TYPE_CHECKING:
     from .client import Session
@@ -197,6 +200,55 @@ class NamedTopic(Generic[V]):
         finally:
             self._opening.discard(stream)
 
+    async def ensure_subscriber_group(self, group: str) -> None:
+        """Create a durable group before messages are published."""
+        self._check()
+        _check_group(group)
+        request = pb.EnsureSubscriberGroupRequest(subscriberGroup=group)
+        result = await self._stream.call("EnsureSubscriberGroup", self._id, request)
+        unpack(result.message, Empty())
+
+    async def get_subscriber_groups(self) -> frozenset[str]:
+        """Return the durable group names."""
+        self._check()
+        result = await self._stream.call("GetSubscriberGroups", body=StringValue(value=self.name))
+        return frozenset(unpack(result.message, CollectionOfStringValues()).values)
+
+    async def get_remaining_messages(self, group: str) -> int:
+        """Return the server's remaining message count for a durable group."""
+        self._check()
+        _check_group(group)
+        request = pb.GetRemainingMessagesRequest(subscriberGroup=group)
+        result = await self._stream.call("GetRemainingMessages", self._id, request)
+        return int(unpack(result.message, Int32Value()).value)
+
+    async def destroy_subscriber_group(self, group: str) -> None:
+        """Delete the group and its retention state for all clients."""
+        self._check()
+        _check_group(group)
+        result = await self._stream.call("DestroySubscriberGroup", self._id, StringValue(value=group))
+        unpack(result.message, Empty())
+        for child in self._children.copy():
+            if isinstance(child, Subscriber) and child.group == group:
+                child._stream.close()
+
+    async def create_subscriber(self, group: str | None = None, *, complete_on_empty: bool = False) -> Subscriber[V]:
+        """Open a simple subscriber. Omit group for an anonymous subscription."""
+        if group is not None:
+            _check_group(group)
+        if type(complete_on_empty) is not bool:
+            raise TypeError("complete_on_empty must be a boolean")
+        async with asyncio.timeout(timeout(self._session)), self._child_stream() as stream:
+            request = pb.EnsureSimpleSubscriberRequest(topic=self.name, completeOnEmpty=complete_on_empty)
+            if group is not None:
+                request.subscriberGroup = group
+            reply = await stream.call("EnsureSimpleSubscriber", body=request)
+            result = unpack(reply.message, pb.EnsureSubscriberResponse())
+            self._check()
+            if not result.proxyId or stream.closed:
+                raise ConnectionError("Invalid subscriber proxy")
+            return Subscriber(self, stream, result.proxyId, group, complete_on_empty)
+
     async def create_publisher(self, *, channel: int = 0) -> Publisher[V]:
         """Open an independent publisher with a fixed default channel."""
         _check_channel(channel)
@@ -339,3 +391,186 @@ class Publisher(_Child, Generic[V]):
                 request.values.append(data)
             result = await self._stream.call("Publish", self._id, request)
             return _acknowledge(unpack(result.message, pb.PublishResult()), target, len(request.values))
+
+
+def _check_group(group: str) -> None:
+    if not isinstance(group, str) or not group.strip():
+        raise ValueError("A subscriber group name is required")
+
+
+@dataclass(frozen=True)
+class TopicElement(Generic[V]):
+    """A delivered value with its channel, exact position and UTC timestamp."""
+
+    value: V
+    channel: int
+    position: TopicPosition
+    timestamp: datetime
+    _receipt: tuple[object, int, TopicPosition] = field(repr=False, compare=False)
+
+
+class CommitStatus(Enum):
+    """Server acknowledgement of a position commit."""
+
+    COMMITTED = pb.Committed
+    ALREADY_COMMITTED = pb.AlreadyCommitted
+    REJECTED = pb.Rejected
+    UNOWNED = pb.Unowned
+    NOTHING_TO_COMMIT = pb.NothingToCommit
+
+
+@dataclass(frozen=True)
+class CommitResult:
+    """Preserves the proxy status, optional position, group head and error."""
+
+    status: CommitStatus
+    channel: int
+    position: TopicPosition | None
+    head: TopicPosition | None
+    error: str | None
+
+    @property
+    def successful(self) -> bool:
+        """True for an acknowledged or already committed position without an error."""
+        return self.error is None and self.status in (CommitStatus.COMMITTED, CommitStatus.ALREADY_COMMITTED)
+
+
+class Subscriber(_Child, Generic[V]):
+    """A simple subscriber. Receiving an element never commits it."""
+
+    def __init__(
+        self, parent: NamedTopic[V], stream: Stream, identifier: int, group: str | None, complete_on_empty: bool
+    ):
+        super().__init__(parent, stream, identifier, "DestroySubscriber")
+        self._complete_on_empty = complete_on_empty
+        self._wake = asyncio.Event()
+        self._group = group
+        self._token = object()
+        self._receiving = False
+
+    def _retire(self) -> None:
+        self._wake.set()
+        super()._retire()
+
+    @property
+    def group(self) -> str | None:
+        """Durable group name, or None for an anonymous subscription."""
+        return self._group
+
+    def _event(self, event: pb.TopicServiceResponse) -> None:
+        if event.proxyId == self._id and event.message.Is(pb.SubscriberEvent.DESCRIPTOR):
+            state = unpack(event.message, pb.SubscriberEvent()).type
+            if state in (pb.SubscriberChannelAllocation, pb.SubscriberChannelPopulated):
+                self._wake.set()
+            elif state in (
+                pb.SubscriberGroupDestroyed,
+                pb.SubscriberUnsubscribed,
+                pb.SubscriberDestroyed,
+                pb.SubscriberReleased,
+                pb.SubscriberDisconnected,
+            ):
+                if not self._closing:
+                    self._stream.close()
+        else:
+            super()._event(event)
+
+    async def heartbeat(self) -> None:
+        """Send an explicit subscriber heartbeat and await acknowledgement."""
+        self._check()
+        result = await self._stream.call("SubscriberHeartbeat", self._id, BoolValue(value=False))
+        unpack(result.message, Empty())
+
+    async def get_owned_channels(self) -> frozenset[int]:
+        """Return a snapshot of the current assignment. Ownership can change."""
+        self._check()
+        reply = await self._stream.call("GetOwnedChannels", self._id)
+        return frozenset(unpack(reply.message, CollectionOfInt32()).values)
+
+    async def receive(self) -> TopicElement[V] | None:
+        """Receive one element or None for an empty non-blocking read."""
+        rows = await self.receive_many(1)
+        return rows[0] if rows else None
+
+    async def receive_many(self, max_messages: int) -> tuple[TopicElement[V], ...]:
+        """Read up to max_messages. Cancelling a dispatched receive retires this subscriber."""
+        if type(max_messages) is not int or not 1 <= max_messages <= 2**31 - 1:
+            raise ValueError("Expected a positive 32-bit message count")
+        self._check()
+        async with asyncio.timeout(timeout(self._stream.session)), self._operations:
+            self._check()
+            self._receiving = True
+            try:
+                request = pb.SimpleReceiveRequest(maxMessages=max_messages)
+                # Simple subscribers can finish an empty read regardless of
+                # completeOnEmpty. Wait only after a confirmed empty response.
+                delay = 0.025
+                while True:
+                    self._wake.clear()
+                    result = await self._stream.call("SimpleReceive", self._id, request)
+                    received = unpack(result.message, pb.SimpleReceiveResponse())
+                    if received.status == pb.ReceiveSuccess:
+                        if len(received.values) > max_messages:
+                            raise ValueError("Too many received values")
+                        if received.values:
+                            return tuple(self._element(row) for row in received.values)
+                    elif received.status != pb.ChannelExhausted or received.values:
+                        raise RuntimeError(f"Receive failed with status {received.status}")
+                    if self._complete_on_empty:
+                        return ()
+                    # Older proxies do not always send a populated event.
+                    try:
+                        await asyncio.wait_for(self._wake.wait(), delay)
+                    except TimeoutError:
+                        delay = min(delay * 2, 0.5)
+            except BaseException:
+                # There is no per-request wire cancellation. Closing the private
+                # stream prevents a late receive consuming the next delivery.
+                self._stream.close()
+                raise
+            finally:
+                self._receiving = False
+
+    def _element(self, row: pb.TopicElement) -> TopicElement[V]:
+        _check_channel(row.channel)
+        if not row.HasField("timestamp"):
+            raise ValueError("Missing delivery timestamp")
+        position = _position(row.position)
+        value: V = self._stream.session._serializer.deserialize(row.value)
+        if value is None:
+            raise ValueError("Unexpected null topic value")
+        timestamp = row.timestamp.ToDatetime(tzinfo=timezone.utc)
+        return TopicElement(value, row.channel, position, timestamp, (self._token, row.channel, position))
+
+    async def commit(self, element: TopicElement[V]) -> CommitResult:
+        """Explicitly commit a position delivered by this subscriber on its channel."""
+        self._check()
+        if not isinstance(element, TopicElement) or element._receipt != (
+            self._token,
+            element.channel,
+            element.position,
+        ):
+            raise ValueError("Expected an element received by this subscriber")
+        position = pb.PagedPosition(page=element.position.page, offset=element.position.offset)
+        request = pb.ChannelAndPosition(channel=element.channel, position=pb.TopicPosition(position=pack(position)))
+        result = await self._stream.call("CommitPosition", self._id, request)
+        reply = unpack(result.message, pb.CommitResponse())
+        status = CommitStatus(reply.status)
+        at = _position(reply.position) if reply.HasField("position") else None
+        if status in (CommitStatus.COMMITTED, CommitStatus.ALREADY_COMMITTED) and (
+            reply.channel != element.channel or at != element.position
+        ):
+            raise ValueError("Mismatched commit acknowledgement")
+        return CommitResult(
+            status,
+            reply.channel,
+            at,
+            _position(reply.head) if reply.HasField("head") else None,
+            reply.error.message if reply.HasField("error") else None,
+        )
+
+    async def close(self) -> None:
+        """Close this subscriber without implicitly committing or deleting its group."""
+        if self._receiving:
+            self._stream.close()
+        else:
+            await super().close()

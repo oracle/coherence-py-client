@@ -41,6 +41,27 @@ PublishStatus
     :members:
     :inherited-members:
 
+Subscriber
+----------
+.. autoclass:: coherence.Subscriber
+    :members:
+    :inherited-members:
+
+TopicElement
+------------
+.. autoclass:: coherence.TopicElement
+    :members:
+
+CommitResult
+------------
+.. autoclass:: coherence.CommitResult
+    :members:
+
+CommitStatus
+------------
+.. autoclass:: coherence.CommitStatus
+    :members:
+
 TopicPosition
 -------------
 .. autoclass:: coherence.TopicPosition

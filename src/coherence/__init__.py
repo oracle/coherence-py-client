@@ -31,10 +31,14 @@ from .pof import PofFrame as PofFrame
 from .processor import Processors as Processors
 from .queue import NamedDeque as NamedDeque
 from .queue import NamedQueue as NamedQueue
+from .topic import CommitResult as CommitResult
+from .topic import CommitStatus as CommitStatus
 from .topic import NamedTopic as NamedTopic
 from .topic import Publisher as Publisher
 from .topic import PublishResult as PublishResult
 from .topic import PublishStatus as PublishStatus
+from .topic import Subscriber as Subscriber
+from .topic import TopicElement as TopicElement
 from .topic import TopicPosition as TopicPosition
 from .util import QueryIterator as QueryIterator
 from .view import CacheView as CacheView

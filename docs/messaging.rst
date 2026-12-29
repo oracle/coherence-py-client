@@ -94,8 +94,54 @@ within the request timeout. It leaves other children and the topic usable.
 ``await news.destroy()`` removes the topic remotely for all clients.
 Obtain fresh handles after a stream fails.
 
+Subscribers and durable groups
+------------------------------
+
+Create a named group **before** publishing messages it should retain. A
+subscriber without a group is anonymous. It receives new messages only
+while connected.
+
+.. code-block:: python
+
+    news = await session.get_topic("news")
+    await news.ensure_subscriber_group("workers")
+    subscriber = await news.create_subscriber("workers", complete_on_empty=True)
+    try:
+        for row in await subscriber.receive_many(10):
+            await process(row.value)
+            result = await subscriber.commit(row)
+            if not result.successful:
+                raise RuntimeError((result.status, result.error))
+    finally:
+        await subscriber.close()
+
+By default, ``receive()`` and ``receive_many(limit)`` wait for data within
+the session request timeout. Simple subscribers can receive a successful
+empty response from the proxy. In waiting mode the client checks again
+after an allocation or populated event, or a bounded delay, under the
+same deadline. With ``complete_on_empty=True`` an empty read returns
+``None`` or an empty tuple respectively. Receiving advances delivery
+without committing. Each row carries the channel, page and offset, and
+a UTC timestamp.
+
+Process and commit messages in order **per channel**. Committing a later
+position can also acknowledge earlier messages on that channel. Pass
+the original element to the subscriber that delivered it. Inspect
+``CommitResult`` for already committed, rejected or unowned positions.
+An RPC failure raises an exception and may leave the outcome uncertain.
+A group subscriber can receive uncommitted messages again after a
+disconnect. Make your processing safe to repeat.
+
+``get_owned_channels()`` reports a snapshot of the server assignment.
+It can change when subscribers join or leave. Use ``heartbeat()`` to
+send an explicit heartbeat during long processing. Closing or cancelling
+a pending receive retires only that subscriber's stream. Create a new
+subscriber to resume a durable group. Closing a subscriber keeps the
+group. Only ``destroy_subscriber_group(name)`` deletes the group and
+its retained progress, without destroying the topic or other groups.
+
 Public messaging operations require JSON. The protocol checks below also
-exercise test-only subscribers and POF strings.
+exercise POF strings.
 
 Service availability
 --------------------
@@ -196,7 +242,7 @@ Proposed increments and acceptance tests
    partial acceptance, capacity limits and per-value errors. Close a
    publisher with work outstanding and check the topic and sibling handles.
    Loss of a publish reply must not trigger a blind retry.
-5. **Subscribers and groups.** Cover empty and blocking receives, cancellation,
+5. **Subscribers and groups** (#417). Cover empty and blocking receives, cancellation,
    heartbeats, ownership transfer, rejected commits and resumption from a
    committed position. Verify redelivery of uncommitted messages. Keep
    subscriber close, group deletion and topic destruction distinct.
