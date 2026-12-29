@@ -19,3 +19,6 @@ mvn -B -ntp -f tests/java/coherence-python-test -P-javax,-jakarta \
 export PYTHONPATH="$PWD/src:$PWD"
 python tests/scripts/pof-interop.py "$fixtures" "$work/classpath"
 python "$fixtures/live/recovery.py" --classpath-file "$work/classpath"
+
+# Separate v1 services with a native Java queue and topic peer.
+python -m tests.messaging "$fixtures" "$work/classpath"
