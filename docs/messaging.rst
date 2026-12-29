@@ -81,14 +81,18 @@ What the Java peer checks
   proxies by ID, and destroys topics by name. A cache used before the probe
   still returns its original value, including after failed topic negotiation.
 
-The probe reads messaging descriptors from the Java release under test.
-This establishes what each server can do. A shipping client will also need
-to check one set of generated bindings against multiple server versions.
+The probe uses fixed generated bindings from build 78 across all five
+release lines. The internal dispatcher creates each service stream on
+demand, using the session's channel and TLS settings. It limits each
+stream to 256 pending operations and 16 MiB of unsent requests and
+buffered results combined. A cancelled request retires its ID. If a
+stream fails, outstanding operations fail and a later open negotiates
+a new stream. No operations are replayed.
 
 Proposed increments and acceptance tests
 ----------------------------------------
 
-1. **Service negotiation and dispatch.** Generate the bindings and open
+1. **Service negotiation and dispatch** (internal transport in #413). Open
    service streams on demand. Test v0 and unsupported service rejection,
    scope and TLS propagation, concurrent requests, deadlines, cancellation
    and late responses. Fail outstanding calls when their stream closes.

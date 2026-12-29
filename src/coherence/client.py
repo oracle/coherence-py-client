@@ -38,6 +38,7 @@ from google.protobuf.json_format import MessageToJson
 from grpc.aio import Channel, StreamStreamMultiCallable
 from pymitter import EventEmitter
 
+from ._messaging import Messaging
 from ._near import NearCache
 from ._pof_query import decode_record, record_mode
 from .aggregator import AverageAggregator, EntryAggregator, PriorityAggregator, SumAggregator
@@ -2188,6 +2189,7 @@ class Session:
             )
 
         self._handshake = _Handshake(self)
+        self._messaging = Messaging(self)
 
         self._emitter: EventEmitter = EventEmitter()
         self._state_change: Task[None] | None = None
@@ -2439,6 +2441,7 @@ class Session:
             try:
                 if not self._closed:
                     self._closed = True
+                    self._messaging.close()
                     for client in self._caches.values():
                         if isinstance(client, _NearCacheClient):
                             client._stop_near_cache()
@@ -2452,6 +2455,7 @@ class Session:
                     self._caches.clear()
             finally:
                 if self._channel is not None:
+                    await self._messaging.drain()
                     await self._channel.close()
                     self._channel = None
                 # Drain the native completion on its owning loop. A cancelled

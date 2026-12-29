@@ -1,4 +1,4 @@
-# Copyright (c) 2023, 2024, Oracle and/or its affiliates.
+# Copyright (c) 2023, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -310,3 +310,20 @@ async def _shutdown_proxy() -> None:
     )
     with urllib.request.urlopen(req) as response:
         response.read()
+
+
+@pytest.mark.asyncio
+async def test_messaging_uses_session_channel(test_session: Session) -> None:
+    """Run the same service negotiation over the plaintext and mTLS fixtures."""
+    from coherence.client import OperationNotSupportedError
+
+    if test_session._protocol_version == 0:
+        with pytest.raises(OperationNotSupportedError):
+            await test_session._messaging.open("QueueService")
+        return
+    stream, same = await asyncio.gather(
+        test_session._messaging.open("QueueService"), test_session._messaging.open("QueueService")
+    )
+    assert stream is same and not stream.closed
+    await test_session.close()
+    assert stream.closed

@@ -13,6 +13,7 @@ import pytest_asyncio
 from pymitter import EventEmitter
 
 from coherence import CacheOptions, NearCacheOptions, Session
+from coherence._messaging import Messaging
 from coherence.client import NamedCacheClientV1
 from coherence.entry import MapEntry
 from coherence.event import MapLifecycleEvent, SessionLifecycleEvent
@@ -31,6 +32,7 @@ async def front() -> AsyncIterator[Any]:
     session._watch_task = asyncio.get_running_loop().create_future()
     session._state_change = None
     session._close_lock = asyncio.Lock()
+    session._messaging = Messaging(session)
     session._channel.close = AsyncMock()
     session._wait_for_ready = AsyncMock()
     session.options.request_timeout_seconds = 2

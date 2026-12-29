@@ -172,6 +172,21 @@ generate-proto:  ## Generate Proto Files
 			< $(CURRDIR)/src/coherence/cache_service_messages_v1_pb2.py > $(CURRDIR)/src/coherence/cache_service_messages_v1_pb2.py.out
 		mv $(CURRDIR)/src/coherence/cache_service_messages_v1_pb2.py.out $(CURRDIR)/src/coherence/cache_service_messages_v1_pb2.py
 
+	@for service in queue topic; do \
+		curl -fsS -o "$(PROTO_DIR)/$${service}_service_messages_v1.proto" \
+			"https://raw.githubusercontent.com/oracle/coherence/$(COHERENCE_PROTO_REF)/prj/coherence-grpc/src/main/proto/$${service}_service_messages_v1.proto" || exit 1; \
+	done
+	$(MAKE) generate-messaging
+
+# Both messaging protocols use the existing ProxyService gRPC stub.
+.PHONY: generate-messaging
+generate-messaging:
+	python -m grpc_tools.protoc --proto_path=etc/proto --pyi_out=src/coherence --python_out=src/coherence \
+		etc/proto/queue_service_messages_v1.proto etc/proto/topic_service_messages_v1.proto
+	@for file in src/coherence/queue_service_messages_v1_pb2.py* src/coherence/topic_service_messages_v1_pb2.py*; do \
+		sed 's/^import common_messages_v1_pb2 as /import coherence.common_messages_v1_pb2 as /' "$$file" > "$$file.out" && mv "$$file.out" "$$file" || exit 1; \
+	done
+
 # ----------------------------------------------------------------------------------------------------------------------
 # Run tests with code coverage
 # ----------------------------------------------------------------------------------------------------------------------
