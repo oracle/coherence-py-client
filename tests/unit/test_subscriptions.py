@@ -184,6 +184,42 @@ async def test_pre_ack_routes_all_matching_ids_and_rolls_back_only_the_rejected_
     assert events.empty() and not m._filter_map and not m._filter_id_listener_group_map
 
 
+async def test_transformed_events_only_reach_their_filter_ids(wire: Wire) -> None:
+    manager = wire.manager
+    seen: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+    internal: list[Any] = []
+
+    def listener(label: str) -> MapListener[Any, Any]:
+        return MapListener().on_any(lambda event: seen.put_nowait((label, event.new)))
+
+    await wire.change(manager._register_key_listener(listener("key"), "a"))
+    await manager._register_key_listener(_InternalListener().on_any(lambda event: internal.append(event.new)), "a")
+    projected = listener("projection")
+    projection = await wire.change(manager._register_filter_listener(projected, Filters.always()))
+    ordinary = await wire.change(manager._register_filter_listener(listener("ordinary"), Filters.equals("tag", 1)))
+    event = MapEventMessage if wire.version else MapEventResponse
+    key = wire.serializer.serialize("a")
+
+    def push(value: Any, state: int, *ids: int) -> None:
+        wire.push(
+            event(id=1, key=key, newValue=wire.serializer.serialize(value), transformationState=state, filterIds=ids)
+        )
+
+    push(5, event.TRANSFORMED, projection.filterId, projection.filterId)
+    push("hello", event.TRANSFORMABLE, ordinary.filterId)
+    assert await asyncio.wait_for(seen.get(), 1) == ("projection", 5)
+    assert {await asyncio.wait_for(seen.get(), 1) for _ in range(2)} == {("key", "hello"), ("ordinary", "hello")}
+
+    await wire.change(manager._remove_filter_listener(projected, Filters.always()))
+    push(7, event.TRANSFORMED, projection.filterId)
+    push(8, event.TRANSFORMED)
+    # A subsequent original event fences the stale and unaddressed projections.
+    push("after", event.NON_TRANSFORMABLE)
+    assert await asyncio.wait_for(seen.get(), 1) == ("key", "after")
+    assert internal == ["hello", "after"]
+    assert seen.empty()
+
+
 async def test_shared_filters_lite_full_and_failed_downgrade(wire: Wire) -> None:
     m = wire.manager
     one, two, user = MapListener(), MapListener(), MapListener()
