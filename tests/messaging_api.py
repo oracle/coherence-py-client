@@ -8,7 +8,7 @@ import asyncio
 from typing import Any
 from uuid import uuid4
 
-from coherence import NamedQueue, Options, Session
+from coherence import NamedDeque, NamedQueue, Options, Session
 
 
 async def witness(java: Any, op: str, name: str) -> str:
@@ -63,3 +63,37 @@ async def check_queues(session: Session, java: Any) -> None:
         await sibling.destroy()
         await replacement.destroy()
         print("verified public", kind, session.format)
+
+
+async def check_deque(session: Session, java: Any) -> None:
+    name = "deque-" + uuid4().hex
+    q: NamedDeque[str] = await session.get_deque(name)
+    assert q is await session.get_deque(name)
+    assert await q.peek_tail() is None and await q.poll_head() is None
+    assert await q.offer_tail("right") and await q.offer_head("left")
+    assert await q.peek_tail() == "right" and await q.peek_head() == "left"
+    assert await witness(java, "Deque", name) == "deque"
+    assert await q.poll_tail() == "back" and await q.poll_head() == "front"
+    assert await q.poll_tail() is None and await q.peek_head() is None
+    peer = await Session.create(Options(address=session.options.address, ser_format=session.format))
+    try:
+        other: NamedDeque[str] = await peer.get_deque(name)
+        assert await q.offer("middle")
+        assert await other.offer_head("a")
+        assert await q.offer_tail("z")
+        assert await other.poll_tail() == "z" and await q.poll() == "a"
+        await other.release()
+        assert await q.poll_head() == "middle"
+        assert await q.offer_head("last")
+        again: NamedDeque[str] = await peer.get_deque(name)
+        assert await again.peek() == "last"
+        await again.destroy()
+        async with asyncio.timeout(10):
+            while not q.destroyed:
+                await asyncio.sleep(0.01)
+        fresh: NamedDeque[str] = await session.get_deque(name)
+        assert await fresh.is_empty()
+        await fresh.destroy()
+    finally:
+        await peer.close()
+    print("verified public Deque", session.format)

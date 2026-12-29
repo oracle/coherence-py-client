@@ -6,6 +6,12 @@
 Python Client API Reference for Oracle Coherence
 ================================================
 
+NamedDeque
+----------
+.. autoclass:: coherence.NamedDeque
+    :members:
+    :inherited-members:
+
 NamedQueue
 ----------
 .. autoclass:: coherence.NamedQueue
