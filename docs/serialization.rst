@@ -103,8 +103,8 @@ the root. A missing entry and a serialized null can both return ``None``.
 Use ``contains_key`` to check for an entry when the distinction matters.
 
 The live tests cover single and bulk puts and gets, including previous values.
-Object references and Java's nested ``@PortableType`` inheritance layout
-remain unsupported.
+Use ``register_portable`` for Java's nested ``@PortableType`` layout as
+described below. Object references remain unsupported.
 
 Characters, decimals and tagged arrays
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -456,6 +456,77 @@ new instance, using ``dataclasses.replace`` directly or making a generic copy
 can lose the retained data. Write back through the same registration. The
 client raises ``PofError`` for skipped intermediate properties, incompatible
 edits or future data on a class without ``Evolvable``.
+
+Inherited Java portable types
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``PofContext.register_portable`` when Java uses
+``PortableTypeSerializer``. Each class has its own nested record, type ID
+and version. A base class and its subclass can both use property zero.
+Keep ``register`` for classic ``PortableObjectSerializer`` data. Changing the
+registration changes the wire layout.
+
+.. code-block:: python
+
+    from dataclasses import dataclass
+    from coherence import pof
+    from coherence.serialization import PofSerializer
+
+    @dataclass(frozen=True, slots=True)
+    class Person(pof.Evolvable):
+        name: str | None
+
+    @dataclass(frozen=True, slots=True)
+    class Employee(Person):
+        balance: int
+
+    context = pof.PofContext()
+    context.register_portable(
+        10110, Person, version=1, fields=[pof.PortableField(0, "name", str)]
+    )
+    context.register_portable(
+        10101, Employee, version=2, fields=[pof.PortableField(0, "balance", pof.Int64)]
+    )
+    codec = PofSerializer(context)
+    incoming = codec.deserialize(codec.serialize(Employee("Ada", 42)))
+    assert incoming.data_version_for(10110) == 1
+    assert incoming.data_version == 2
+    edited = codec.serialize(incoming.with_changes(balance=43))
+
+Register a single chain of dataclasses, base first, starting at
+``pof.Evolvable``. Match the IDs and versions in your Java POF configuration
+and the indexes assigned by the Java writer or generated serializer.
+Portable IDs also serve as property indexes, so use 1000 through 2147483646.
+List each level's new constructor fields once in increasing index order.
+Registration checks duplicate IDs, classes, names, shadowed fields and
+indexes. No class names are loaded from a payload.
+
+Use ``str``, ``bool``, ``pof.Int32`` and ``pof.Int64`` for the Java string,
+boolean, int and long methods. Both integer fields hold Python integers.
+For ``writeObject``, set ``boxed=True`` and supply the exact value class,
+such as ``pof.Int64`` for a boxed Long. Register nested application classes
+before declaring their fields in another type.
+
+When a new Java writer adds fields at the end of several levels, the old
+reader preserves each suffix and any unknown intermediate levels independently.
+``data_version`` describes the leaf. ``data_version_for(type_id)`` reports
+the received version for that level or zero when absent. A newer reader
+supplies the usual missing-field defaults for a newly introduced base and
+writes each level at the greater of its local and received versions.
+Use the same context and ``with_changes`` to keep this data across edits.
+
+The executable schema example is in ``tests/pof_hierarchy.py``. To compare
+with Java, compile ``tests/fixtures/pof/HierarchyFixtures.java`` with the
+target Coherence JAR and compare its output with ``HierarchyFixtures.hex``.
+The interop suite also has Java read the Python edits under both schemas.
+Live exchange uses POF storage. A converting service needs matching Java
+types and serializers.
+
+For local inspection without bindings, ``PofSerializer()`` reads supported
+records as ``UserType`` data. Re-encoding those fields does not provide the
+registered evolution guarantees. Use ``PofFrame`` for exact forwarding.
+This API does not edit arbitrary binary paths in place or resolve identity
+and reference tags, including in non-evolvable graphs.
 
 JSON interoperability
 ---------------------
