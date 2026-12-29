@@ -51,6 +51,8 @@ from .event import (
     MapEventType,
     MapLifecycleEvent,
     MapListener,
+    ProjectedEvent,
+    ProjectionSubscription,
     SessionLifecycleEvent,
     _InternalListener,
     _MapEventsManager,
@@ -304,6 +306,27 @@ class NamedMap(abc.ABC, Generic[K, V]):
             raise OperationNotSupportedError("Near readers require a gRPC cache")
         reader = NearReader(self, options, self._serializer, self._get_remote, self._get_all_remote)
         return await reader._start()
+
+    async def listen_projected(
+        self,
+        extractor: ValueExtractor[V, E],
+        callback: Callable[[ProjectedEvent[K, E]], Awaitable[None] | None],
+        *,
+        predicate: Filter | None = None,
+    ) -> ProjectionSubscription[K, V]:
+        """Listen for inserts, updates and deletes with server-projected old and new values.
+
+        The optional view predicate selects the original events. The extractor operates
+        on materialized values and can be identity, a property, a no-argument method or
+        a chain of these. The callback can be synchronous or asynchronous.
+
+        Registration waits for acknowledgement. Events can arrive before it returns.
+        Close the returned subscription independently of other listeners.
+        """
+        if not isinstance(self, _NearCacheClient):
+            raise OperationNotSupportedError("Event projections require a gRPC cache")
+        await _wait_for_cache(self)
+        return await self._events_manager._listen_projected(extractor, callback, predicate)
 
     async def view(
         self,

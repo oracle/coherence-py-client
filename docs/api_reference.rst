@@ -140,6 +140,16 @@ MapListener
 
     .. automethod:: __init__
 
+ProjectedEvent
+--------------
+.. autoclass:: coherence.ProjectedEvent
+    :members:
+
+ProjectionSubscription
+----------------------
+.. autoclass:: coherence.ProjectionSubscription
+    :members:
+
 NamedCache
 ----------
 .. autoclass:: coherence.NamedCache

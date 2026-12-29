@@ -33,26 +33,34 @@ def _validate_extractor(extractor: object) -> None:
         return
     if type(extractor) is KeyExtractor:
         extractor = extractor.extractor
+    _validate_value_extractor(extractor)
+
+
+def _validate_value_extractor(extractor: object, *, projection: bool = False) -> None:
+    usage = "projection" if projection else "view"
     parts: tuple[object, ...] = tuple(extractor.extractors) if type(extractor) is ChainedExtractor else (extractor,)
     if not parts:
-        raise ValueError("Unsupported view extractor: empty chain")
+        raise ValueError(f"Unsupported {usage} extractor: empty chain")
     for item in parts:
         if type(item) is IdentityExtractor:
             continue
         if type(item) is UniversalExtractor and not item.params and isinstance(item.name, str):
-            if item.name.strip() and "(" not in item.name:
+            name = item.name.removesuffix("()") if projection else item.name
+            if projection and (")" in name or item.params is not None and type(item.params) is not list):
+                raise ValueError("Invalid projection method")
+            if name.strip() and "(" not in name:
                 continue
-        raise ValueError(f"Unsupported view extractor: {type(item).__name__}")
+        raise ValueError(f"Unsupported {usage} extractor: {type(item).__name__}")
 
 
-def _validate(node: f.Filter, memo: dict[int, object], ancestors: tuple[int, ...] = ()) -> None:
-    """Validate the predicate and preserve the order of set operands in its private copy."""
+def _validate_predicate(node: f.Filter, memo: dict[int, object] | None = None, ancestors: tuple[int, ...] = ()) -> None:
+    """Validate a view or projection predicate. Views also need a stable private copy."""
     if id(node) in ancestors:
         raise ValueError("Cyclic view predicate")
     if type(node) in (f.AlwaysFilter, f.NeverFilter, f.PresentFilter):
         return
     if type(node) is f.NotFilter:
-        _validate(node.filter, memo, ancestors + (id(node),))
+        _validate_predicate(node.filter, memo, ancestors + (id(node),))
     elif isinstance(node, f.ArrayFilter) and type(node) in (
         f.AllFilter,
         f.AnyFilter,
@@ -62,7 +70,7 @@ def _validate(node: f.Filter, memo: dict[int, object], ancestors: tuple[int, ...
         f.BetweenFilter,
     ):
         for part in node.filters:
-            _validate(part, memo, ancestors + (id(node),))
+            _validate_predicate(part, memo, ancestors + (id(node),))
     elif isinstance(node, f.ComparisonFilter) and type(node) in (
         f.EqualsFilter,
         f.NotEqualsFilter,
@@ -80,7 +88,11 @@ def _validate(node: f.Filter, memo: dict[int, object], ancestors: tuple[int, ...
         f.GreaterEqualsFilter,
     ):
         _validate_extractor(node.extractor)
-        if type(node) in (f.InFilter, f.ContainsAllFilter, f.ContainsAnyFilter) and isinstance(node.value, set):
+        if (
+            memo is not None
+            and type(node) in (f.InFilter, f.ContainsAllFilter, f.ContainsAnyFilter)
+            and isinstance(node.value, set)
+        ):
             # Copying a set again can reorder its JSON array between scan and subscription.
             memo[id(node.value)] = deepcopy(list(node.value))
     else:
@@ -117,7 +129,7 @@ class RepairQuery(Generic[K, V]):
         self._reserve_pending = reserve_pending
         self._max_dirty_keys = max_dirty_keys
         memo: dict[int, object] = {}
-        _validate(predicate, memo)
+        _validate_predicate(predicate, memo)
         self._predicate = deepcopy(predicate, memo)
         self._encoded = self._serializer.serialize_control(self._predicate, query=True)
 

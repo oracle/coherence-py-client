@@ -12,6 +12,7 @@ NamedMap,invoke invoke_all,Yes,Yes,Only mapped processors with decodable results
 NamedMap,aggregate,Yes,Yes,Count returns Int32
 NamedMap,add_index remove_index,Yes,Yes,Mapped extractor and optional comparator on add
 NamedMap,add_map_listener remove_map_listener on,Yes,Yes,Typed events or lifecycle callbacks. Lite values may be omitted.
+NamedMap,listen_projected,Yes,Yes,Full listener with server extraction on old and new values. Projection requires a materialized value extractor.
 NamedMap,view,Yes,Yes,Read-only CacheView with supported predicates
 NamedMap,near,Yes,Yes,Independent invalidating typed readers
 EncodedCache,near,Yes,Yes,Independent invalidating POF frame readers

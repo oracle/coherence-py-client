@@ -49,7 +49,12 @@ def supplemental_frames() -> dict[str, bytes]:
     frames = {f"Control/{k}": serializer.serialize_control(v, query=True) for k, v in controls().items()}
     for path in sorted((Path(__file__).parents[1] / "fixtures/pof").glob("*Fixtures.hex")):
         for line in path.read_text().splitlines():
-            name, data = line.split()
+            if path.stem == "ProjectionFixtures":
+                name, fmt, data = line.split()
+                if fmt != "pof":
+                    continue
+            else:
+                name, data = line.split()
             frames[f"{path.stem}/{name}"] = bytes.fromhex(data)
     return frames
 

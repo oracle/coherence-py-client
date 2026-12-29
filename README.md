@@ -15,6 +15,7 @@ The Coherence Python Client allows Python applications to act as cache clients t
 * Cluster-side manipulation of map entries using EntryProcessors
 * Registration of listeners to be notified of:
     * mutations such as insert, update and delete on Maps
+    * server-projected old and new values for matching map events with `listen_projected()`
     * map lifecycle events such as truncated, released or destroyed
     * session lifecycle events such as connected, disconnected, reconnected and closed
 * Support for storing Python objects as JSON as well as the ability to serialize to Java objects on the server for access from other Coherence language API's
