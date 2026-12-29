@@ -34,6 +34,7 @@ from tests.messaging_api import (
     check_subscribers,
     witness,
 )
+from tests.messaging_portable import check_portable
 
 
 def status(result: Any) -> str:
@@ -202,23 +203,22 @@ async def probe(member: Any, port: str, expect_topics: bool) -> None:
             await cache.put("k", "ready")
             await queues(session, member)
             await topics(session, expect_topics, member)
-            if wire == "json":
-                await check_queues(session, member)
-                await check_deque(session, member)
-                if expect_topics:
-                    await check_publishers(session, member)
-                    await check_subscribers(session, member)
-                    await check_recovery(session, member)
-                    await check_assignment(session, member)
-                    await check_anonymous(session, member)
+            await check_queues(session, member)
+            await check_deque(session, member)
+            if expect_topics:
+                await check_publishers(session, member)
+                await check_subscribers(session, member)
+                await check_recovery(session, member)
+                await check_assignment(session, member)
+                await check_anonymous(session, member)
+            else:
+                try:
+                    await session.get_topic("unavailable")
+                except grpc.aio.AioRpcError as error:
+                    assert error.code() == grpc.StatusCode.FAILED_PRECONDITION
+                    print("verified public unavailable", session.format)
                 else:
-                    try:
-                        await session.get_topic("unavailable")
-                    except grpc.aio.AioRpcError as error:
-                        assert error.code() == grpc.StatusCode.FAILED_PRECONDITION
-                        print("verified public unavailable", session.format)
-                    else:
-                        raise AssertionError("Unexpected topic handle")
+                    raise AssertionError("Unexpected topic handle")
             assert await cache.get("k") == "ready"
             await cache.destroy()
             print("verified messaging reuse", wire)
@@ -241,9 +241,15 @@ def run(fixtures: Path, classpath: Path) -> None:
     ]
     print("messaging server", core)
     with tempfile.TemporaryDirectory() as temp:
-        cp = s2.compile_fixture(deps, temp, [Path("tests/fixtures/messaging/MessagingPeer.java")])
+        peers = [
+            Path("tests/fixtures/messaging") / f"{name}.java" for name in ("MessagingPeer", "PortableMessagingPeer")
+        ]
+        cp = s2.compile_fixture(deps, temp, peers)
+        expect_topics = not core.startswith("coherence-14.1.2")
         with s2.cluster(cp, "grpc.client.interop.MessagingPeer") as (member, _, port):
-            asyncio.run(probe(member, port, not core.startswith("coherence-14.1.2")))
+            asyncio.run(probe(member, port, expect_topics))
+        with s2.cluster(cp, "grpc.client.interop.PortableMessagingPeer") as (member, _, port):
+            asyncio.run(check_portable(member, port, expect_topics))
 
 
 if __name__ == "__main__":

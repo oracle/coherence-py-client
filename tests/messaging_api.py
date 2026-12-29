@@ -8,7 +8,7 @@ import asyncio
 from typing import Any
 from uuid import uuid4
 
-from coherence import NamedDeque, NamedQueue, NamedTopic, Options, Session, Subscriber, TopicElement
+from coherence import NamedDeque, NamedQueue, NamedTopic, Options, Session, Subscriber, TopicElement, pof
 
 
 async def witness(java: Any, op: str, name: str) -> str:
@@ -27,7 +27,7 @@ async def check_queues(session: Session, java: Any) -> None:
         assert await q.peek() == "first" and await q.size() == 2
         assert await witness(java, kind, name) == "fifo"
         assert await q.poll() == "one" and await q.poll() == "two"
-        for item in (False, 0, ""):
+        for item in (False, pof.Int32(0) if session.format == "pof" else 0, ""):
             assert await q.offer(item)
             actual = await q.poll()
             assert type(actual) is type(item) and actual == item

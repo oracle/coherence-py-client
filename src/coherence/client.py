@@ -2324,19 +2324,19 @@ class Session:
             )
 
     async def get_queue(self, name: str) -> NamedQueue[V]:
-        """Return a shared JSON FIFO queue on a v1 session."""
+        """Return a shared FIFO queue on a v1 session."""
         return await self._queues.get(name, queue_pb.Queue)
 
     async def get_paged_queue(self, name: str) -> NamedQueue[V]:
-        """Return a shared JSON paged queue on a v1 session."""
+        """Return a shared paged queue on a v1 session."""
         return await self._queues.get(name, queue_pb.PagedQueue)
 
     async def get_topic(self, name: str) -> NamedTopic[V]:
-        """Open a named topic on a v1 JSON session with TopicService support."""
+        """Open a named topic on a v1 session with TopicService support."""
         return await self._topics.get(name)
 
     async def get_deque(self, name: str) -> NamedDeque[V]:
-        """Return a shared JSON double-ended queue on a v1 session."""
+        """Return a shared double-ended queue on a v1 session."""
         return cast(NamedDeque[V], await self._queues.get(name, queue_pb.Deque))
 
     # noinspection PyProtectedMember

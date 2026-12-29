@@ -6,8 +6,8 @@
 Queue, deque and topic interoperability
 =======================================
 
-JSON queues and deques
-----------------------
+Queues and deques
+-----------------
 
 A v1 session can open a FIFO or paged queue. Both support the same
 non-blocking operations. Choose a distinct name for each queue kind.
@@ -57,8 +57,8 @@ stream, acquire a fresh handle by name. A timeout or cancellation while
 offering or polling can leave the remote outcome unknown. Check application
 state before retrying. The client never replays these operations.
 
-JSON topics and publishers
---------------------------
+Topics and publishers
+---------------------
 
 A v1 proxy with TopicService can publish a value or an ordered batch.
 Create the receiving group or subscriber before publication when the
@@ -140,16 +140,48 @@ subscriber to resume a durable group. Closing a subscriber keeps the
 group. Only ``destroy_subscriber_group(name)`` deletes the group and
 its retained progress, without destroying the topic or other groups.
 
-Public messaging operations require JSON. The protocol checks below also
-exercise POF strings.
+Choosing a serializer
+---------------------
+
+Messaging uses the session serializer. JSON is the default. Select POF
+when creating the session and use explicit numeric widths, just as for
+a POF cache. For example, these two values have different Java types.
+
+.. code-block:: python
+
+    from coherence import Options, Session, pof
+
+    session = await Session.create(Options(ser_format="pof"))
+    try:
+        queue = await session.get_queue("typed-jobs")
+        await queue.offer(pof.Int32(1))  # Integer
+        await queue.offer(pof.Int64(1))  # Long
+    finally:
+        await session.close()
+
+For registered classes, supply the application's ``pof_context`` in
+``Options`` and configure compatible type IDs and indexed fields on
+the server. A session snapshots its registrations. An explicit context
+rejects unknown type IDs. Without a context, the general POF reader can
+return structural ``UserType`` records for supported indexed values.
+Use ``with_changes(...)`` on an evolvable object when editing it to
+retain unread fields.
+
+A malformed or incompatible value raises a decoding error. A destructive
+poll may already have removed the item. Use ``peek()`` to inspect a queue
+head without consuming it. A failed topic receive retires the subscriber
+without committing any elements of that batch. Reopen a durable group
+with a compatible reader to resume from its committed positions.
+There is no automatic serializer fallback or retry on conversion failure.
 
 Service availability
 --------------------
 
 These results apply to the indicated Coherence CE builds, using the default
 scope and a plaintext loopback connection. Each positive cell covers both
-JSON and POF strings. A successful cache connection alone cannot establish
-messaging support.
+JSON and POF strings, with separate POF checks for Integer, Long, Boolean
+and the registered Account type. A successful cache connection alone
+cannot establish messaging support.
 
 .. list-table::
    :header-rows: 1
@@ -209,6 +241,12 @@ What the Java peer checks
   ``completeOnEmpty``, checks the positions reported by Java, and commits
   each channel and position. Java confirms zero remaining messages for
   that group. This establishes order within one channel only.
+* **Schema evolution.** A second Java peer sends an Account v2 with a
+  balance above 9,007,199,254,740,992 and a currency field. Python edits the
+  balance using a v1 registration. Java checks the exact updated balance
+  and retained currency in each queue kind and on a separate output topic.
+  Both peers check Integer and Long independently, and compare topic
+  positions in both directions.
 * **Cleanup.** The probe destroys queues, closes publisher and subscriber
   proxies by ID, and destroys topics by name. A cache used before the probe
   still returns its original value, including after failed topic negotiation.
@@ -220,33 +258,3 @@ stream to 256 pending operations and 16 MiB of unsent requests and
 buffered results combined. A cancelled request retires its ID. If a
 stream fails, outstanding operations fail and a later open negotiates
 a new stream. No operations are replayed.
-
-Proposed increments and acceptance tests
-----------------------------------------
-
-1. **Service negotiation and dispatch** (internal transport in #413). Open
-   service streams on demand. Test v0 and unsupported service rejection,
-   scope and TLS propagation, concurrent requests, deadlines, cancellation
-   and late responses. Fail outstanding calls when their stream closes.
-   After reconnect, negotiate again and reject stale IDs. Check that
-   unrelated streams remain usable and session close retires all handles.
-2. **FIFO and paged queues** (#414). JSON offer, peek, poll and size. Repeat
-   the Java exchange with empty, false, zero and rejected offers. Define
-   null handling explicitly. Test local release separately from remote
-   destruction and same-name recreation. Interrupt an offer and a destructive
-   poll before the reply and surface uncertainty without automatic replay.
-3. **Deque ends** (#415). Extend the ordering checks to mixed head and tail
-   operations from two clients. Check empty reads, wrong-kind opens and
-   cancellation during a poll. Verify the surviving handle after peer release.
-4. **Topic publishers** (#416). Test channel selection and ordering per channel,
-   partial acceptance, capacity limits and per-value errors. Close a
-   publisher with work outstanding and check the topic and sibling handles.
-   Loss of a publish reply must not trigger a blind retry.
-5. **Subscribers and groups** (#417). Cover empty and blocking receives, cancellation,
-   heartbeats, ownership transfer, rejected commits and resumption from a
-   committed position. Verify redelivery of uncommitted messages. Keep
-   subscriber close, group deletion and topic destruction distinct.
-6. **Opt-in POF.** Repeat the exchanges with registered types, schema
-   evolution and unknown types. Check malformed values and conversion
-   failures against Java before advertising POF support. Keep the server's
-   serialization policy intact.

@@ -14,11 +14,23 @@ import pytest_asyncio
 from google.protobuf.empty_pb2 import Empty
 from google.protobuf.wrappers_pb2 import Int32Value
 
-from coherence import CommitStatus, NamedTopic, Options, Publisher, Session, Subscriber, TopicPosition, request_timeout
+from coherence import (
+    CommitStatus,
+    NamedTopic,
+    Options,
+    Publisher,
+    Session,
+    Subscriber,
+    TopicPosition,
+    pof,
+    request_timeout,
+)
 from coherence import topic_service_messages_v1_pb2 as pb
 from coherence._messaging import RemoteError, pack, unpack
 from coherence.common_messages_v1_pb2 import Complete, ErrorMessage
+from coherence.serialization import PofSerializer
 from coherence.topic import _acknowledge
+from tests.pof_types import Account, NewAccount, new_context, old_context
 from tests.unit.test_messaging import Wire
 
 
@@ -37,26 +49,28 @@ class TopicWire(Wire):
         self.respond(key, message=pack(row))
         self.respond(key, complete=Complete())
 
-    async def ensure(self) -> None:
-        await self.init("TopicService", fmt="json")
+    async def ensure(self, fmt: str = "json") -> None:
+        await self.init("TopicService", fmt=fmt)
         key, body = await self.request("EnsureTopic")
         assert unpack(body, pb.EnsureTopicRequest()).topic == "news"
         self.answer(key, 3)
 
 
 @pytest_asyncio.fixture
-async def topic() -> AsyncIterator[NamedTopic[str]]:
+async def topic(request: pytest.FixtureRequest) -> AsyncIterator[NamedTopic[str]]:
     wire = TopicWire()
     with (
         patch("coherence.client.watch_channel_state", new_callable=AsyncMock),
         patch("coherence._messaging.ProxyServiceStub") as stub,
     ):
         stub.return_value.subChannel.return_value = wire
-        session = Session(Options(scope="tenant", request_timeout_seconds=2))
+        fmt = getattr(request, "param", "json")
+        ctx = old_context() if fmt == "pof" else None
+        session = Session(Options(scope="tenant", ser_format=fmt, pof_context=ctx, request_timeout_seconds=2))
         session._handshake._protocol_version = 1
         try:
             task = asyncio.create_task(session.get_topic("news"))
-            await wire.ensure()
+            await wire.ensure(session.format)
             result = await task
             assert result is await session.get_topic("news")
             yield result
@@ -68,7 +82,7 @@ async def publisher(topic: NamedTopic[str], wire: TopicWire) -> Publisher[str]:
     with patch("coherence._messaging.ProxyServiceStub") as stub:
         stub.return_value.subChannel.return_value = wire
         task = asyncio.create_task(topic.create_publisher(channel=1))
-        await wire.ensure()
+        await wire.ensure(topic._session.format)
         key, body = await wire.request("EnsurePublisher")
         assert unpack(body, pb.EnsurePublisherRequest()).topic == "news"
         wire.answer(key, 7, pb.EnsurePublisherResponse(proxyId=7, channelCount=2, maxBatchSize=16777216))
@@ -194,7 +208,7 @@ async def test_release_during_child_ensure(topic: NamedTopic[str]) -> None:
     with patch("coherence._messaging.ProxyServiceStub") as stub:
         stub.return_value.subChannel.return_value = wire
         opening = asyncio.create_task(topic.create_publisher())
-        await wire.ensure()
+        await wire.ensure(topic._session.format)
         await wire.request("EnsurePublisher")
         await topic.release()
         with pytest.raises(ConnectionError):
@@ -225,7 +239,7 @@ async def subscriber(topic: NamedTopic[str], wire: TopicWire, *, empty: bool = F
     with patch("coherence._messaging.ProxyServiceStub") as stub:
         stub.return_value.subChannel.return_value = wire
         task = asyncio.create_task(topic.create_subscriber("workers", complete_on_empty=empty))
-        await wire.ensure()
+        await wire.ensure(topic._session.format)
         key, body = await wire.request("EnsureSimpleSubscriber")
         request = unpack(body, pb.EnsureSimpleSubscriberRequest())
         assert request.subscriberGroup == "workers"
@@ -368,3 +382,57 @@ async def test_malformed_receive_retires_only_subscriber(topic: NamedTopic[str],
     assert sub.closed
     assert topic.active
     assert wire.sent.empty()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("topic", ["pof"], indirect=True)
+@pytest.mark.parametrize("bad", [b"", bytes.fromhex("154280"), bytes.fromhex("15939c010040"), bytes.fromhex("1564")])
+async def test_pof_topic_failures_isolate_subscriber(topic: NamedTopic[Any], bad: bytes) -> None:
+    pw, sw = TopicWire(), TopicWire()
+    pub = await publisher(topic, pw)
+    sub = await subscriber(topic, sw)
+    for invalid in [None, object(), 1, NewAccount("EUR", 42, "Ada")]:
+        with pytest.raises(ValueError):
+            await pub.publish_many(["valid", invalid])
+    assert pw.sent.empty()
+    read = asyncio.create_task(sub.receive())
+    key, _ = await sw.request("SimpleReceive", 8)
+    element = delivery(topic, 0)
+    element.value = bad
+    sw.answer(key, 8, pb.SimpleReceiveResponse(values=[element]))
+    with pytest.raises(ValueError):
+        await read
+    assert sub.closed
+    assert sw.sent.empty()
+    assert not pub.closed
+    declined = asyncio.create_task(pub.publish("valid"))
+    key, _ = await pw.request("Publish", 7)
+    pw.respond(key, error=ErrorMessage(message="conversion error"))
+    with pytest.raises(RemoteError, match="conversion error"):
+        await declined
+    successor = TopicWire()
+    fresh = await subscriber(topic, successor)
+    read = asyncio.create_task(fresh.receive())
+    key, _ = await successor.request("SimpleReceive", 8)
+    v2 = PofSerializer(new_context())
+    element.value = v2.serialize(NewAccount("EUR", 42, "Ada"))
+    successor.answer(key, 8, pb.SimpleReceiveResponse(values=[element]))
+    row = await read
+    assert row is not None
+    assert row.value == Account("Ada", 42)
+    edited = row.value.with_changes(balance=43)
+    pending = asyncio.create_task(pub.publish_many([pof.Int32(1), pof.Int64(1), edited]))
+    key, body = await pw.request("Publish", 7)
+    values = unpack(body, pb.PublishRequest()).values
+    assert list(values) == [
+        bytes.fromhex("154101"),
+        bytes.fromhex("154201"),
+        v2.serialize(NewAccount("EUR", 43, "Ada")),
+    ]
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    await topic.release()
+    assert pub.closed
+    assert fresh.closed
+    assert pw.sent.empty()
