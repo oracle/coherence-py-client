@@ -23,6 +23,7 @@ Expiry,put_if_absent with TTL,Yes,Blocked,Affected v1 proxies may ignore the TTL
 EncodedCache,get put get_all put_all,Yes,Yes,Typed keys and owned PofFrame values only
 Filters,always never present equals not_equals greater greater_equals less less_equals,Wire,Wire,Box numeric operands
 Filters,is_none is_not_none is_in between all any negate,Wire,Wire,Also Filter.And Or Xor
+Filters,associated_with,Yes,Yes,Outermost entries/keys/values query on the anchor partition. See v0 streaming costs below.
 Filters,for_keys,Wire,Wire,Outermost entries/keys/values query only
 Filters,event,Wire,Wire,MapEventFilter on listeners
 Filters,contains contains_all contains_any array_contains array_contains_all array_contains_any like regex,Wire,Wire,Typed containment and Java text patterns

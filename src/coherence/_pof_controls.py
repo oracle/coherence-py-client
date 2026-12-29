@@ -163,6 +163,7 @@ def _aggregate(value: Any) -> wire.UserType:
 class _Operand:
     value: object
     versionable: bool = False
+    key: bool = False
 
 
 @dataclass(frozen=True)
@@ -278,6 +279,11 @@ def _control(value: Any, query: bool) -> wire.UserType:
         return _record(_COMPOSITES[cls], _ObjectArray(value.filters))
     if cls is f.NotFilter:
         return _record(82, value.filter)
+    if cls is f.KeyAssociatedFilter:
+        if not query:
+            raise ValueError("KeyAssociatedFilter is query-only and must be outermost")
+        value._validate()
+        return _record(200, value.filter, _Operand(value.host_key, key=True))
     if cls is f.InKeySetFilter:
         if not query:
             raise ValueError("InKeySetFilter is query-only")
@@ -374,7 +380,12 @@ class _ControlWriter(_ObjectWriter):
         if self._operand:
             super().write(value, depth)
         elif isinstance(value, _Operand):
+            if value.key:
+                PofSerializer._check_key(value.value)
+            start = len(self.data)
             self._write_operand(value.value, depth, value.versionable)
+            if value.key:
+                self._context._validate_key(value.value, wire._MARKER + bytes(self.data[start:]))
         elif isinstance(value, _Entries):
             self._write_entries(value, depth)
         elif isinstance(value, (CompositeUpdater, UniversalUpdater, p.PropertyManipulator)):

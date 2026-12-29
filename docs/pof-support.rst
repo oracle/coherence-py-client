@@ -48,6 +48,28 @@ distinct Long and BigInteger keys, equality queries, previous values
 and exact encoded reads. This coverage uses the five CE lines above
 through 27.01 snapshot build 74.
 
+Partition-aware keys
+--------------------
+
+Register a matching Python binding for each portable key class. The Java
+service determines placement. A Java key implementing ``KeyAssociation``
+returns a parent key, while a ``PartitionAwareKey`` supplies a partition ID.
+The Python writer must encode all the fields that Java uses for this
+decision. Send an ordinary key object. The client does not accept a
+caller-supplied partition decoration.
+
+The split-member tests register a child key and a key with an explicit
+partition ID on POF storage. Java checks each key with its partitioning
+strategy and a partition-scoped query, including a check that the key is
+absent from its different natural partition. Python and Java exchange
+single and bulk writes, reads, deletes and key events on v0 and v1.
+For a custom class or storage serializer, verify that the proxy and
+storage service have the required class and serialization configuration.
+
+Use ``Filters.associated_with(predicate, key)`` to scope a query to a
+partition. See :doc:`querying` for the additional v0 key storage and
+value-query traffic.
+
 Query filters and projections
 -----------------------------
 

@@ -77,7 +77,9 @@ class Serializer(ABC):
 
     def serialize_control(self, control: object, *, query: bool = False) -> bytes:
         """Serialize a server operation separately from application values."""
-        from .filter import ArrayFilter, InKeySetFilter, MapEventFilter, NotFilter
+        from .aggregator import EntryAggregator
+        from .filter import ArrayFilter, InKeySetFilter, KeyAssociatedFilter, MapEventFilter, NotFilter
+        from .processor import EntryProcessor
 
         # Key restrictions are valid only at the root of a backing-map query.
         pending = [control]
@@ -87,10 +89,17 @@ class Serializer(ABC):
             if id(item) in seen:
                 continue
             seen.add(id(item))
-            if isinstance(item, InKeySetFilter):
+            if isinstance(item, (InKeySetFilter, KeyAssociatedFilter)):
                 if not query or item is not control:
-                    raise ValueError("InKeySetFilter is query-only")
+                    raise ValueError(f"{type(item).__name__} is query-only and must be outermost")
+                if isinstance(item, KeyAssociatedFilter):
+                    item._validate()
                 pending.append(item.filter)
+            elif isinstance(item, (EntryProcessor, EntryAggregator)):
+                for name in ("filter", "processor", "aggregator"):
+                    pending.append(getattr(item, name, None))
+                for name in ("processors", "aggregators"):
+                    pending.extend(getattr(item, name, ()) or ())
             elif isinstance(item, (MapEventFilter, NotFilter)):
                 pending.append(item.filter)
             elif isinstance(item, ArrayFilter):
@@ -352,7 +361,12 @@ class JavaProxyPickler(jsonpickle.Pickler):
 
     def _flatten_obj(self, obj: Any) -> dict[str, str | dict[str, list[dict[str, Any]]]] | None:
         from .extractor import PofExtractor, PofUpdater
+        from .filter import KeyAssociatedFilter
 
+        if isinstance(obj, KeyAssociatedFilter):
+            kind = type(obj.host_key)
+            if kind not in (str, int, bool, float) and kind not in self._bindings.aliases:
+                raise TypeError("Expected a JSON scalar or registered key for KeyAssociatedFilter")
         if isinstance(obj, (PofExtractor, PofUpdater)):
             raise TypeError(f"{type(obj).__name__} requires a POF session")
         result = super()._flatten_obj(obj)

@@ -55,7 +55,7 @@ from .event import (
     _MapEventsManagerV1,
 )
 from .extractor import ValueExtractor
-from .filter import Filter
+from .filter import Filter, KeyAssociatedFilter
 from .local_cache import CacheStats, NearCacheOptions
 from .messages_pb2 import PageRequest
 from .nslookup import AsyncNSLookup
@@ -1284,6 +1284,13 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     ) -> AsyncIterator[V]:
         if by_page and comparator is None and filter is None:
             return _PagedStream(self, _scalar_deserializer)
+        if isinstance(filter, KeyAssociatedFilter):
+            # Retain the key until duplicate callbacks have been eliminated. Two
+            # distinct keys with equal values must still produce two rows.
+            request = self._request_factory.entries_request(filter, comparator)
+            return _associated_rows(
+                self._request_factory.serializer, self._client_stub.entrySet(request), _scalar_deserializer
+            )
         else:
             r = self._request_factory.values_request(filter, comparator)
             stream = self._client_stub.values(r)
@@ -1297,6 +1304,8 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         else:
             r = self._request_factory.keys_request(filter)
             stream = self._client_stub.keySet(r)
+            if isinstance(filter, KeyAssociatedFilter):
+                return _associated_rows(self._request_factory.serializer, stream, _key_deserializer, keys_only=True)
 
             return _Stream(self._request_factory.serializer, stream, _key_producer)
 
@@ -1309,6 +1318,8 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         else:
             r = self._request_factory.entries_request(filter, comparator)
             stream = self._client_stub.entrySet(r)
+            if isinstance(filter, KeyAssociatedFilter):
+                return _associated_rows(self._request_factory.serializer, stream, _entry_deserializer)
 
             return _Stream(self._request_factory.serializer, stream, _entry_producer)
 
@@ -2702,6 +2713,29 @@ class _PagedStream(abc.ABC, AsyncIterator[T]):
         """
         client_stub: NamedCacheServiceStub = self._client._client_stub
         return client_stub.nextKeySetPage(request) if self._keys else client_stub.nextEntrySetPage(request)
+
+
+def _associated_rows(
+    serializer: Serializer,
+    stream: grpc.Channel.unary_stream,
+    decode: Callable[[Serializer, Any], T],
+    *,
+    keys_only: bool = False,
+) -> _Stream[T]:
+    """Some v0 proxies repeat matching rows for a KeyAssociatedFilter."""
+    seen: set[bytes] = set()
+
+    async def next_unique(codec: Serializer, rows: grpc.Channel.unary_stream) -> T:
+        async for row in rows:
+            frame = row.value if keys_only else row.key
+            if not frame:
+                raise ValueError("Missing key in associated query")
+            if frame not in seen:
+                seen.add(frame)
+                return decode(codec, row)
+        raise StopAsyncIteration
+
+    return _Stream(serializer, stream, next_unique)
 
 
 def _key_deserializer(serializer: Serializer, item: Any) -> Any:

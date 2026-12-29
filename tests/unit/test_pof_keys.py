@@ -235,6 +235,8 @@ def test_lossy_portable_keys_rejected_before_dispatch() -> None:
     with pytest.raises(wire.PofError, match="non-reproducible"):
         codec.serialize_control(Filters.for_keys(Filters.always(), [bad]), query=True)
     with pytest.raises(wire.PofError, match="non-reproducible"):
+        codec.serialize_control(Filters.always().associated_with(bad), query=True)
+    with pytest.raises(wire.PofError, match="non-reproducible"):
         codec.serialize_control(Processors.conditional_put_all(Filters.always(), {bad: "value"}))
 
 

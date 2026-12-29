@@ -29,6 +29,34 @@ against a `NamedMap`:
 * Line 50 - find all Hobbits, including their associated key, between the age of 17 and 30 that live in Hobbiton
 * Line 55 - find all Hobbits, including their associated key, between the age of 17 and 25 that live in Hobbiton or Frogmorton
 
+Query one partition
+-------------------
+
+Use ``predicate.associated_with(key)`` or
+``Filters.associated_with(predicate, key)`` as the outermost filter for
+``keys()``, ``entries()`` or ``values()``. The service applies the predicate
+in the partition of the anchor key, even when that key has no mapping.
+Other keys can share a partition. Include an equality check when you need
+only entries for a particular parent.
+
+.. code-block:: python
+
+    orders = Filters.equals("customer", "Ada").associated_with("Ada")
+    async for order in await cache.values(orders):
+        print(order)
+
+This example assumes orders are stored in the partition of their customer.
+The query does not change where keys are stored. Use the same anchor type
+you would use for a lookup, including numeric widths in POF. See
+:doc:`pof-support` for custom key routing.
+
+Association restrictions cannot be nested, combined with ``for_keys``,
+or used for events, continuous views, processors or aggregations.
+Some v0 proxies repeat matching rows. For these partition queries only,
+v0 remembers each returned key frame until the iterator is discarded
+and streams values through the entries RPC so equal values from different
+keys are preserved. v1 uses the regular query streams.
+
 Range boundaries
 ----------------
 
@@ -122,7 +150,7 @@ Use identity, property or chained property extractors on values or keys.
 POF paths on the value or key require a POF session and POF storage.
 For example, use ``Extractors.pof(1, pof.Int64).from_key()`` to compare a
 Long property of a portable key. Use the same typed operands as in a
-backing query. Method calls, arbitrary predicates, event filters, key-set
+backing query. Method calls, arbitrary predicates, event filters, partition and key-set
 restrictions and paging filters cannot be used as view predicates.
 
 Opening waits for the removal and upsert subscriptions, a full server query
