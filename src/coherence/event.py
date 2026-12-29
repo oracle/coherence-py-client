@@ -512,7 +512,8 @@ class _MapEventsManager(Generic[K, V], ABC):
     async def _deliver(self, message: MapEventResponse | MapEventMessage) -> None:
         event: MapEvent[K, V] = MapEvent(self._named_map, message, self._serializer)
         groups = [self._filter_id_listener_group_map.get(i) for i in dict.fromkeys(message.filterIds)]
-        if self._key_map:
+        # A transformed payload belongs to the selected filters. Key listeners receive the original event.
+        if self._key_map and message.transformationState != message.TRANSFORMED:
             groups.append(self._group_for_event(event))
         generation = self._generation
         users: list[MapListener[K, V]] = []
