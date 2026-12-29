@@ -5,6 +5,7 @@
 """Drive both real response readers with explicit events, errors and acknowledgements."""
 
 import asyncio
+from itertools import product
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
@@ -16,9 +17,9 @@ from coherence.cache_service_messages_v1_pb2 import MapEventMessage
 from coherence.cache_service_messages_v1_pb2 import MapListenerRequest as ListenerRequest
 from coherence.cache_service_messages_v1_pb2 import NamedCacheRequest, NamedCacheResponse, ResponseType
 from coherence.client import StreamHandler
-from coherence.event import MapListener, _InternalListener, _MapEventsManagerV0, _MapEventsManagerV1
+from coherence.event import MapEvent, MapListener, _InternalListener, _MapEventsManagerV0, _MapEventsManagerV1
 from coherence.filter import Filters, MapEventFilter
-from coherence.messages_pb2 import MapListenerRequest, MapListenerResponse
+from coherence.messages_pb2 import MapEventResponse, MapListenerRequest, MapListenerResponse
 from coherence.proxy_service_messages_v1_pb2 import ProxyResponse
 from coherence.serialization import JSONSerializer, Serializer
 from coherence.util import RequestFactoryV1
@@ -93,19 +94,21 @@ class Wire:
         key = self.serializer.serialize(key_value)
         value = self.serializer.serialize("value")
         if self.version:
-            message = MapEventMessage(id=1, key=key, newValue=value, filterIds=ids)
+            self.push(MapEventMessage(id=1, key=key, newValue=value, filterIds=ids), cache_id)
+        else:
+            self.push(MapEventResponse(id=1, key=key, newValue=value, filterIds=ids), cache_id)
+
+    def push(self, message: MapEventMessage | MapEventResponse, cache_id: int = 1) -> None:
+        if self.version:
+            assert isinstance(message, MapEventMessage)
             cache = NamedCacheResponse(type=ResponseType.MapEvent, cacheId=cache_id)
             cache.message.Pack(message)
             response = ProxyResponse()
             response.message.Pack(cache)
             self.inbox.put_nowait(response)
         else:
-            legacy = MapListenerResponse()
-            legacy.event.id = 1
-            legacy.event.key = key
-            legacy.event.newValue = value
-            legacy.event.filterIds.extend(ids)
-            self.inbox.put_nowait(legacy)
+            assert isinstance(message, MapEventResponse)
+            self.inbox.put_nowait(MapListenerResponse(event=message))
 
     async def change(self, coroutine: Any, *, fail: bool = False) -> Any:
         task = asyncio.create_task(coroutine)
@@ -533,3 +536,58 @@ async def test_near_hit_waits_for_recovery_and_cannot_return_pre_gap_value() -> 
         get.dispatch.assert_awaited_once()
     finally:
         await cache.release()
+
+
+@pytest.mark.parametrize("lite", [False, True])
+async def test_metadata_on_shared_key_and_filter_routes(wire: Wire, lite: bool) -> None:
+    manager = wire.manager
+    seen: asyncio.Queue[tuple[str, MapEvent[Any, Any]]] = asyncio.Queue()
+
+    def listener(label: str) -> MapListener[Any, Any]:
+        return MapListener().on_any(lambda event: seen.put_nowait((label, event)))
+
+    await wire.change(manager._register_key_listener(listener("key"), "a", lite))
+    request = await wire.change(manager._register_filter_listener(listener("filter"), None, lite))
+    assert request.lite == lite
+    # Deliberately unrelated flag combinations and invalid value bytes catch
+    # implementations that infer a cause from the event type or decode values.
+    flags = list(product((False, True) if wire.version else (None,), (False, True), (False, True)))
+    for expired, synthetic, priming in flags:
+        fields = dict(
+            id=3,
+            key=wire.serializer.serialize_key("a"),
+            filterIds=[request.filterId],
+            oldValue=b"" if lite else b"invalid",
+            synthetic=synthetic,
+            priming=priming,
+        )
+        if wire.version:
+            wire.push(MapEventMessage(expired=expired, **fields))
+        else:
+            wire.push(MapEventResponse(**fields))
+
+    for expected in flags:
+        recipients = [await asyncio.wait_for(seen.get(), 1) for _ in range(2)]
+        assert {name for name, _ in recipients} == {"filter", "key"}
+        for _, event in recipients:
+            assert event.description == "delete"
+            assert (event.expired, event.synthetic, event.priming) == expected
+            assert event.key == "a"
+    assert seen.empty()
+
+
+async def test_event_flags_are_read_only_snapshots_independent_of_decoding() -> None:
+    codec = MagicMock()
+    message = MapEventMessage(id=1, key=b"key", newValue=b"value", expired=True, synthetic=True)
+    event: MapEvent[Any, Any] = MapEvent(MagicMock(), message, codec)
+    message.Clear()
+    assert (event.expired, event.synthetic, event.priming) == (True, True, False)
+    for field in ("expired", "synthetic", "priming"):
+        with pytest.raises(AttributeError):
+            setattr(event, field, False)
+    codec.deserialize.assert_not_called()
+    codec.deserialize_key.assert_not_called()
+    assert event.new is codec.deserialize.return_value
+    assert event.key is codec.deserialize_key.return_value
+    codec.deserialize.assert_called_once_with(b"value")
+    codec.deserialize_key.assert_called_once_with(b"key")

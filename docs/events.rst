@@ -34,6 +34,23 @@ The following example demonstrates using lifecycle and map events.
   section, only updated and deleted events will be printed once the loop progresses
   enough to insert values larger than "9"
 
+Event metadata
+--------------
+
+Key and filter listeners can read three properties on each ``MapEvent``,
+including lite events. Reading these flags does not deserialize the key
+or either value.
+
+* ``expired`` is ``True`` when the v1 server reports expiry and ``False`` when
+  it does not. Protocol v0 has no expiry field, so the property is ``None``.
+* ``synthetic`` reports whether the server marked the event as synthetic.
+* ``priming`` identifies an initial notification marked by the server, such
+  as the current entry delivered to a ``MapListener(priming=True)`` on a key.
+
+For a deletion callback, test ``event.expired is True`` to count confirmed
+expirations. Use ``event.expired is None`` to handle an unknown cause on v0.
+A synthetic event or an absent old value alone cannot establish expiry.
+
 Delivery and recovery
 ---------------------
 
