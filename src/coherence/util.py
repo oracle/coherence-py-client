@@ -215,12 +215,21 @@ class BytesValueTransformer(ResponseTransformer[Optional[T]]):
         return result
 
 
+def _key_frame(response: NamedCacheResponse) -> bytes:
+    result = BytesValue()
+    if not response.message.Unpack(result):
+        raise ValueError("Expected BytesValue for key")
+    return result.value
+
+
+class _KeyFrameTransformer(ResponseTransformer[bytes]):
+    def transform(self, response: NamedCacheResponse) -> bytes:
+        return _key_frame(response)
+
+
 class KeyTransformer(ResponseTransformer[K]):
     def transform(self, response: NamedCacheResponse) -> K:
-        result = BytesValue()
-        if not response.message.Unpack(result):
-            raise ValueError("Expected BytesValue for key")
-        return self.serializer.deserialize_key(result.value)
+        return self.serializer.deserialize_key(_key_frame(response))
 
 
 class CookieTransformer(ResponseTransformer[bytes]):
@@ -1256,18 +1265,14 @@ class RequestFactoryV1:
         )
 
     def keys_request(self, filter: Optional[Filter] = None) -> StreamingDispatcher[K]:
+        return self._key_query(filter, KeyTransformer(self._serializer))
 
-        query_request = self._query_request(filter)
+    def key_frames_request(self, filter: Filter) -> StreamingDispatcher[bytes]:
+        return self._key_query(filter, _KeyFrameTransformer(self._serializer))
 
-        named_cache_request: NamedCacheRequest = self._create_named_cache_request(
-            query_request, NamedCacheRequestType.QueryKeys
-        )
-
-        return StreamingDispatcher(
-            self.request_timeout,
-            self.create_proxy_request(named_cache_request),
-            KeyTransformer(self._serializer),
-        )
+    def _key_query(self, filter: Filter | None, transformer: ResponseTransformer[T]) -> StreamingDispatcher[T]:
+        request = self._create_named_cache_request(self._query_request(filter), NamedCacheRequestType.QueryKeys)
+        return StreamingDispatcher(self.request_timeout, self.create_proxy_request(request), transformer)
 
     def entries_request(
         self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None

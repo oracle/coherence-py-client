@@ -24,7 +24,8 @@ K = TypeVar("K")
 V = TypeVar("V")
 
 _REMOVE = f.MapEventFilter.DELETED | f.MapEventFilter.UPDATED_LEFT
-_UPSERT = f.MapEventFilter.INSERTED | f.MapEventFilter.UPDATED_ENTERED | f.MapEventFilter.UPDATED_WITHIN
+_ENTER = f.MapEventFilter.INSERTED | f.MapEventFilter.UPDATED_ENTERED
+_UPSERT = _ENTER | f.MapEventFilter.UPDATED_WITHIN
 
 
 def _validate_extractor(extractor: object) -> None:
@@ -119,10 +120,12 @@ class RepairQuery(Generic[K, V]):
         max_dirty_keys: int = 1_000,
         max_bytes: int = 64 * 1024 * 1024,
         reserve_pending: Callable[[int], None] | None = None,
+        keys_only: bool = False,
     ) -> None:
         if max_entries < 1 or max_dirty_keys < 1:
             raise ValueError("View capacity must be positive")
         self._cache = cache
+        self._keys_only = keys_only
         self._serializer: Serializer = cache.session._serializer
         self._max_entries = max_entries
         self._max_bytes = max_bytes
@@ -140,8 +143,8 @@ class RepairQuery(Generic[K, V]):
 
     @property
     def upsert_filter(self) -> f.MapEventFilter[K, V]:
-        """Subscribe second, with full values."""
-        return f.MapEventFilter(_UPSERT, deepcopy(self._predicate))
+        """Membership-only listeners can ignore updates that stay within the predicate."""
+        return f.MapEventFilter(_ENTER if self._keys_only else _UPSERT, deepcopy(self._predicate))
 
     def _identity(self, key: K) -> bytes:
         if key is None:
@@ -178,7 +181,7 @@ class RepairQuery(Generic[K, V]):
             for start in range(0, len(pending), 256):
                 yield pending[start : start + 256]
 
-    async def read(self, keys: Iterable[K] | None = None) -> dict[bytes, MapEntry[K, V]]:
+    async def read(self, keys: Iterable[K] | None = None) -> dict[bytes, MapEntry[K, V] | None]:
         """Stage matches by serialized key. None requests a full scan, an empty batch does no I/O."""
         from . import _TIMEOUT_CONTEXT_VAR
 
@@ -207,17 +210,27 @@ class RepairQuery(Generic[K, V]):
 
             if loop.time() >= deadline:
                 raise TimeoutError
-            stream = await self._cache.entries(filter=predicate)
-            matches: dict[bytes, MapEntry[K, V]] = {}
+            stream = (
+                await self._cache._view_key_frames(predicate)
+                if self._keys_only
+                else await self._cache.entries(filter=predicate)
+            )
+            matches: dict[bytes, MapEntry[K, V] | None] = {}
             try:
                 count = 0
                 resident = 0
-                async for entry in stream:
+                async for row in stream:
                     count += 1
                     if count % 64 == 0:
                         # Buffered results may never suspend. Give cancellation a chance even during a rescan.
                         await asyncio.sleep(0)
-                    frame = self._checked_identity(entry.key, entry._key_bytes)
+                    if isinstance(row, bytes):
+                        # The frame itself is the membership record. Never load a source value.
+                        _, frame = self.event_key(row)
+                        entry = None
+                    else:
+                        entry = row
+                        frame = self._checked_identity(entry.key, entry._key_bytes)
                     if requested is not None and frame not in requested:
                         if restricted:
                             raise ValueError("Unexpected key in restricted query")
@@ -226,7 +239,7 @@ class RepairQuery(Generic[K, V]):
                         raise ValueError("Duplicate view key")
                     if len(matches) >= self._max_entries:
                         raise ViewCapacityError("View entry limit exceeded")
-                    size = len(frame) + entry._value_size
+                    size = len(frame) + (entry._value_size if entry is not None else 0)
                     if requested is None:
                         resident += size
                         if resident > self._max_bytes:

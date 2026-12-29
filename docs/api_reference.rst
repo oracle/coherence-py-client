@@ -85,10 +85,17 @@ CacheStats
 .. autoclass:: coherence.CacheStats
     :members:
 
+KeyView
+-------
+.. autoclass:: coherence.KeyView
+    :members:
+    :inherited-members:
+
 CacheView
 ---------
 .. autoclass:: coherence.CacheView
     :members:
+    :inherited-members:
 
 ViewMetrics
 -----------

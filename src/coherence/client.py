@@ -83,7 +83,7 @@ from .util import (
     StreamingDispatcher,
     UnaryDispatcher,
 )
-from .view import CacheView
+from .view import CacheView, KeyView
 
 _SPECIFY_EXTRACTOR: Final[str] = "A ValueExtractor must be specified"
 _SPECIFY_MAP_LISTENER: Final[str] = "A MapListener must be specified"
@@ -360,6 +360,38 @@ class NamedMap(abc.ABC, Generic[K, V]):
             verify_interval_seconds=verify_interval_seconds,
         )
         return await view._start()
+
+    async def key_view(
+        self,
+        predicate: Filter,
+        *,
+        max_entries: int = 10_000,
+        max_dirty_keys: int = 1_000,
+        max_bytes: int = 64 * 1024 * 1024,
+        max_pending_bytes: int = 8 * 1024 * 1024,
+        recovery_timeout_seconds: float = 30.0,
+        verify_interval_seconds: float = 0,
+    ) -> KeyView[K, V]:
+        """Open a read-only view of matching keys using lite listeners and key-only queries.
+
+        Limits and recovery follow ``view()``. Only encoded keys count towards resident
+        bytes. Use ``contains_key()``, ``size()`` or ``snapshot()`` for local reads.
+        """
+        view = KeyView(
+            self,
+            predicate,
+            max_entries=max_entries,
+            max_dirty_keys=max_dirty_keys,
+            max_bytes=max_bytes,
+            max_pending_bytes=max_pending_bytes,
+            recovery_timeout_seconds=recovery_timeout_seconds,
+            verify_interval_seconds=verify_interval_seconds,
+        )
+        return await view._start()
+
+    async def _view_key_frames(self, predicate: Filter) -> QueryIterator[bytes]:
+        """Keep the original key bytes for strict identity checks during view reconciliation."""
+        raise OperationNotSupportedError("Key views require a gRPC cache")
 
     @property
     @abc.abstractmethod
@@ -1352,6 +1384,11 @@ class NamedCacheClient(_NearCacheClient[K, V]):
             return _Stream(self._request_factory.serializer, stream, _scalar_producer)
 
     @_pre_call_cache
+    async def _view_key_frames(self, predicate: Filter) -> QueryIterator[bytes]:
+        request = self._request_factory.keys_request(predicate)
+        return _Stream(self._request_factory.serializer, self._client_stub.keySet(request), _key_frame_producer)
+
+    @_pre_call_cache
     async def keys(self, filter: Optional[Filter] = None, by_page: bool = False) -> QueryIterator[K]:
         if by_page and filter is None:
             return _PagedStream(self, _key_deserializer, True)
@@ -1697,6 +1734,12 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
             return dispatcher
 
     # gTODO
+    @_pre_call_cache
+    async def _view_key_frames(self, predicate: Filter) -> QueryIterator[bytes]:
+        dispatcher = self._request_factory.key_frames_request(predicate)
+        await dispatcher.dispatch(self._stream_handler)
+        return dispatcher
+
     @_pre_call_cache
     async def keys(self, filter: Optional[Filter] = None, by_page: bool = False) -> QueryIterator[K]:
         if by_page and filter is None:
@@ -2794,6 +2837,12 @@ def _associated_rows(
 
 def _key_deserializer(serializer: Serializer, item: Any) -> Any:
     return serializer.deserialize_key(item.value)
+
+
+async def _key_frame_producer(serializer: Serializer, stream: grpc.Channel.unary_stream) -> bytes:
+    async for item in stream:
+        return item.value
+    raise StopAsyncIteration
 
 
 async def _key_producer(serializer: Serializer, stream: grpc.Channel.unary_stream) -> T:

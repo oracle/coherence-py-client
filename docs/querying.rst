@@ -210,6 +210,33 @@ an absent entry from a stored ``None``. Values and snapshots are copied.
 A snapshot is a tuple of ``MapEntry`` objects so keys such as ``True`` and
 ``1`` can remain distinct.
 
+Keys-only views
+~~~~~~~~~~~~~~~
+
+Choose ``key_view`` for membership, counts or a detached tuple of keys.
+All three operations read the local image. A key view has no ``get()``.
+Keys with matching null values are members. Keys that compare equal in
+Python can still have distinct wire identities.
+
+.. code-block:: python
+
+    async with await cache.key_view(predicate, max_bytes=1024 * 1024) as keys:
+        print(await keys.contains_key("a"))
+        print(await keys.size())
+        for key in await keys.snapshot():
+            print(key)
+
+Both listeners are lite. One tracks deletion and departure from the
+predicate (0x14), the other insertion and entry (0x09). An update within
+the result leaves membership unchanged. Initial loads, restricted repairs
+and recovery query only keys. A shared full listener can cause the server
+to send event values, which the key view ignores. Returning to lite mode
+requires a new subscription and reconciliation.
+
+Only serialized key bytes count towards the resident limit. The pending
+limit covers dirty keys and staged key responses. Entry limits, readiness,
+verification, independent close and gap recovery apply to both view modes.
+
 Recovery and periodic reconciliation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

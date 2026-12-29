@@ -12,7 +12,7 @@ from contextvars import Context
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Generic, TypeVar
+from typing import TYPE_CHECKING, Generic, Self, TypeVar
 
 from ._repair import RepairQuery, ViewCapacityError
 from .entry import MapEntry
@@ -51,14 +51,10 @@ class ViewMetrics:
     last_error: str | None
 
 
-class CacheView(Generic[K, V]):
-    """A read-only, eventually consistent result created with :meth:`NamedMap.view`.
+class _ViewBase(Generic[K, V]):
+    """Shared subscription, recovery and atomic publication for read-only views."""
 
-    Reads use the last published image while changes are rechecked on the server.
-    Detected gaps, truncation and pending work overflow suspend reads until a fresh
-    result is available. Capacity or exhausted recovery failures are terminal.
-    """
-
+    _keys_only = False
     _MAX_ATTEMPTS = 5
     _MAX_ROUNDS = 64
 
@@ -89,6 +85,7 @@ class CacheView(Generic[K, V]):
             max_dirty_keys=max_dirty_keys,
             max_bytes=max_bytes,
             reserve_pending=self._reserve,
+            keys_only=self._keys_only,
         )
         self._max_bytes = max_bytes
         self._max_pending_bytes = max_pending_bytes
@@ -101,7 +98,7 @@ class CacheView(Generic[K, V]):
         self._max_dirty_keys = max_dirty_keys
         self._status = ViewStatus.STARTING
         self._error: Exception | None = None
-        self._image: dict[bytes, MapEntry[K, V]] = {}
+        self._image: dict[bytes, MapEntry[K, V] | None] = {}
         self._dirty: dict[bytes, K] = {}
         self._checking: dict[bytes, K] = {}
         self._changed = asyncio.Event()
@@ -118,7 +115,7 @@ class CacheView(Generic[K, V]):
         self._last_error: str | None = None
         self._verify_at: float | None = None
 
-    async def _start(self) -> CacheView[K, V]:
+    async def _start(self) -> Self:
         # A caller's request_timeout covers bootstrap only, never later background work.
         if self._worker is None and self._status == ViewStatus.STARTING:
             self._worker = asyncio.create_task(self._run(self._manager._timeout()), context=Context())
@@ -170,12 +167,6 @@ class CacheView(Generic[K, V]):
             await self._started.wait()
         self._require_ready()
 
-    async def get(self, key: K) -> V | None:
-        """Return a copy of the local value, or None if the key is absent."""
-        self._require_ready()
-        entry = self._image.get(self._query._identity(key))
-        return None if entry is None else deepcopy(entry.value)
-
     async def contains_key(self, key: K) -> bool:
         """Test membership independently of the value, including a stored None."""
         self._require_ready()
@@ -186,12 +177,7 @@ class CacheView(Generic[K, V]):
         self._require_ready()
         return len(self._image)
 
-    async def snapshot(self) -> tuple[MapEntry[K, V], ...]:
-        """Copy the entries, preserving distinct wire keys even when Python considers them equal."""
-        self._require_ready()
-        return deepcopy(tuple(self._image.values()))
-
-    async def __aenter__(self) -> CacheView[K, V]:
+    async def __aenter__(self) -> Self:
         return await self._start()
 
     async def __aexit__(self, *args: object) -> None:
@@ -292,18 +278,23 @@ class CacheView(Generic[K, V]):
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError("View synchronization timed out")
 
-    def _apply_batch(self, image: dict[bytes, MapEntry[K, V]], size: int, matches: dict[bytes, MapEntry[K, V]]) -> int:
+    @staticmethod
+    def _row_size(identity: bytes, entry: MapEntry[K, V] | None) -> int:
+        return len(identity) + (entry._value_size if entry is not None else 0)
+
+    def _apply_batch(
+        self, image: dict[bytes, MapEntry[K, V] | None], size: int, matches: dict[bytes, MapEntry[K, V] | None]
+    ) -> int:
         # _mark removed keys changed during any chunk. Count only the clean answers,
         # including removals, before publishing anything. Never copy the full live image.
         count = len(image)
         for identity in self._checking:
-            old = image.get(identity)
-            if old is not None:
+            if identity in image:
                 count -= 1
-                size -= len(identity) + old._value_size
+                size -= self._row_size(identity, image[identity])
             if identity in matches:
                 count += 1
-                size += len(identity) + matches[identity]._value_size
+                size += self._row_size(identity, matches[identity])
         if count > self._max_entries:
             raise ViewCapacityError("View entry limit exceeded")
         if size > self._max_bytes:
@@ -319,14 +310,16 @@ class CacheView(Generic[K, V]):
             self._resident_bytes = size
         return size
 
-    async def _reconcile(self, image: dict[bytes, MapEntry[K, V]], size: int, generation: int, deadline: float) -> int:
+    async def _reconcile(
+        self, image: dict[bytes, MapEntry[K, V] | None], size: int, generation: int, deadline: float
+    ) -> int:
         rounds = 0
         while self._dirty:
             rounds += 1
             if rounds > self._MAX_ROUNDS:
                 raise BufferError("View overloaded by sustained changes")
             self._checking, self._dirty = self._dirty, {}
-            matches: dict[bytes, MapEntry[K, V]] = {}
+            matches: dict[bytes, MapEntry[K, V] | None] = {}
             for batch in self._query.batches(self._checking.values()):
                 matches.update(await self._query.read(batch))
                 self._check_generation(generation, deadline)
@@ -341,13 +334,17 @@ class CacheView(Generic[K, V]):
         generation = self._generation
         if full:
             # The cache manager restores the shared routes and waits for both acknowledgements.
-            # Reuse them so an equivalent sibling stays attached.
+            # A full-to-lite downgrade replaces a live route without dropping the stream.
+            # Wait for its acknowledgement (or rollback) before reading the new image.
+            if self._manager._lite_gap:
+                async with self._manager._changes:
+                    pass
             await self._manager._wait_ready()
             self._stream_generation = self._manager._generation
             self._accepting = True
             updated = await self._query.read()
             self._check_generation(generation, deadline)
-            size = sum(len(k) + entry._value_size for k, entry in updated.items())
+            size = sum(self._row_size(k, entry) for k, entry in updated.items())
         else:
             updated = self._image
             size = self._resident_bytes
@@ -414,7 +411,9 @@ class CacheView(Generic[K, V]):
 
     async def _run(self, timeout: float) -> None:
         manager = self._manager
-        listener = _InternalListener[K, V]().on_any(self._mark)
+        listener = _InternalListener[K, V]()
+        listener.on_any(self._mark)
+        listener._on_lite_gap = self._gap
         remove, upsert = self._remove, self._upsert
         truncated = MapLifecycleEvent.TRUNCATED.value
         try:
@@ -424,7 +423,7 @@ class CacheView(Generic[K, V]):
                 manager._gap_handlers.add(self._gap)
                 manager._emitter.on(truncated, self._truncate)
                 await manager._register_filter_listener(listener, remove, lite=True)
-                await manager._register_filter_listener(listener, upsert, lite=False)
+                await manager._register_filter_listener(listener, upsert, lite=self._keys_only)
                 await self._refresh(True, deadline)
             await self._maintain()
         except asyncio.CancelledError:
@@ -441,3 +440,35 @@ class CacheView(Generic[K, V]):
                 await manager._discard_filter_listener(listener, upsert)
             finally:
                 await manager._discard_filter_listener(listener, remove)
+
+
+class CacheView(_ViewBase[K, V]):
+    """A read-only, eventually consistent result created with :meth:`NamedMap.view`.
+
+    Reads use the last published image while changes are rechecked on the server.
+    Detected gaps, truncation and pending work overflow suspend reads until a fresh
+    result is available. Capacity or exhausted recovery failures are terminal.
+    """
+
+    async def get(self, key: K) -> V | None:
+        """Return a copy of the local value, or None if the key is absent."""
+        self._require_ready()
+        entry = self._image.get(self._query._identity(key))
+        return None if entry is None else deepcopy(entry.value)
+
+    async def snapshot(self) -> tuple[MapEntry[K, V], ...]:
+        """Copy the entries, preserving distinct wire keys even when Python considers them equal."""
+        self._require_ready()
+        # Only key views use None for a row. A stored null value has a MapEntry.
+        return deepcopy(tuple(entry for entry in self._image.values() if entry is not None))
+
+
+class KeyView(_ViewBase[K, V]):
+    """A read-only set of matching keys created by :meth:`NamedMap.key_view`."""
+
+    _keys_only = True
+
+    async def snapshot(self) -> tuple[K, ...]:
+        """Decode a detached tuple, preserving keys that compare equal in Python."""
+        self._require_ready()
+        return tuple(self._query.event_key(frame)[0] for frame in self._image)
