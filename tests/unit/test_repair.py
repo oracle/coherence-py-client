@@ -45,11 +45,11 @@ class Transport:
         session.options.request_timeout_seconds = 5
         session._wait_for_ready = AsyncMock()
         if version:
-            self.cache.entries = MethodType(NamedCacheClientV1.entries, self.cache)
+            self.cache._view_entries = MethodType(NamedCacheClientV1._view_entries, self.cache)
             self.cache._request_factory = RequestFactoryV1("test", 1, "", serializer, lambda: 5)
             self.cache._stream_handler = self
         else:
-            self.cache.entries = MethodType(NamedCacheClient.entries, self.cache)
+            self.cache._view_entries = MethodType(NamedCacheClient._view_entries, self.cache)
             self.cache._request_factory = RequestFactory("test", "", serializer)
             self.cache._client_stub.entrySet.side_effect = self.open
 

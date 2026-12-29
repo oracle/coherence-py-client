@@ -14,11 +14,13 @@ from copy import deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar
+from weakref import WeakSet
 
-from ._repair import RepairQuery, ViewCapacityError, _row_size, _ViewRow
+from ._repair import RepairQuery, ViewCapacityError, _row_size, _value_frame, _ViewRow
 from .entry import MapEntry
 from .event import MapEvent, MapLifecycleEvent, _InternalListener, _MapEventsManager
 from .filter import Filter
+from .view_changes import ViewChangeKind, ViewSubscription, _Notice
 
 if TYPE_CHECKING:
     from .client import NamedMap
@@ -103,6 +105,7 @@ class _ViewBase(Generic[K, V]):
         self._status = ViewStatus.STARTING
         self._error: Exception | None = None
         self._image: dict[bytes, _ViewRow[K, V]] = {}
+        self._subscriptions: WeakSet[ViewSubscription[K, Any]] = WeakSet()
         self._dirty: dict[bytes, K] = {}
         self._checking: dict[bytes, K] = {}
         self._changed = asyncio.Event()
@@ -203,6 +206,8 @@ class _ViewBase(Generic[K, V]):
         if error is not None:
             self._last_error = str(error) or type(error).__name__
         self._withdraw()
+        for subscription in tuple(self._subscriptions):
+            subscription._finish(error)
         self._started.set()
         if self._worker is not None and self._worker is not asyncio.current_task():
             self._worker.cancel()
@@ -229,6 +234,9 @@ class _ViewBase(Generic[K, V]):
             self._last_error = str(error) or type(error).__name__
         if not self._accepting:
             return  # Already waiting for the shared listener manager to restore all routes.
+        if self.ready:
+            for subscription in tuple(self._subscriptions):
+                subscription._reset()
         self._generation += 1
         self._status = ViewStatus.RECOVERING
         self._started.clear()
@@ -282,6 +290,32 @@ class _ViewBase(Generic[K, V]):
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError("View synchronization timed out")
 
+    def _subscribe(self, subscription: ViewSubscription[K, Any]) -> None:
+        if self._status != ViewStatus.RECOVERING:
+            self._require_ready()
+        self._subscriptions.add(subscription)
+        if self.ready:
+            subscription._replay()
+
+    def _notify(self, matches: dict[bytes, _ViewRow[K, V]]) -> None:
+        # Only live, fully validated repairs reach here. Queue immutable frames and
+        # leave all application decoding to the consumer.
+        subscribers = tuple(self._subscriptions)
+        for key in self._checking:
+            before, after = key in self._image, key in matches
+            old = _value_frame(self._image.get(key))
+            new = _value_frame(matches.get(key))
+            if before == after and old == new:
+                continue
+            kind = ViewChangeKind.UPDATE
+            if not before:
+                kind = ViewChangeKind.INSERT
+            elif not after:
+                kind = ViewChangeKind.DELETE
+            notice = _Notice(kind, self._generation, key, old, new)
+            for subscription in subscribers:
+                subscription._push(notice)
+
     def _apply_batch(self, image: dict[bytes, _ViewRow[K, V]], size: int, matches: dict[bytes, _ViewRow[K, V]]) -> int:
         # _mark removed keys changed during any chunk. Count only the clean answers,
         # including removals, before publishing anything. Never copy the full live image.
@@ -299,6 +333,8 @@ class _ViewBase(Generic[K, V]):
             raise ViewCapacityError("View byte limit exceeded")
 
         # No await between validation and publication. During a reload this image is private.
+        if self.ready and self._subscriptions:
+            self._notify(matches)
         for identity in self._checking:
             if identity in matches:
                 image[identity] = matches[identity]
@@ -351,6 +387,8 @@ class _ViewBase(Generic[K, V]):
             if self._status == ViewStatus.RECOVERING:
                 self._resyncs += 1
             self._status = ViewStatus.READY
+            for subscription in tuple(self._subscriptions):
+                subscription._replay()
             self._verify_at = asyncio.get_running_loop().time() + self._interval if self._interval else None
             self._started.set()
 
@@ -446,6 +484,13 @@ class CacheView(_ViewBase[K, V]):
     result is available. Capacity or exhausted recovery failures are terminal.
     """
 
+    def changes(self, *, max_pending: int | None = None, max_bytes: int | None = None) -> ViewSubscription[K, V]:
+        """Emit replay inserts and synchronization, followed by committed value and membership changes.
+
+        The queue defaults to the entry limit plus two markers and the view byte limit.
+        """
+        return ViewSubscription(self, max_pending, max_bytes)
+
     async def get(self, key: K) -> V | None:
         """Return a copy of the local value, or None if the key is absent."""
         self._require_ready()
@@ -462,6 +507,13 @@ class KeyView(_ViewBase[K, V]):
     """A read-only set of matching keys created by :meth:`NamedMap.key_view`."""
 
     _keys_only = True
+
+    def changes(self, *, max_pending: int | None = None, max_bytes: int | None = None) -> ViewSubscription[K, None]:
+        """Follow membership only. Inserts and deletes carry a key and omit both values.
+
+        The queue defaults to the entry limit plus two markers and the view byte limit.
+        """
+        return ViewSubscription(self, max_pending, max_bytes)
 
     async def snapshot(self) -> tuple[K, ...]:
         """Decode a detached tuple, preserving keys that compare equal in Python."""
@@ -493,6 +545,13 @@ class ProjectedView(_ViewBase[K, V], Generic[K, V, E]):
             return None
         assert isinstance(row, bytes)
         return self._query._serializer.deserialize(row)
+
+    def changes(self, *, max_pending: int | None = None, max_bytes: int | None = None) -> ViewSubscription[K, E]:
+        """Follow the projected results. Unchanged projections produce no update.
+
+        The queue defaults to the entry limit plus two markers and the view byte limit.
+        """
+        return ViewSubscription(self, max_pending, max_bytes)
 
     async def get(self, key: K) -> E | None:
         """Decode a local projection. Use contains_key to distinguish absence from None."""

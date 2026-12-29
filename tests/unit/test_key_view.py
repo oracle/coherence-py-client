@@ -53,7 +53,7 @@ class Keys(Source):
         client = NamedCacheClientV1 if version else NamedCacheClient
         self.cache._view_key_frames = MethodType(client._view_key_frames, self.cache)
         self.cache._client_stub.keySet.side_effect = self.rows.open
-        self.cache.entries = AsyncMock(side_effect=AssertionError("Fetched values"))
+        self.cache.entries = self.cache._view_entries = AsyncMock(side_effect=AssertionError("Fetched values"))
 
     async def begin(self, **limits: Any) -> asyncio.Task[KeyView[Any, Any]]:
         opening = asyncio.create_task(NamedMap.key_view(self.cache, Filters.always(), **limits))
