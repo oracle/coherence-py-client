@@ -53,6 +53,11 @@ Filters
 .. autoclass:: coherence.Filters
     :members:
 
+QueryIterator
+-------------
+.. autoclass:: coherence.QueryIterator
+    :members:
+
 MapEntry
 --------
 .. autoclass:: coherence.MapEntry

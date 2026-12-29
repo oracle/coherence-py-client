@@ -28,6 +28,7 @@ from .local_cache import CacheStats as CacheStats
 from .local_cache import NearCacheOptions as NearCacheOptions
 from .pof import PofFrame as PofFrame
 from .processor import Processors as Processors
+from .util import QueryIterator as QueryIterator
 from .view import CacheView as CacheView
 from .view import ViewMetrics as ViewMetrics
 from .view import ViewStatus as ViewStatus

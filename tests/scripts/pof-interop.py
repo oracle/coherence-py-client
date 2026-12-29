@@ -46,6 +46,7 @@ from tests.pof_temporal import temporal_controls
 from tests.pof_types import Key, NewAccount, boxed_key_context, new_context, register_key
 from tests.pof_uniform import edited_accounts, uniform_controls
 from tests.processor_controls import processor_controls, register_item
+from tests.query_close import query_close
 from tests.query_controls import query_filters
 from tests.repair_queries import pof_repair_keys, repair_queries
 from tests.unit.pof_manifest import load_manifest
@@ -673,6 +674,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                         try:
                             runner.run(java_writer(session, storage))
                             for service in ("pof", "java"):
+                                runner.run(query_close(session, service))
                                 runner.run(between_controls(session, service))
                                 runner.run(like_controls(session, service))
                                 runner.run(membership(session, service))
