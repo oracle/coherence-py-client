@@ -278,6 +278,54 @@ adds no bytes. The pending limit covers dirty keys and staged projected
 rows. For server-side extraction of individual event values, see
 ``cache.listen_projected()``.
 
+Following local changes
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Call ``changes()`` on a full, keys-only or projected view to observe its
+committed results. Each subscription starts on context entry or the first
+read. Use a context manager to detach promptly if you break out of the loop.
+
+.. code-block:: python
+
+    from coherence import ViewChangeKind
+
+    async with await cache.view(predicate) as view:
+        async with view.changes(max_pending=12000, max_bytes=80 * 1024 * 1024) as changes:
+            async for change in changes:
+                if change.kind == ViewChangeKind.RESET:
+                    print("Discard generation", change.generation)
+                elif change.kind == ViewChangeKind.SYNCHRONIZED:
+                    print("Complete generation", change.generation)
+                else:
+                    print(change.kind, change.key, change.old, change.new)
+
+The current image arrives as one ``INSERT`` per member, in unspecified
+order, then ``SYNCHRONIZED`` even for an empty image. A subscription started
+during recovery waits for the new image. Subsequent changes reflect the
+results of completed repairs. Entering the predicate is an insert, leaving
+is a ``DELETE``. Full and projected views emit ``UPDATE`` only when the
+stored value bytes change. Multiple source writes can coalesce. Use a map
+listener when you need individual backing events.
+
+An insert carries the new value, a delete the old value, and an update
+both. Use the kind to tell an absent side from a present ``None``. A key
+view omits both values. A projected view supplies just the projections.
+Each consumer receives detached data. No new server requests are needed.
+
+A gap, truncate or verification reload drops unread changes from the
+retired generation and emits ``RESET`` with that generation number. Discard
+the previous image. Wait for replacement inserts and ``SYNCHRONIZED`` before
+using the next image. A view failure propagates to readers. Closing the
+view ends iteration.
+
+The queue limit defaults to ``max_entries + 2`` notices including markers.
+The byte budget defaults to the view's ``max_bytes`` and counts serialized
+keys and both value frames. Allow room for the full image and any changes
+during replay. Overflow discards the queue, detaches just that consumer and
+raises ``ViewCapacityError`` on its next read. A new subscription begins with
+a fresh replay. Closing a subscription or cancelling its pending read also
+detaches only that consumer. Use one reader per subscription.
+
 Recovery and periodic reconciliation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

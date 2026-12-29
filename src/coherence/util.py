@@ -125,9 +125,10 @@ class ScalarResultProducer(ABC, Generic[T]):
 
 
 class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
-    def __init__(self, serializer: Serializer, *, control_result: bool = False):
+    def __init__(self, serializer: Serializer, *, control_result: bool = False, retain_value: bool = False):
         super().__init__(serializer)
         self._control_result = control_result
+        self._retain_value = retain_value
 
     def transform(self, response: NamedCacheResponse) -> MapEntry[K, V]:
         from coherence import MapEntry
@@ -140,7 +141,9 @@ class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
                 self.serializer.deserialize_key(binary_key_value.key),
                 self.serializer.deserialize_result(binary_key_value.value),
             )
-        return MapEntry._from_wire(self.serializer, binary_key_value.key, binary_key_value.value)
+        return MapEntry._from_wire(
+            self.serializer, binary_key_value.key, binary_key_value.value, retain_value=self._retain_value
+        )
 
 
 class ValueTransformer(ResponseTransformer[V]):
@@ -1275,7 +1278,7 @@ class RequestFactoryV1:
         return StreamingDispatcher(self.request_timeout, self.create_proxy_request(request), transformer)
 
     def entries_request(
-        self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None
+        self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None, *, retain_value: bool = False
     ) -> StreamingDispatcher[MapEntry[K, V]]:
         query_request = self._query_request(filter, comparator)
 
@@ -1284,7 +1287,9 @@ class RequestFactoryV1:
         )
 
         return StreamingDispatcher(
-            self.request_timeout, self.create_proxy_request(named_cache_request), KeyValueTransformer(self._serializer)
+            self.request_timeout,
+            self.create_proxy_request(named_cache_request),
+            KeyValueTransformer(self._serializer, retain_value=retain_value),
         )
 
     def page_request(self, keys_only: bool = False, values_only: bool = False) -> PagingDispatcher[T]:

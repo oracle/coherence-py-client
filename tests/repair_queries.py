@@ -137,7 +137,7 @@ async def _restricted_rows(session: Session, service: str) -> None:
     await cache.put_all(values)
     predicate = Filters.greater(Extractors.identity(), pof.Int32(10))
     query = RepairQuery(cache, predicate)
-    entries = cache.entries
+    entries = cache._view_entries
     received: list[bytes] = []
 
     async def observed(*, filter: Filter) -> AsyncIterator[Any]:
@@ -161,7 +161,7 @@ async def _restricted_rows(session: Session, service: str) -> None:
 
     try:
         assert len(await query.read()) == 32
-        with patch.object(cache, "entries", observed):
+        with patch.object(cache, "_view_entries", observed):
             await verify(keys, keys)
             for key in keys:
                 await verify([key], [key])

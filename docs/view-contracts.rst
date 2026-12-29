@@ -16,7 +16,10 @@ result matters. Choose ``cache.key_view(predicate)`` for membership alone,
 per matching key. Each waits
 for both subscriptions, a complete query and reconciliation before
 publishing the initial result. Reads are local. Losing event coverage
-withdraws the result until recovery succeeds.
+withdraws the result until recovery succeeds. Use ``view.changes()`` to
+observe committed local transitions, including a reset and fresh replay
+after a gap. Use ``cache.listen_projected()`` for individual server-side
+event projections. Neither protocol replays every missed source event.
 
 Choose an :doc:`independent near reader <caches>` for repeated key reads.
 A miss goes to the backing cache. A capacity limit evicts individual
@@ -99,20 +102,6 @@ scan before and after updates, removals, failed builds and recovery.
 Dropping a local index must never remove a server index. This needs
 client-side data structures only. Ordered indexes also need an ordering
 that agrees with the supported extractor and scalar types.
-
-Event transformations
-~~~~~~~~~~~~~~~~~~~~~
-
-Deliver transitions from committed view membership. A transition into
-the view is an insert and an exit is a delete. Transform old and new
-values independently and distinguish unavailable payloads from mapped
-nulls. Expose a reset after a gap instead of inventing missing changes.
-Test lite and full sharing, priming, expiry and slow consumers. A local
-observer can compare committed generations using existing RPCs, which
-can coalesce intermediate changes. Per-event server transformations
-require verified transformer registration and payload support. v0
-cannot report an explicit expiry bit. Neither protocol here provides
-replay of every change missed during a gap.
 
 Optional write-through
 ~~~~~~~~~~~~~~~~~~~~~~

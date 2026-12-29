@@ -450,6 +450,10 @@ class NamedMap(abc.ABC, Generic[K, V]):
         )
         return await view._start()
 
+    async def _view_entries(self, filter: Filter) -> QueryIterator[MapEntry[K, V]]:
+        """Keep the original value frames for exact comparisons and detached local changes."""
+        raise OperationNotSupportedError("Continuous views require a gRPC cache")
+
     async def _view_key_frames(self, predicate: Filter) -> QueryIterator[bytes]:
         """Keep the original key bytes for strict identity checks during view reconciliation."""
         raise OperationNotSupportedError("Key views require a gRPC cache")
@@ -1445,6 +1449,11 @@ class NamedCacheClient(_NearCacheClient[K, V]):
             return _Stream(self._request_factory.serializer, stream, _scalar_producer)
 
     @_pre_call_cache
+    async def _view_entries(self, filter: Filter) -> QueryIterator[MapEntry[K, V]]:
+        request = self._request_factory.entries_request(filter, None)
+        return _Stream(self._request_factory.serializer, self._client_stub.entrySet(request), _view_entry_producer)
+
+    @_pre_call_cache
     async def _view_key_frames(self, predicate: Filter) -> QueryIterator[bytes]:
         request = self._request_factory.keys_request(predicate)
         return _Stream(self._request_factory.serializer, self._client_stub.keySet(request), _key_frame_producer)
@@ -1795,6 +1804,14 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
             return dispatcher
 
     # gTODO
+    @_pre_call_cache
+    async def _view_entries(self, filter: Filter) -> QueryIterator[MapEntry[K, V]]:
+        dispatcher: StreamingDispatcher[MapEntry[K, V]] = self._request_factory.entries_request(
+            filter, retain_value=True
+        )
+        await dispatcher.dispatch(self._stream_handler)
+        return dispatcher
+
     @_pre_call_cache
     async def _view_key_frames(self, predicate: Filter) -> QueryIterator[bytes]:
         dispatcher = self._request_factory.key_frames_request(predicate)
@@ -2950,6 +2967,12 @@ async def _scalar_producer(serializer: Serializer, stream: grpc.Channel.unary_st
 async def _processor_result(serializer: Serializer, stream: grpc.Channel.unary_stream) -> MapEntry[K, V]:
     async for item in stream:
         return MapEntry(serializer.deserialize_key(item.key), serializer.deserialize_result(item.value))
+    raise StopAsyncIteration
+
+
+async def _view_entry_producer(serializer: Serializer, stream: grpc.Channel.unary_stream) -> MapEntry[K, V]:
+    async for item in stream:
+        return MapEntry._from_wire(serializer, item.key, item.value, retain_value=True)
     raise StopAsyncIteration
 
 

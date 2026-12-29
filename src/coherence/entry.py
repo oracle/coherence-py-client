@@ -19,15 +19,18 @@ class MapEntry(Generic[K, V]):
     """
 
     _key_bytes: bytes | None = None
-    _value_size: int = 0
+    _value_bytes: bytes | None = None
 
     @classmethod
-    def _from_wire(cls, serializer: Serializer, key: bytes, value: bytes) -> MapEntry[K, V]:
+    def _from_wire(
+        cls, serializer: Serializer, key: bytes, value: bytes, *, retain_value: bool = False
+    ) -> MapEntry[K, V]:
         entry = cls(serializer.deserialize_key(key), serializer.deserialize(value))
         # A serialized null is a non-empty frame. A missing field cannot establish membership.
         if key and value:
             entry._key_bytes = key
-            entry._value_size = len(value)
+            if retain_value:
+                entry._value_bytes = value
         return entry
 
     def __init__(self, key: K, value: V):

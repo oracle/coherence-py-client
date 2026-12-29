@@ -110,10 +110,12 @@ class ViewCapacityError(BufferError):
 _ViewRow = MapEntry[K, V] | bytes | None
 
 
+def _value_frame(row: _ViewRow[K, V]) -> bytes | None:
+    return row._value_bytes if isinstance(row, MapEntry) else row
+
+
 def _row_size(identity: bytes, row: _ViewRow[K, V]) -> int:
-    if isinstance(row, MapEntry):
-        return len(identity) + row._value_size
-    return len(identity) + (len(row) if row is not None else 0)
+    return len(identity) + len(_value_frame(row) or b"")
 
 
 class RepairQuery(Generic[K, V]):
@@ -242,7 +244,7 @@ class RepairQuery(Generic[K, V]):
             stream = (
                 await self._cache._view_key_frames(predicate)
                 if self._keys_only
-                else await self._cache.entries(filter=predicate)
+                else await self._cache._view_entries(filter=predicate)
             )
             matches: dict[bytes, _ViewRow[K, V]] = {}
             try:

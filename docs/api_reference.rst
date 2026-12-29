@@ -103,6 +103,26 @@ ProjectedView
     :members:
     :inherited-members:
 
+ViewSubscription
+----------------
+.. autoclass:: coherence.ViewSubscription
+    :members:
+
+ViewChange
+----------
+.. autoclass:: coherence.ViewChange
+    :members:
+
+ViewChangeKind
+--------------
+.. autoclass:: coherence.ViewChangeKind
+    :members:
+    :undoc-members:
+
+ViewCapacityError
+-----------------
+.. autoexception:: coherence.ViewCapacityError
+
 ViewMetrics
 -----------
 .. autoclass:: coherence.ViewMetrics

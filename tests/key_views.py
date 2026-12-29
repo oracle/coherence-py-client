@@ -47,6 +47,7 @@ async def key_views(session: Session, writer: Session, service: str) -> None:
         with (
             patch.object(cache, "_view_key_frames", record),
             patch.object(cache, "entries", side_effect=AssertionError),
+            patch.object(cache, "_view_entries", side_effect=AssertionError),
         ):
             async with asyncio.timeout(30), await cache.key_view(predicate) as view:
                 assert [(g.target.mask, g.options[0]) for g in manager._filter_map.values()] == [
