@@ -53,12 +53,14 @@ def test_previous_values_and_presence() -> None:
         response.message.Pack(BytesValue(value=previous))
         put = factory.put_request("a", account)
         put._next(response)
+        put._done()
         assert put.result() == (account if previous else None)
 
     for present in [False, True]:
         response.message.Pack(OptionalValue(present=present, value=data))
         get: Any = factory.get_request("a")
         get._next(response)
+        get._done()
         assert get.result() == (account if present else None)
 
     response.message.Pack(OptionalValue(present=True, value=b""))

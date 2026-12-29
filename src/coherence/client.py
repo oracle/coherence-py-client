@@ -12,7 +12,7 @@ import sys
 import textwrap
 import time
 import uuid
-from asyncio import Condition, Event, Task
+from asyncio import Condition, Task
 from contextlib import asynccontextmanager
 from inspect import iscoroutinefunction
 from typing import (
@@ -2884,8 +2884,6 @@ class StreamHandler:
         self._events_manager: _MapEventsManagerV1[K, V] = events_manager
         self._stream: Optional[StreamStreamMultiCallable] = None
         self._observers: dict[int, ResponseObserver] = dict()
-        self.result_available = Event()
-        self.result_available.clear()
         self._background_tasks: Set[Task[Any]] = set()
         self._closed: bool = False
         self._ensure_lock = asyncio.Lock()
@@ -3040,32 +3038,30 @@ class StreamHandler:
 
                 if response_id == 0:
                     await self.handle_zero_id_response(response)
-                else:
-                    if response.HasField("message"):
-                        observer = self._observers.get(response_id, None)
-                        if observer is not None:
-                            named_cache_response = NamedCacheResponse()
-                            try:
-                                if not response.message.Unpack(named_cache_response):
-                                    raise ValueError("Invalid named cache response")
-                                observer._next(named_cache_response)
-                            except Exception as error:
-                                self.deregister_observer(observer)
-                                observer._err(error)
-                            continue
-                    elif response.HasField("init"):
-                        self.result_available.set()
-                    elif response.HasField("error"):
-                        observer = self._observers.get(response_id, None)
-                        if observer is not None:
-                            self._observers.pop(response_id, None)
-                            observer._err(Exception(response.error.message))
-                        continue
-                    elif response.HasField("complete"):
-                        observer = self._observers.get(response_id, None)
-                        if observer is not None:
-                            self._observers.pop(response_id, None)
-                            observer._done()
+                    continue
+
+                observer = self._observers.get(response_id)
+                if observer is None or response.HasField("heartbeat"):
+                    continue
+                if response.HasField("message"):
+                    named_cache_response = NamedCacheResponse()
+                    try:
+                        if not response.message.Unpack(named_cache_response):
+                            raise ValueError("Invalid named cache response")
+                        observer._next(named_cache_response)
+                    except Exception as error:
+                        self.deregister_observer(observer)
+                        observer._err(error)
+                elif response.HasField("error"):
+                    self.deregister_observer(observer)
+                    observer._err(Exception(response.error.message))
+                elif response.HasField("complete"):
+                    self.deregister_observer(observer)
+                    observer._done()
+                elif isinstance(observer, UnaryDispatcher):
+                    # Init is consumed during the handshake, before this reader starts.
+                    self.deregister_observer(observer)
+                    observer._err(ValueError("Unexpected unary cache response envelope"))
             except (asyncio.CancelledError, grpc.aio.AioRpcError) as error:
                 if not self._closed and stream is self._stream:
                     COH_LOG.warning("Cache stream interrupted: %s", error)
