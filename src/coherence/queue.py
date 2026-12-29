@@ -175,12 +175,8 @@ class _Queues:
         self._bindings: dict[Stream, _Bindings] = {}
 
     async def get(self, name: str, kind: pb.NamedQueueType) -> NamedQueue:
-        from .client import OperationNotSupportedError
-
         if not isinstance(name, str) or not name.strip():
             raise ValueError("A queue name is required")
-        if self._session.format != "json":
-            raise OperationNotSupportedError("Queues require a JSON session")
         async with asyncio.timeout(timeout(self._session)), self.lock:
             current = self._handles.get(name)
             if current is not None:

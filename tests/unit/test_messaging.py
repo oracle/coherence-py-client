@@ -11,14 +11,14 @@ import grpc
 import pytest
 import pytest_asyncio
 
-from coherence import NamedQueue, Options, Session
+from coherence import NamedQueue, Options, Session, pof
 from coherence import queue_service_messages_v1_pb2 as queue
 from coherence import request_timeout
 from coherence._messaging import RemoteError, Stream, pack, unpack
 from coherence.client import OperationNotSupportedError
-from coherence.common_messages_v1_pb2 import Complete, ErrorMessage, HeartbeatMessage
+from coherence.common_messages_v1_pb2 import Complete, ErrorMessage, HeartbeatMessage, OptionalValue
 from coherence.proxy_service_messages_v1_pb2 import InitResponse, ProxyRequest, ProxyResponse
-from coherence.serialization import JSONSerializer
+from coherence.serialization import JSONSerializer, PofSerializer
 
 pytestmark = pytest.mark.asyncio
 
@@ -243,13 +243,14 @@ async def test_limit_before_dispatch(session: Session) -> None:
     assert wire.sent.empty()
 
 
-async def acquire_queue(session: Session, wire: Wire, identifier: int = 7) -> NamedQueue[Any]:
-    session._serializer = JSONSerializer()
+async def acquire_queue(session: Session, wire: Wire, identifier: int = 7, *, fmt: str = "json") -> NamedQueue[Any]:
+    if fmt == "json":
+        session._serializer = JSONSerializer()
     with patch("coherence._messaging.ProxyServiceStub") as stub:
         stub.return_value.subChannel.return_value = wire
         a = asyncio.create_task(session.get_queue("jobs"))
         b = asyncio.create_task(session.get_queue("jobs"))
-        await wire.init(fmt="json")
+        await wire.init(fmt=fmt)
         init = await wire.sent.get()
         request = unpack(init.message, queue.NamedQueueRequest())
         assert request.type == queue.EnsureQueue
@@ -264,12 +265,13 @@ async def acquire_queue(session: Session, wire: Wire, identifier: int = 7) -> Na
 
 async def test_reject_unsupported_queue_before_send(session: Session) -> None:
     with patch("coherence._messaging.ProxyServiceStub") as stub:
-        with pytest.raises(OperationNotSupportedError):
-            await session.get_queue("jobs")
         with pytest.raises(ValueError):
             await session.get_queue(" ")
-        session._serializer = JSONSerializer()
         session._handshake._protocol_version = 0
+        with pytest.raises(OperationNotSupportedError):
+            await session.get_topic("jobs")
+        with pytest.raises(OperationNotSupportedError):
+            await session.get_queue("jobs")
         with pytest.raises(OperationNotSupportedError):
             await session.get_paged_queue("jobs")
         stub.assert_not_called()
@@ -327,9 +329,10 @@ async def test_queue_destroy_needs_terminal(session: Session, success: bool) -> 
 
 
 @pytest.mark.parametrize("operation", ["offer", "poll", "destroy"])
-async def test_queue_interruption_never_replays(session: Session, operation: str) -> None:
+@pytest.mark.parametrize("fmt", ["json", "pof"])
+async def test_queue_interruption_never_replays(session: Session, operation: str, fmt: str) -> None:
     wire = Wire()
-    q = await acquire_queue(session, wire)
+    q = await acquire_queue(session, wire, fmt=fmt)
     task = asyncio.create_task(q.offer("item") if operation == "offer" else getattr(q, operation)())
     request = await wire.sent.get()
     task.cancel()
@@ -407,3 +410,36 @@ async def test_deque_cancelled_tail_read_and_late_success(session: Session) -> N
         await q.release()
         with pytest.raises(RuntimeError):
             await q.peek_tail()
+
+
+async def test_pof_queue_payload_boundaries(session: Session) -> None:
+    wire = Wire()
+    session._serializer = PofSerializer(pof.PofContext())
+    q = await acquire_queue(session, wire, fmt="pof")
+    for bad in (None, object(), 1):
+        with pytest.raises(ValueError):
+            await q.offer(bad)
+    assert wire.sent.empty()
+    for value in (b"", bytes.fromhex("1564"), bytes.fromhex("154280"), bytes.fromhex("15939c010040")):
+        read = asyncio.create_task(q.peek())
+        key = (await wire.sent.get()).id
+        row = OptionalValue(present=True, value=value)
+        wire.respond(key, message=pack(queue.NamedQueueResponse(queueId=7, message=pack(row))))
+        wire.respond(key, complete=Complete())
+        with pytest.raises(ValueError):
+            await read
+    failed = asyncio.create_task(q.offer("valid"))
+    token = (await wire.sent.get()).id
+    wire.respond(token, error=ErrorMessage(message="conversion error"))
+    with pytest.raises(RemoteError, match="conversion error"):
+        await failed
+    read = asyncio.create_task(q.poll())
+    key = (await wire.sent.get()).id
+    row = OptionalValue(present=True, value=bytes.fromhex("154201"))
+    wire.respond(key, message=pack(queue.NamedQueueResponse(queueId=7, message=pack(row))))
+    wire.respond(key, complete=Complete())
+    assert await read == pof.Int64(1)
+    await q.release()
+    assert q.released and not wire.cancelled
+    await session.close()
+    assert wire.cancelled

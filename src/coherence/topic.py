@@ -94,12 +94,8 @@ class _Topics:
         self.handles: dict[str, NamedTopic] = {}
 
     async def get(self, name: str) -> NamedTopic:
-        from .client import OperationNotSupportedError
-
         if not isinstance(name, str) or not name.strip():
             raise ValueError("A topic name is required")
-        if self.session.format != "json":
-            raise OperationNotSupportedError("Topics require a JSON session")
         async with asyncio.timeout(timeout(self.session)), self.lock:
             if name in self.handles:
                 return self.handles[name]

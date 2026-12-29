@@ -75,6 +75,8 @@ class Messaging:
             raise RuntimeError("Session is closed")
         if self.session._protocol_version != 1:
             raise OperationNotSupportedError(f"{protocol} requires gRPC v1")
+        if self.session.format not in ("json", "pof"):
+            raise OperationNotSupportedError(f"{protocol} requires a JSON or POF session")
         if independent:
             dedicated = self.child(protocol)
             await dedicated.ready()
