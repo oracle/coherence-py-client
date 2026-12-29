@@ -152,6 +152,6 @@ async def test_early_close_cancels_only_the_associated_query() -> None:
     rpc = cache._client_stub.entrySet.return_value
     rpc.done.return_value = False
     rows = await NamedCacheClient.values(cache, Filters.always().associated_with("anchor"))
-    await rows.aclose()  # type: ignore[attr-defined]
+    await rows.aclose()
     rpc.cancel.assert_called_once()
     cache._client_stub.values.assert_not_called()

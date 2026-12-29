@@ -302,7 +302,16 @@ class UnaryDispatcher(ResponseObserver, Dispatcher, ScalarResultProducer[T]):
         return self._result
 
 
-class StreamingDispatcher(ResponseObserver, Dispatcher, AsyncIterator[T]):
+class QueryIterator(AsyncIterator[T]):
+    """Single-consumer results from keys, entries or values, including paged queries."""
+
+    @abstractmethod
+    async def aclose(self) -> None:
+        """Discard unread rows and retire this request. Repeated calls are harmless."""
+        ...
+
+
+class StreamingDispatcher(ResponseObserver, Dispatcher, QueryIterator[T]):
     # The reader serves every request on the subchannel and must never wait for a consumer.
     _MAX_BUFFERED_RESULTS = 1024
 
@@ -313,6 +322,7 @@ class StreamingDispatcher(ResponseObserver, Dispatcher, AsyncIterator[T]):
         self._results: deque[T] = deque()
         self._stream_handler: Any = None
         self._expires_at: float
+        self._page_send: asyncio.Task[None] | None = None
         self._deadline: Optional[asyncio.TimerHandle] = None
         self._closed = False
         self._on_terminal: Callable[[bool], None] | None = None
@@ -353,7 +363,11 @@ class StreamingDispatcher(ResponseObserver, Dispatcher, AsyncIterator[T]):
 
         self._stream_handler = stream_handler
         self._expires_at = asyncio.get_running_loop().time() + _TIMEOUT_CONTEXT_VAR.get(self._timeout)
-        await self._send_request()
+        try:
+            await self._send_request()
+        except asyncio.CancelledError:
+            await self.aclose()
+            raise
 
     async def _send_request(self) -> None:
         loop = asyncio.get_running_loop()
@@ -365,9 +379,6 @@ class StreamingDispatcher(ResponseObserver, Dispatcher, AsyncIterator[T]):
         try:
             async with asyncio.timeout_at(self._expires_at):
                 await self._stream_handler.send_proxy_request(self._request)
-        except asyncio.CancelledError:
-            await self.aclose()
-            raise
         except Exception as error:
             self._err(error)
 
@@ -381,9 +392,13 @@ class StreamingDispatcher(ResponseObserver, Dispatcher, AsyncIterator[T]):
 
     async def aclose(self) -> None:
         """Stop receiving results immediately when the consumer leaves early."""
+        if self._closed:
+            return
         self._closed = True
         self._results.clear()
         self._done()
+        if self._page_send is not None:
+            self._page_send.cancel()
 
     async def __anext__(self) -> T:
         try:
@@ -401,7 +416,17 @@ class StreamingDispatcher(ResponseObserver, Dispatcher, AsyncIterator[T]):
                         break
                     self._request = request
                     self._complete = False
-                    await self._send_request()
+                    # Close may race with a continuation waiting for the shared
+                    # writer. Cancel only that wait, never the consumer's task.
+                    self._page_send = asyncio.create_task(self._send_request())
+                    try:
+                        await self._page_send
+                    except asyncio.CancelledError:
+                        task = asyncio.current_task()
+                        if not self._closed or (task and task.cancelling()):
+                            raise
+                    finally:
+                        self._page_send = None
                 else:
                     self._waiter.clear()
                     await self._waiter.wait()

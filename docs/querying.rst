@@ -29,6 +29,35 @@ against a `NamedMap`:
 * Line 50 - find all Hobbits, including their associated key, between the age of 17 and 30 that live in Hobbiton
 * Line 55 - find all Hobbits, including their associated key, between the age of 17 and 25 that live in Hobbiton or Frogmorton
 
+Stopping a query early
+----------------------
+
+On both protocols, ``keys()``, ``entries()`` and ``values()`` return a
+single-consumer ``QueryIterator``. Use ``contextlib.aclosing`` when a loop
+can exit early. A bare ``break`` does not close an async iterator.
+
+.. code-block:: python
+
+    from contextlib import aclosing
+
+    async with aclosing(await cache.entries(by_page=True)) as rows:
+        async for entry in rows:
+            if entry.value is not None:
+                print(entry.key, entry.value)
+                break
+
+Calling ``await rows.aclose()`` more than once is safe. It discards unread
+rows and any pending error, ends a waiting read, and prevents another page
+from being requested. Cancelling a task during a read also closes the
+iterator and propagates ``CancelledError``. On v0 the client cancels the
+dedicated RPC. On v1 it detaches the request from the shared stream.
+An in-flight write can finish and late replies are ignored. Other requests
+and the cache stay active.
+
+Normal iteration preserves duplicates and nulls and delivers received
+rows before a terminal error. Paged traversal is available for unfiltered
+queries without a comparator. The next page is fetched on demand.
+
 Query one partition
 -------------------
 

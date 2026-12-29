@@ -69,6 +69,7 @@ from .services_pb2_grpc import NamedCacheServiceStub
 from .util import (
     Dispatcher,
     PagingDispatcher,
+    QueryIterator,
     RequestFactory,
     RequestFactoryV1,
     ResponseObserver,
@@ -274,8 +275,11 @@ class NamedMap(abc.ABC, Generic[K, V]):
     With v1, consume results from ``get_all``, ``invoke_all``, ``keys``, ``entries`` and ``values`` promptly.
     Each request can buffer up to 1,024 unread results. If that buffer fills and another result arrives, iteration
     raises ``BufferError`` after the buffered results. Treat the result set as incomplete. Paged queries fetch the
-    next page on demand and share one request deadline across pages. If you stop early, call ``await iterator.aclose()``
-    to release the pending request immediately.
+    next page on demand and share one request deadline across pages.
+
+    On both protocols, ``keys``, ``entries`` and ``values`` return a single-consumer ``QueryIterator``. Call
+    ``await iterator.aclose()`` when stopping early, or use ``contextlib.aclosing``. Closing discards unread rows,
+    wakes a pending read and prevents further pages. Cancelling a read closes the iterator and propagates cancellation.
 
     :param K:  the type of the map entry keys
     :param V:  the type of the map entry values
@@ -667,7 +671,7 @@ class NamedMap(abc.ABC, Generic[K, V]):
     @abc.abstractmethod
     async def values(
         self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None, by_page: bool = False
-    ) -> AsyncIterator[V]:
+    ) -> QueryIterator[V]:
         """
         Stream matching values in the order returned by the server, including duplicates.
 
@@ -679,7 +683,7 @@ class NamedMap(abc.ABC, Generic[K, V]):
         """
 
     @abc.abstractmethod
-    async def keys(self, filter: Optional[Filter] = None, by_page: bool = False) -> AsyncIterator[K]:
+    async def keys(self, filter: Optional[Filter] = None, by_page: bool = False) -> QueryIterator[K]:
         """
         Return a set view of the keys contained in this map for entries that satisfy the criteria expressed by the
         filter.
@@ -693,7 +697,7 @@ class NamedMap(abc.ABC, Generic[K, V]):
     @abc.abstractmethod
     async def entries(
         self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None, by_page: bool = False
-    ) -> AsyncIterator[MapEntry[K, V]]:
+    ) -> QueryIterator[MapEntry[K, V]]:
         """
         Stream matching entries in the order returned by the server.
 
@@ -1285,7 +1289,7 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def values(
         self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None, by_page: bool = False
-    ) -> AsyncIterator[V]:
+    ) -> QueryIterator[V]:
         if by_page and comparator is None and filter is None:
             return _PagedStream(self, _scalar_deserializer)
         if isinstance(filter, KeyAssociatedFilter):
@@ -1302,7 +1306,7 @@ class NamedCacheClient(_NearCacheClient[K, V]):
             return _Stream(self._request_factory.serializer, stream, _scalar_producer)
 
     @_pre_call_cache
-    async def keys(self, filter: Optional[Filter] = None, by_page: bool = False) -> AsyncIterator[K]:
+    async def keys(self, filter: Optional[Filter] = None, by_page: bool = False) -> QueryIterator[K]:
         if by_page and filter is None:
             return _PagedStream(self, _key_deserializer, True)
         else:
@@ -1316,7 +1320,7 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def entries(
         self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None, by_page: bool = False
-    ) -> AsyncIterator[MapEntry[K, V]]:
+    ) -> QueryIterator[MapEntry[K, V]]:
         if by_page and comparator is None and filter is None:
             return _PagedStream(self, _entry_deserializer)
         else:
@@ -1636,7 +1640,7 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def values(
         self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None, by_page: bool = False
-    ) -> AsyncIterator[V]:
+    ) -> QueryIterator[V]:
         if by_page and comparator is None and filter is None:
             page_dispatcher: PagingDispatcher[V] = self._request_factory.page_request(values_only=True)
             await page_dispatcher.dispatch(self._stream_handler)
@@ -1648,7 +1652,7 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
 
     # gTODO
     @_pre_call_cache
-    async def keys(self, filter: Optional[Filter] = None, by_page: bool = False) -> AsyncIterator[K]:
+    async def keys(self, filter: Optional[Filter] = None, by_page: bool = False) -> QueryIterator[K]:
         if by_page and filter is None:
             page_dispatcher: PagingDispatcher[K] = self._request_factory.page_request(keys_only=True)
             await page_dispatcher.dispatch(self._stream_handler)
@@ -1661,7 +1665,7 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def entries(
         self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None, by_page: bool = False
-    ) -> AsyncIterator[MapEntry[K, V]]:
+    ) -> QueryIterator[MapEntry[K, V]]:
         if by_page and comparator is None and filter is None:
             page_dispatcher: PagingDispatcher[MapEntry[K, V]] = self._request_factory.page_request()
             await page_dispatcher.dispatch(self._stream_handler)
@@ -2602,121 +2606,100 @@ async def watch_channel_state(session: Session) -> None:
         return
 
 
-class _Stream(abc.ABC, AsyncIterator[T]):
-    """
-    A simple AsyncIterator that wraps a Callable that produces iteration
-    elements.
-    """
+class _V0Iterator(QueryIterator[T]):
+    """A v0 call belongs to just this iterator. Retire it before cancelling the RPC."""
 
+    _stream: Any = None
+    _closed = False
+
+    @abc.abstractmethod
+    async def _read(self) -> T: ...
+
+    async def __anext__(self) -> T:
+        if self._closed:
+            raise StopAsyncIteration
+        try:
+            value = await self._read()
+        except StopAsyncIteration:
+            self._closed = True
+            self._stream = None
+            raise
+        except BaseException as error:
+            if self._closed:
+                # grpc.aio can wake a pending read with CancelledError when
+                # another task closes the call. Preserve caller cancellation.
+                task = asyncio.current_task()
+                if isinstance(error, Exception) or (
+                    isinstance(error, asyncio.CancelledError) and task and not task.cancelling()
+                ):
+                    raise StopAsyncIteration from None
+            await self.aclose()
+            raise
+        if self._closed:
+            raise StopAsyncIteration
+        return value
+
+    async def aclose(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        stream, self._stream = self._stream, None
+        if stream is not None and hasattr(stream, "cancel") and not stream.done():
+            stream.cancel()
+
+
+class _Stream(_V0Iterator[T]):
     def __init__(
         self,
         serializer: Serializer,
         stream: grpc.Channel.unary_stream,
         next_producer: Callable[[Serializer, grpc.Channel.unary_stream], Awaitable[T]],
     ) -> None:
-        super().__init__()
-        # A function that may be called to produce a series of results
         self._next_producer = next_producer
-
-        # the Serializer that should be used to deserialize results
         self._serializer = serializer
-
-        # the gRPC stream providing results
         self._stream = stream
 
-    def __aiter__(self) -> AsyncIterator[T]:
-        return self
-
-    def __anext__(self) -> Awaitable[T]:
-        return self._next_producer(self._serializer, self._stream)
-
-    async def aclose(self) -> None:
-        """Cancel only this v0 RPC when a consumer exits before EOF."""
-        if not self._stream.done():
-            self._stream.cancel()
+    async def _read(self) -> T:
+        return await self._next_producer(self._serializer, self._stream)
 
 
-# noinspection PyProtectedMember
-class _PagedStream(abc.ABC, AsyncIterator[T]):
-    """
-    An AsyncIterator that will stream results in pages.
-    """
+class _PagedStream(_V0Iterator[T]):
+    """Read the cookie first on each v0 page, including pages with no rows."""
 
     def __init__(
-        self, client: NamedCacheClient[K, V], result_handler: Callable[[Serializer, Any], Any], keys: bool = False
+        self, client: NamedCacheClient[K, V], result_handler: Callable[[Serializer, Any], T], keys: bool = False
     ) -> None:
-        super().__init__()
-        # flag indicating that all pages have been processed
-        self._exhausted: bool = False
+        self._client = client
+        self._result_handler = result_handler
+        self._serializer = client._request_factory.serializer
+        self._cookie: bytes | None = b""
+        self._keys = keys
 
-        # the gRPC client
-        self._client: NamedCacheClient[K, V] = client
-
-        # the handler responsible for deserializing the result
-        self._result_handler: Callable[[Serializer, Any], Any] = result_handler
-
-        # the serializer to be used when deserializing streamed results
-        self._serializer: Serializer = client._request_factory.serializer
-
-        # cookie that tracks page streaming; used for each new page request
-        self._cookie: bytes = bytes()
-
-        # the gRPC stream providing the results
-        self._stream: grpc.Channel.unary_stream = None
-
-        # flag indicating a new page has been loaded
-        self._new_page: bool = True
-
-        # flag indicating that pages will be keys only
-        self._keys: bool = keys
-
-    def __aiter__(self) -> AsyncIterator[T]:
-        return self
-
-    async def __anext__(self) -> T:
-        # keep the loop running to ensure we don't exit
-        # prematurely which would result in a None value
-        # being returned incorrectly between pages
-        while True:
-            if self._stream is None and not self._exhausted:
-                await self.__load_next_page()
-
-            if self._stream is None and self._exhausted:
-                raise StopAsyncIteration
+    async def _read(self) -> T:
+        while not self._closed:
+            if self._stream is None:
+                assert self._cookie is not None
+                request: PageRequest = self._client._request_factory.page_request(self._cookie)
+                stub = self._client._client_stub
+                self._stream = stub.nextKeySetPage(request) if self._keys else stub.nextEntrySetPage(request)
+                self._cookie = None
 
             async for item in self._stream:
-                if self._new_page:  # a new page has been loaded; the cookie will be the first result
-                    self._new_page = False
+                if self._closed:
+                    raise StopAsyncIteration
+                if self._cookie is None:
                     self._cookie = item.value if self._keys else item.cookie
-                    if self._cookie == b"":
-                        self._exhausted = True  # processing the last page
                 else:
                     return self._result_handler(self._serializer, item)
 
             self._stream = None
-            if self._exhausted:
-                raise StopAsyncIteration
-
-    # noinspection PyProtectedMember
-    async def __load_next_page(self) -> None:
-        """
-        Requests the next page of results to be streamed.
-
-        :return: None
-        """
-        request: PageRequest = self._client._request_factory.page_request(self._cookie)
-        self._stream = self._get_stream(request)
-        self._new_page = True
-
-    def _get_stream(self, request: PageRequest) -> grpc.Channel.unary_stream:
-        """
-        Obtain the gRPC unary_stream for the provided PageRequest.
-
-        :param request: the PageRequest
-        :return: the gRPC unary_stream for the given request
-        """
-        client_stub: NamedCacheServiceStub = self._client._client_stub
-        return client_stub.nextKeySetPage(request) if self._keys else client_stub.nextEntrySetPage(request)
+            if self._closed:
+                break
+            if self._cookie is None:
+                raise ValueError("Missing paging cookie")
+            if not self._cookie:
+                break
+        raise StopAsyncIteration
 
 
 def _associated_rows(
@@ -2962,6 +2945,9 @@ class StreamHandler:
         stream: StreamStreamMultiCallable = await self.stream
 
         async def write() -> None:
+            # A queued continuation can be closed while the write lock is held.
+            if proxy_request.id not in self._observers:
+                return
             if self._closed or stream is not self._stream:
                 raise ConnectionError("Cache stream closed")
             self._log_message(proxy_request)
