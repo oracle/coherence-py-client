@@ -386,6 +386,11 @@ class _ControlWriter(_ObjectWriter):
             self._write_operand(value.value, depth, value.versionable)
             if value.key:
                 self._context._validate_key(value.value, wire._MARKER + bytes(self.data[start:]))
+        elif type(value) is a.QueryRecorder:
+            if depth or self.query:
+                raise wire.UnsupportedType("Expected a standalone POF QueryRecorder with EXPLAIN or TRACE")
+            mode = value._record_type()
+            wire._Writer.write(self, _record(251, wire.Int32(mode.value)), depth)
         elif isinstance(value, _Entries):
             self._write_entries(value, depth)
         elif isinstance(value, (CompositeUpdater, UniversalUpdater, p.PropertyManipulator)):
@@ -456,6 +461,16 @@ class ResultReader(_ObjectReader):
         return super().read_value(tag, depth)
 
     def read_record(self, type_id: int, version: int, depth: int) -> object:
+        if type_id == 260 and depth == 0:
+            from ._pof_query import query_record
+
+            # A diagnostic report contains only built-in records. Never invoke
+            # application readers or apply other aggregate result conversions.
+            raw = wire._Reader(self.data, framed=True)
+            raw.pos, raw.remaining = self.pos, self.remaining
+            result = query_record(raw.read_record(type_id, version, depth))
+            self.pos, self.remaining = raw.pos, raw.remaining
+            return result
         if type_id == 936:
             fields = []
             for index, _ in self.property_indexes():

@@ -37,7 +37,8 @@ Processors,increment multiply update nop preload touch,Yes,Yes,Use explicit oper
 Processors,invoke_accessor invoke_mutator script,Excluded,Excluded,No arbitrary methods or scripts
 Aggregators,count,Wire,Wire,Integer result
 Aggregators,max min sum average distinct top group_by priority reduce,Yes,Yes,See aggregate results and precision limits
-Aggregators,script record,Excluded,Excluded,Scripts and query records lack a supported result contract
+Aggregators,record,Yes,Yes,Standalone EXPLAIN and TRACE return typed query plans for filtered queries
+Aggregators,script,Excluded,Excluded,No supported script result contract
 Comparators,SafeComparator InverseComparator ExtractorComparator ChainedComparator,Yes,Yes,Sorted queries require proxy fix #228
 Ordering,sorted query on older proxies,Blocked,Blocked,v0 binary comparisons or extraction failure. v1 unordered on matching POF.
 AI,SimilaritySearch BinaryQuantIndex,Yes,Yes,Requires CE vector support. ByteVector with L2SquaredDistance is excluded.

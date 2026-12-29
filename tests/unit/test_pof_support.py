@@ -77,7 +77,6 @@ def excluded() -> dict[str, dict[str, Any]]:
         },
         "Aggregators": {
             "script": Aggregators.script("js", "example"),
-            "record": Aggregators.record(),
         },
         "AI": {
             "HnswIndex": HnswIndex("vector", 1),

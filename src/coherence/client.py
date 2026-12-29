@@ -39,6 +39,7 @@ from grpc.aio import Channel, StreamStreamMultiCallable
 from pymitter import EventEmitter
 
 from ._near import Mutation, NearCache
+from ._pof_query import decode_record, record_mode
 from .aggregator import AverageAggregator, EntryAggregator, PriorityAggregator, SumAggregator
 from .cache_service_messages_v1_pb2 import MapEventMessage, NamedCacheResponse, ResponseType
 from .comparator import Comparator
@@ -1260,7 +1261,10 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         self, aggregator: EntryAggregator[R], keys: Optional[set[K]] = None, filter: Optional[Filter] = None
     ) -> Optional[R]:
         r = self._request_factory.aggregate_request(aggregator, keys, filter)
+        mode = record_mode(aggregator, self._serializer.format)
         results = await self._client_stub.aggregate(r)
+        if mode is not None:
+            return cast(R, decode_record(results.value, mode))
         value: Any = self._request_factory.serializer.deserialize_result(results.value)
         # for compatibility with 22.06
         if isinstance(aggregator, SumAggregator) and isinstance(value, str):

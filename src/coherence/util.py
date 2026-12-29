@@ -12,12 +12,13 @@ from abc import ABC, abstractmethod
 from asyncio import Event
 from collections import deque
 from datetime import datetime, timezone
-from typing import Any, AsyncIterator, Callable, Final, Generic, Optional, Tuple, TypeVar
+from typing import Any, AsyncIterator, Callable, Final, Generic, Optional, Tuple, TypeVar, cast
 
 from google.protobuf.any_pb2 import Any as GrpcAny
 from google.protobuf.wrappers_pb2 import BoolValue, BytesValue, Int32Value
 
-from .aggregator import EntryAggregator
+from ._pof_query import decode_record, record_mode
+from .aggregator import EntryAggregator, RecordType
 from .cache_service_messages_v1_pb2 import EnsureCacheRequest, ExecuteRequest, IndexRequest, KeyOrFilter, KeysOrFilter
 from .cache_service_messages_v1_pb2 import MapListenerRequest as V1MapListenerRequest
 from .cache_service_messages_v1_pb2 import NamedCacheRequest, NamedCacheRequestType, NamedCacheResponse
@@ -190,14 +191,17 @@ class BoolValueTransformer(ResponseTransformer[bool]):
 
 
 class BytesValueTransformer(ResponseTransformer[Optional[T]]):
-    def __init__(self, serializer: Serializer, *, control_result: bool = False):
+    def __init__(self, serializer: Serializer, *, control_result: bool = False, record_type: RecordType | None = None):
         super().__init__(serializer)
         self._control_result = control_result
+        self._record_type = record_type
 
     def transform(self, response: NamedCacheResponse) -> Optional[T]:
         bytes_value = BytesValue()
         if not response.message.Unpack(bytes_value):
             raise ValueError("Expected BytesValue for binary result")
+        if self._record_type is not None:
+            return cast(T, decode_record(bytes_value.value, self._record_type))
         if not bytes_value.value:
             return None
         result: T = (
@@ -636,6 +640,7 @@ class RequestFactory:
     ) -> AggregateRequest:
         if keys is not None and filter is not None:
             raise ValueError(_KEYS_FILTERS_EXCLUSIVE)
+        record_mode(aggregator, self._serializer.format, keys)
 
         r: AggregateRequest = AggregateRequest(
             scope=self._scope,
@@ -1152,6 +1157,7 @@ class RequestFactoryV1:
     ) -> UnaryDispatcher[Optional[R]]:
         if keys is not None and filter is not None:
             raise ValueError(_KEYS_FILTERS_EXCLUSIVE)
+        mode = record_mode(aggregator, self._serializer.format, keys)
 
         if keys is not None:
             cache_request = ExecuteRequest(
@@ -1180,7 +1186,7 @@ class RequestFactoryV1:
         return UnaryDispatcher(
             self.request_timeout,
             self.create_proxy_request(named_cache_request),
-            BytesValueTransformer(self._serializer, control_result=True),
+            BytesValueTransformer(self._serializer, control_result=True, record_type=mode),
         )
 
     def _query_request(self, filter: Filter | None, comparator: Comparator | None = None) -> QueryRequest:
