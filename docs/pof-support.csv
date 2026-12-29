@@ -14,6 +14,7 @@ NamedMap,add_index remove_index,Yes,Yes,Mapped extractor and optional comparator
 NamedMap,add_map_listener remove_map_listener on,Yes,Yes,Typed events or lifecycle callbacks. Lite values may be omitted.
 NamedMap,listen_projected,Yes,Yes,Full listener with server extraction on old and new values. Projection requires a materialized value extractor.
 NamedMap,view,Yes,Yes,Read-only CacheView with supported predicates
+NamedMap,key_view,Yes,Yes,Membership and key snapshots from filtered key queries and lite listeners.
 NamedMap,near,Yes,Yes,Independent invalidating typed readers
 EncodedCache,near,Yes,Yes,Independent invalidating POF frame readers
 NamedMap,near_cache_stats,Yes,Yes,POF invalidate mode only

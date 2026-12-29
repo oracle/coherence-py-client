@@ -10,7 +10,8 @@ What to use today
 -----------------
 
 Choose a :doc:`read-only view <querying>` when membership in a filtered
-result matters. Python keeps matching keys and values together. It waits
+result matters. Choose ``cache.key_view(predicate)`` for membership alone or
+``cache.view(predicate)`` for keys and values. Each waits
 for both subscriptions, a complete query and reconciliation before
 publishing the initial result. Reads are local. Losing event coverage
 withdraws the result until recovery succeeds.
@@ -31,8 +32,10 @@ caches can fetch values for keys on demand. Maintaining values enables
 local filtering and indexing. In Java, an index requested through a
 value-caching continuous query cache can also affect the backing cache.
 Some configurations allow writes through an untransformed view. Python's
-``CacheView`` always caches values, has no local index API and stays
-read-only. A Python ``cache.add_index()`` request targets the server.
+``KeyView`` and ``CacheView`` are read-only and have no local index API.
+A Python ``cache.add_index()`` request targets the server. Fetch values
+explicitly from the backing cache if a key view is insufficient. Membership
+may change between a local check and a remote read.
 
 The JavaScript client supports independently closable typed and encoded
 readers. Python uses that same lifetime model with Python's existing
@@ -70,22 +73,6 @@ The following options are design proposals. They introduce no public
 methods in this release. Each must retain typed key identity, explicit
 resource limits and the existing recovery rules. Each can be reviewed
 and tested separately.
-
-Keys only
-~~~~~~~~~
-
-Keep only serialized keys in the published result. Count their bytes
-and entries, including during replacement. Membership, size and key
-snapshots stay local. A value read would explicitly query the backing
-cache with both the key and predicate, since a key can leave the result
-between reads. Distinguish a missing row from a present null. Never
-fill a hidden value cache. Test predicate exit during loading, a
-concurrent delete during a read, truncation and recovery.
-
-Both protocols have filtered key queries and lite event subscriptions.
-They can support this mode without a new message. Use key-only queries
-for repairs too. A full subscriber sharing an event route may still cause
-the server to send value bytes.
 
 Projection
 ~~~~~~~~~~
