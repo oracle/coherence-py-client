@@ -102,7 +102,7 @@ def _validate_predicate(node: f.Filter, memo: dict[int, object] | None = None, a
 
 
 class ViewCapacityError(BufferError):
-    """The matching result cannot fit in the view. Retrying would not restore completeness."""
+    """A view, local subscription or local index exceeded its capacity."""
 
 
 # Complete entries retain their decoded values. Projected rows retain only a
@@ -203,10 +203,13 @@ class RepairQuery(Generic[K, V]):
         result = self._project(entry.value)
         if isawaitable(result):
             result = await result
+        return self.projection_frame(result)
+
+    def projection_frame(self, result: object) -> bytes | None:
+        # Index lookup must use the same encoding and validation as publication.
         if result is None:
             return None
         frame = self._serializer.serialize(result)
-        # Validate before publication. A later get or snapshot decodes its own copy.
         decoded: object = self._serializer.deserialize(frame)
         if type(decoded) is not type(result):
             raise TypeError("Projected value changed type during serialization")
