@@ -172,7 +172,8 @@ class NamedTopic(Generic[V]):
             del self._owner.handles[self.name]
         for stream in self._opening:
             stream.close()
-        for child in list(self._children):
+        # The close callback removes the child from this set.
+        for child in self._children.copy():
             child._stream.close()
 
     @asynccontextmanager
@@ -212,8 +213,12 @@ class NamedTopic(Generic[V]):
 
     async def release(self) -> None:
         """Close local proxies and their children without destroying the topic."""
-        async with asyncio.timeout(timeout(self._session)), self._owner.lock:
-            self._stream.close()
+        async with asyncio.timeout(timeout(self._session)):
+            await self._owner.lock.acquire()
+            try:
+                self._stream.close()
+            finally:
+                self._owner.lock.release()
 
     async def destroy(self) -> None:
         """Destroy the named topic for all clients and await the terminal response."""

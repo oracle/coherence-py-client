@@ -12,7 +12,7 @@ import pytest_asyncio
 from google.protobuf.empty_pb2 import Empty
 from google.protobuf.wrappers_pb2 import Int32Value
 
-from coherence import NamedTopic, Options, Publisher, Session, TopicPosition
+from coherence import NamedTopic, Options, Publisher, Session, TopicPosition, request_timeout
 from coherence import topic_service_messages_v1_pb2 as pb
 from coherence._messaging import RemoteError, pack, unpack
 from coherence.common_messages_v1_pb2 import Complete, ErrorMessage
@@ -80,9 +80,13 @@ def item(offset: int) -> pb.PublishedValueStatus:
 
 def test_partial_and_full_publish() -> None:
     full = _acknowledge(pb.PublishResult(channel=1, status=pb.TopicFull), 1, 1)
-    assert full.topic_full and not full.successful and full.accepted_count == 0
+    assert full.topic_full
+    assert not full.successful
+    assert full.accepted_count == 0
     result = _acknowledge(pb.PublishResult(channel=1, acceptedCount=1, valueStatus=[item(9)]), 1, 2)
-    assert not result.successful and result.accepted_count == 1 and result.submitted_count == 2
+    assert not result.successful
+    assert result.accepted_count == 1
+    assert result.submitted_count == 2
     assert result.statuses[0].position == TopicPosition(2**53 + 1, 9)
 
 
@@ -116,20 +120,25 @@ async def test_publication_order_and_close(topic: NamedTopic[str]) -> None:
     first = asyncio.create_task(pub.publish_many(["one", "two"]))
     key, body = await wire.request("Publish", 7)
     message = unpack(body, pb.PublishRequest())
-    assert message.channel == 1 and len(message.values) == 2
+    assert message.channel == 1
+    assert len(message.values) == 2
     closing = asyncio.create_task(pub.close())
     await asyncio.sleep(0)
-    assert wire.sent.empty() and not closing.done()
+    assert wire.sent.empty()
+    assert not closing.done()
     error = pb.PublishedValueStatus(error=ErrorMessage(message="rejected"))
     wire.answer(key, 7, pb.PublishResult(channel=1, status=pb.TopicFull, acceptedCount=2, valueStatus=[item(2), error]))
     result = await first
-    assert not result.successful and result.topic_full
+    assert not result.successful
+    assert result.topic_full
     assert result.statuses[1].error == "rejected"
     destroy, body = await wire.request("DestroyPublisher")
     assert unpack(body, Int32Value()).value == 7
     wire.answer(destroy, 0, Empty())
     await closing
-    assert pub.closed and topic.active and wire.cancelled
+    assert pub.closed
+    assert topic.active
+    assert wire.cancelled
     with pytest.raises(RuntimeError):
         await pub.publish("late")
 
@@ -152,7 +161,29 @@ async def test_cancelled_publish_and_real_error(topic: NamedTopic[str]) -> None:
         await failed
     assert wire.sent.empty()
     await topic.release()
-    assert pub.closed and not topic.active
+    assert pub.closed
+    assert not topic.active
+
+
+@pytest.mark.asyncio
+async def test_release_waits_within_deadline(topic: NamedTopic[str]) -> None:
+    wire = TopicWire()
+    pub = await publisher(topic, wire)
+    async with topic._owner.lock:
+        async with request_timeout(0.02):
+            with pytest.raises(TimeoutError):
+                await topic.release()
+        assert topic._owner.lock.locked()
+    assert topic.active
+    assert not pub.closed
+    pending = asyncio.create_task(pub.publish("still active"))
+    key, _ = await wire.request("Publish", 7)
+    wire.answer(key, 7, pb.PublishResult(channel=1, acceptedCount=1, valueStatus=[item(0)]))
+    assert (await pending).successful
+    await topic.release()
+    assert pub.closed
+    assert topic.released
+    assert not topic._owner.lock.locked()
 
 
 @pytest.mark.asyncio
@@ -179,7 +210,9 @@ async def test_topic_destroy_event_does_not_complete_request(topic: NamedTopic[s
     event = pb.NamedTopicEvent(type=pb.TopicDestroyed)
     wire.respond(0, message=pack(pb.TopicServiceResponse(proxyId=3, type=pb.Event, message=pack(event))))
     await asyncio.sleep(0)
-    assert pub.closed and topic.destroyed and not destroying.done()
+    assert pub.closed
+    assert topic.destroyed
+    assert not destroying.done()
     wire.respond(key, error=ErrorMessage(message="late failure"))
     with pytest.raises(RemoteError, match="late failure"):
         await destroying
