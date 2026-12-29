@@ -1,0 +1,116 @@
+..
+   Copyright (c) 2026, Oracle and/or its affiliates.
+   Licensed under the Universal Permissive License v 1.0 as shown at
+   https://oss.oracle.com/licenses/upl.
+
+Queue, deque and topic interoperability
+=======================================
+
+The Python client has **no public messaging API**. A test-only client exchanged
+strings with a native Java peer to determine which services could support one.
+JSON is the initial target for interoperability with Go. POF strings also worked
+with Java when the session explicitly selected POF.
+
+Service availability
+--------------------
+
+These results apply to the indicated Coherence CE builds, using the default
+scope and a plaintext loopback connection. Each positive cell covers both
+JSON and POF strings. A successful cache connection alone cannot establish
+messaging support.
+
+.. list-table::
+   :header-rows: 1
+
+   * - CE build
+     - QueueService v1
+     - TopicService v1
+   * - 14.1.2-0-10
+     - FIFO, deque, paged queue
+     - Init rejected (FAILED_PRECONDITION)
+   * - 15.1.1-0-6
+     - FIFO, deque, paged queue
+     - Publish, receive, commit
+   * - 26.1.0-0-0
+     - FIFO, deque, paged queue
+     - Publish, receive, commit
+   * - 26.10
+     - FIFO, deque, paged queue
+     - Publish, receive, commit
+   * - 27.01-SNAPSHOT build 78
+     - FIFO, deque, paged queue
+     - Publish, receive, commit
+
+The probe opens a separate bidirectional ``ProxyService.subChannel`` for each
+service on a live v1 cache session's channel. Its first request names either
+``QueueService`` or ``TopicService`` and carries the session scope and format.
+Both requested and minimum protocol versions are 1. The probe checks the
+negotiated version and correlates each result and terminal ``Complete`` or
+``Error`` by request ID. An unsolicited lifecycle event has ID zero and
+cannot acknowledge an operation.
+
+The `Go client at 83d7df8 <https://github.com/oracle/coherence-go-client/tree/83d7df8de1c5fbbc80bb886bad06299b63e00301/coherence>`_
+provides JSON queues, deques, publishers and subscribers over v1. A separate
+JSON check on build 78 exchanged items in both directions with that client
+for all three queue kinds and a single topic channel. The
+`JavaScript client at 6a5ce2f <https://github.com/oracle/coherence-js-client/tree/6a5ce2f16e058e55bfc37e1307b922878c5740a5/src>`_
+uses the v0 cache service and has no equivalent messaging API. There is no
+v0 messaging fallback. An unsupported service or format must fail explicitly.
+A POF session must never switch to JSON to obtain a handle.
+
+What the Java peer checks
+-------------------------
+
+* **Queue ordering and absence.** Python offers two values and Java removes
+  them in order, then Java offers two and Python removes them. The deque
+  case exercises both ends. Empty polls and peeks check the wire presence
+  flag. Requesting a deque over an existing FIFO produces an error and
+  the original FIFO remains usable.
+* **Stream lifetime.** After an acknowledged offer, the probe cancels the
+  queue stream and reopens it. A fresh ensure by name finds the item once
+  and the next poll is empty. This exercises a known outcome. An interrupted
+  offer with an unknown outcome could already have changed the queue.
+* **Topic acknowledgements.** A durable group exists before publication.
+  Python checks the accepted count and both individual positions of a batch
+  on channel zero. Java checks the values and positions in order and commits.
+  In the other direction Python uses a simple subscriber with
+  ``completeOnEmpty``, checks the positions reported by Java, and commits
+  each channel and position. Java confirms zero remaining messages for
+  that group. This establishes order within one channel only.
+* **Cleanup.** The probe destroys queues, closes publisher and subscriber
+  proxies by ID, and destroys topics by name. A cache used before the probe
+  still returns its original value, including after failed topic negotiation.
+
+The probe reads messaging descriptors from the Java release under test.
+This establishes what each server can do. A shipping client will also need
+to check one set of generated bindings against multiple server versions.
+
+Proposed increments and acceptance tests
+----------------------------------------
+
+1. **Service negotiation and dispatch.** Generate the bindings and open
+   service streams on demand. Test v0 and unsupported service rejection,
+   scope and TLS propagation, concurrent requests, deadlines, cancellation
+   and late responses. Fail outstanding calls when their stream closes.
+   After reconnect, negotiate again and reject stale IDs. Check that
+   unrelated streams remain usable and session close retires all handles.
+2. **FIFO and paged queues.** Add JSON offer, peek, poll and size. Repeat
+   the Java exchange with empty, false, zero and rejected offers. Define
+   null handling explicitly. Test local release separately from remote
+   destruction and same-name recreation. Interrupt an offer and a destructive
+   poll before the reply and surface uncertainty without automatic replay.
+3. **Deque ends.** Extend the ordering checks to mixed head and tail
+   operations from two clients. Check empty reads, wrong-kind opens and
+   cancellation during a poll. Verify the surviving handle after peer release.
+4. **Topic publishers.** Test channel selection and ordering per channel,
+   partial acceptance, capacity limits and per-value errors. Close a
+   publisher with work outstanding and check the topic and sibling handles.
+   Loss of a publish reply must not trigger a blind retry.
+5. **Subscribers and groups.** Cover empty and blocking receives, cancellation,
+   heartbeats, ownership transfer, rejected commits and resumption from a
+   committed position. Verify redelivery of uncommitted messages. Keep
+   subscriber close, group deletion and topic destruction distinct.
+6. **Opt-in POF.** Repeat the exchanges with registered types, schema
+   evolution and unknown types. Check malformed values and conversion
+   failures against Java before advertising POF support. Keep the server's
+   serialization policy intact.

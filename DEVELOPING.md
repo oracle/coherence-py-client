@@ -165,6 +165,24 @@ When updating the live fixture pin, review the upstream code and update
 `TCK_REVISION` in `.github/workflows/validate.yml` and the link above.
 The live harness must carry the same S1 manifest as the offline tests.
 
+### Messaging interoperability
+
+The same script runs a separate [v1 messaging probe](docs/messaging.rst)
+once per gRPC release on Python 3.13. To run only this probe from the project
+root, reuse the TCK fixtures directory and a Maven classpath file for the
+chosen release.
+
+```sh
+PYTHONPATH=src:. poetry run python -m tests.messaging /path/to/grpc-client-tck/fixtures /path/to/classpath
+```
+
+The probe reuses the S2 launcher with a fresh proxy and storage member.
+`tests/fixtures/messaging/MessagingPeer.java` selects the shipped cache
+configuration for messaging and exports that release's protobuf descriptors.
+The Python test loads them in its own process. No extra generated modules or
+Go installation are required. Look for `verified messaging` lines for JSON
+and POF. On 14.1.2, `unavailable` confirms the expected TopicService rejection.
+
 ### Filtered repair queries
 
 The internal `coherence._repair.RepairQuery` is the backing query for a

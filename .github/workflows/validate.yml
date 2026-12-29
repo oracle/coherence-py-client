@@ -92,8 +92,9 @@ jobs:
             echo "- S1 $(jq -r .revision "$manifest") · SHA-256 $(sha256sum "$manifest" | cut -d' ' -f1)"
             if [[ "$RUN_LIVE_FIXTURES" == true ]]; then
               echo "- S2/S3 and independent Python S4 · $TCK_REVISION · split-member v0/v1, JSON/POF, plaintext"
+              echo "- QueueService and TopicService negotiation · v1, JSON/POF strings, Java peer"
             else
-              echo "- S2/S3 and independent Python S4 skipped here because the split-member fixtures run once per CE version on Python 3.13."
+              echo "- S2/S3, independent Python S4 and messaging skipped here because the split-member fixtures run once per CE version on Python 3.13."
             fi
             if [[ "$HAS_HNSW" != true ]]; then
               echo "- Skipping vector search because this release has no HNSW module."
@@ -118,7 +119,7 @@ jobs:
           sparse-checkout: prj/test/functional/grpc-client-tck
           persist-credentials: false
 
-      - name: Run S2 conversion, S3 recovery and independent Python S4 checks
+      - name: Run S2 conversion, S3 recovery, independent Python S4 and messaging checks
         if: env.RUN_LIVE_FIXTURES == 'true'
         timeout-minutes: 10
         run: |
