@@ -1,16 +1,18 @@
-# Copyright (c) 2022, 2024, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
 from __future__ import annotations
 
 from abc import ABC
+from dataclasses import dataclass
 from decimal import Decimal
 from enum import Enum, IntEnum
 from typing import Any, Dict, Generic, List, Optional, TypeVar, Union
 
 from typing_extensions import TypeAlias
 
+from ._pof import UnsupportedType
 from .comparator import Comparator, InverseComparator, SafeComparator
 from .extractor import ExtractorExpression, Extractors, ValueExtractor
 from .filter import Filter
@@ -506,18 +508,51 @@ class RecordType(Enum):
     """Produce an object that contains the actual cost of the query execution."""
 
 
-# TODO IMPROVE
+@dataclass(frozen=True, slots=True)
+class IndexLookupRecord:
+    """Extractor and optional server index description for one lookup."""
+
+    extractor: str
+    index: str | None
+    ordered: bool
+
+
+@dataclass(frozen=True, slots=True)
+class QueryStep:
+    """One query operation, including its index lookups and nested operations."""
+
+    filter: str
+    efficiency: int
+    key_set_size_pre: int
+    key_set_size_post: int
+    duration_millis: int
+    index_lookup_records: tuple[IndexLookupRecord, ...]
+    sub_steps: tuple[QueryStep, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class QueryPartial:
+    """Steps covering a set of partitions. A partial can span several members."""
+
+    partition_count: int
+    partitions: frozenset[int]
+    steps: tuple[QueryStep, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class QueryRecord:
+    """Native POF query plan. Only TRACE reports actual candidate counts."""
+
+    type: RecordType
+    results: tuple[QueryPartial, ...]
+
+
 @proxy("aggregator.QueryRecorder")
-class QueryRecorder(EntryAggregator[Any]):
-    """This aggregator is used to produce an object that contains an estimated or actual cost of the query execution
-    for a given :class:`coherence.filter.Filter`.
+class QueryRecorder(EntryAggregator[QueryRecord | dict[str, Any]]):
+    """Record a filtered query's estimated cost (EXPLAIN) or execution (TRACE).
 
-    For example, the following code will print a *QueryRecord*,
-    containing the estimated query cost and corresponding execution steps::
-
-        agent  = QueryRecorder(RecordType.EXPLAIN);
-        record = cache.aggregate(someFilter, agent);
-        print(json.dumps(record));
+    POF sessions return a QueryRecord. JSON sessions return the existing
+    dictionary representation.
     """
 
     EXPLAIN: str = "EXPLAIN"
@@ -534,6 +569,12 @@ class QueryRecorder(EntryAggregator[Any]):
         """
         super().__init__()
         self.type = QueryRecorder.get_type(query_type)
+
+    def _record_type(self) -> RecordType:
+        for mode in RecordType:
+            if self.type == {"enum": mode.name}:
+                return mode
+        raise UnsupportedType("Expected a POF QueryRecorder with EXPLAIN or TRACE")
 
     @classmethod
     def get_type(cls, query_type: RecordType) -> dict[str, str]:
@@ -696,17 +737,8 @@ class Aggregators:
         return ScriptAggregator(language, script_name, characteristics, *args)
 
     @staticmethod
-    def record(query_type: RecordType = RecordType.EXPLAIN) -> EntryAggregator[Any]:
-        """
-        Returns a new :class:`coherence.aggregator.QueryRecorder` aggregator which may be used is used to produce an
-        object that contains an estimated or actual cost of the query execution for a given
-        :class:`coherence.filter.Filter`.
-
-        :param query_type: the :class:`coherence.aggregator.RecordType`
-        :return: a new :class:`coherence.aggregator.QueryRecorder` aggregator which may be used is used to produce an
-         object that contains an estimated or actual cost of the query execution for a given
-         :class:`coherence.filter.Filter`.
-        """
+    def record(query_type: RecordType = RecordType.EXPLAIN) -> QueryRecorder:
+        """Request a query plan using the session format and a server-side filter."""
         return QueryRecorder(query_type)
 
     @staticmethod

@@ -133,6 +133,23 @@ QueryRecorder
 
     .. automethod:: __init__
 
+Query plans
+-----------
+.. autoclass:: coherence.aggregator.RecordType
+    :members:
+
+.. autoclass:: coherence.aggregator.QueryRecord
+    :members:
+
+.. autoclass:: coherence.aggregator.QueryPartial
+    :members:
+
+.. autoclass:: coherence.aggregator.QueryStep
+    :members:
+
+.. autoclass:: coherence.aggregator.IndexLookupRecord
+    :members:
+
 ReducerAggregator
 -----------------
 .. autoclass:: coherence.aggregator.ReducerAggregator

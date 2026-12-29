@@ -27,7 +27,7 @@ def has_sorted_results(deps: str) -> bool:
 
 async def comparator_controls(session: Session, recorder: Session, service: str, fixed: bool) -> None:
     cache = await session.get_cache(f"{service}-{uuid4().hex}")
-    # The JSON client can decode QueryRecorder plans for the same cache when the index is added via POF.
+    # Record a second, independent JSON plan when exercising a native POF cache.
     observer = cache if session is recorder else await recorder.get_map(cache.name)
     identity = Extractors.identity()
     always = Filters.always()

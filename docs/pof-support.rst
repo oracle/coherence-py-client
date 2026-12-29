@@ -152,11 +152,12 @@ and duplicate values, null placement and Account ordering with ties.
 The suite also starts a separate cluster with two storage members. Both
 members must agree on the primary, backup and ownership version of every
 partition before the first query. Java checks that each member owns five
-of the ten test keys. A JSON observer runs QueryRecorder ``EXPLAIN`` and
-``TRACE`` against the same cache while the original JSON or POF client
-adds the index, updates one key on each owner and removes the index.
-The tests compare the actual candidate counts with the keys returned
-by the client. They cover settled ownership and require it to stay unchanged.
+of the ten test keys. The suite checks query plans before and after
+index creation, after updates on each owner and after removal. For POF it
+compares each partial result with an independent JSON observer on the same
+cache, matching partition masks, steps, indexes and candidate counts.
+Durations and reported memory usage can vary between requests. The tests
+also check the actual result keys and require ownership to stay unchanged.
 
 A separate transfer test starts with one owner. JSON and POF clients issue
 equality and range queries against an ordered balance index while a second
@@ -178,6 +179,59 @@ containing the Coherence classpath.
 .. code-block:: bash
 
     PYTHONPATH=src:. python tests/scripts/pof-interop.py "$FIXTURES" "$CLASSPATH_FILE" --transfer-only --strict-index
+
+Recording a query
+-----------------
+
+Both protocols support standalone ``Aggregators.record()`` with a POF filter.
+Use ``RecordType.EXPLAIN`` (the default) for the server's estimate and
+``RecordType.TRACE`` to measure how many candidates each step retains.
+A POF session returns an immutable ``QueryRecord``. A JSON session continues
+to return a dictionary. No observer session is needed in application code.
+
+.. code-block:: python
+
+    from coherence import Aggregators, Filters
+    from coherence.aggregator import QueryRecord, RecordType
+    from coherence.pof import Int64
+
+    predicate = Filters.greater("balance", Int64(42))
+    report = await cache.aggregate(Aggregators.record(RecordType.TRACE), filter=predicate)
+    assert isinstance(report, QueryRecord)
+    for partial in report.results:
+        for step in partial.steps:
+            print(step.filter, step.key_set_size_pre, step.key_set_size_post)
+            for lookup in step.index_lookup_records:
+                print(lookup.extractor, lookup.index, lookup.ordered)
+
+A partial covers the partition IDs in ``partial.partitions``. Several members
+can contribute to the same partial. Each step retains its nested
+``sub_steps``, efficiency, duration in milliseconds and lookup descriptions.
+Java can report -1 for an unavailable measurement. An absent index has
+``index=None``. A lookup can be followed by a scan of its remaining candidates.
+Keep those counts separate to avoid counting the same entries twice.
+Use ``keys`` or ``entries`` separately to obtain the matching rows.
+
+The client accepts the built-in version-zero Java records from
+``RecorderFixtures.java``, including empty, full, gap and bitset partition
+masks. Partials must have consistent, disjoint masks with at most 100,000
+partitions in the service. Malformed reports and replies for the wrong
+mode raise a POF error. Explicit key sets and embedding a recorder in
+another aggregator are unsupported.
+
+Related Java controls
+~~~~~~~~~~~~~~~~~~~~~
+
+* Java ``LimitFilter`` (type 78) carries page state and anchors. Python's
+  ``by_page=True`` uses the proxy's unfiltered paging protocol. There is
+  no binding for page-number or anchor-based filtered queries.
+* Java ``PartitionedFilter`` (type 202) selects an explicit partition set.
+  Python reads partition masks in diagnostics only. Use ``associated_with``
+  for the partition of one anchor key or ``for_keys`` for explicit keys
+  in an ordinary query. Neither selector is supported for recording.
+* Portable processor and aggregator results are limited to the mapped
+  controls in the support table. The client rejects unsupported builders
+  before dispatch. It does not retry with JSON or load classes from the wire.
 
 Result and control limits
 -------------------------
@@ -268,9 +322,9 @@ Result and control limits
   ``MapEventFilter`` is for subscriptions. In a continuous view the predicate
   is the underlying membership condition. The view constructs both event
   masks and owns its subscriptions.
-* Unsupported extensions include query recording (Java query plans), scripts,
-  arbitrary method invocation and the optional HNSW module. Existing JSON
-  support remains subject to server aliases and policy.
+* Unsupported extensions include scripts, arbitrary method invocation
+  and the optional HNSW module. Existing JSON support remains subject to
+  server aliases and policy.
 
 Vector search
 -------------

@@ -7,7 +7,7 @@
 from typing import Any, Sequence
 
 from coherence import Aggregators, NamedMap
-from coherence.aggregator import RecordType
+from coherence.aggregator import QueryRecord, QueryStep, RecordType
 from coherence.filter import Filter
 
 
@@ -63,6 +63,58 @@ def assert_index_plan(
         assert after - scanned + scan_matches == matched, (matched, plan)
 
 
+def _step_shape(step: QueryStep) -> dict[str, Any]:
+    return {
+        "filter": step.filter,
+        "efficiency": step.efficiency,
+        "keySetSizePre": step.key_set_size_pre,
+        "keySetSizePost": step.key_set_size_post,
+        "indexLookupRecords": [
+            {"extractor": item.extractor, "ordered": item.ordered, "index": item.index}
+            for item in step.index_lookup_records
+        ],
+        "subSteps": [_step_shape(child) for child in step.sub_steps],
+    }
+
+
+def _signature(step: dict[str, Any]) -> tuple[Any, ...]:
+    # Duration and index footprint can change between the two independent requests.
+    indexes = sorted(
+        (r["extractor"], r["ordered"], (r.get("index") or "").partition(":")[0]) for r in step["indexLookupRecords"]
+    )
+    return (
+        step["filter"],
+        step["efficiency"],
+        step["keySetSizePre"],
+        step["keySetSizePost"],
+        indexes,
+        [_signature(s) for s in step["subSteps"]],
+    )
+
+
+def compare_plans(native: QueryRecord, observer: dict[str, Any]) -> dict[str, Any]:
+    """Match every partial by its partition mask, independent of member arrival order."""
+    assert native.type.name == observer["type"]["enum"]
+    expected = {}
+    for part in observer["results"]:
+        mask = part["partitionSet"]
+        assert mask["partitionCount"] == 257
+        partitions = frozenset(i for i in range(257) if mask["bits"][i // 64] & (1 << (i % 64)))
+        assert partitions and partitions not in expected
+        expected[partitions] = [_signature(s) for s in part["steps"]]
+    covered: set[int] = set()
+    rows = []
+    for result in native.results:
+        assert result.partition_count == 257 and covered.isdisjoint(result.partitions)
+        covered.update(result.partitions)
+        steps = [_step_shape(s) for s in result.steps]
+        assert result.partitions in expected, (native, observer)
+        assert expected.pop(result.partitions) == [_signature(s) for s in steps], (native, observer)
+        rows.append({"steps": steps})
+    assert not expected and covered == set(range(257))
+    return {"type": {"enum": native.type.name}, "results": rows}
+
+
 async def verify_index(
     cache: NamedMap[Any, Any],
     observer: NamedMap[Any, Any],
@@ -80,10 +132,17 @@ async def verify_index(
     total = await cache.size()
     assert 0 < len(keys) < total
     residual = (len(residual_keys), len(residual_keys.intersection(keys)))
+    selected = predicate if client_predicate is None else client_predicate
     for kind in (RecordType.EXPLAIN, RecordType.TRACE):
         plan = await observer.aggregate(Aggregators.record(kind), filter=predicate)
         assert isinstance(plan, dict), plan
         assert_index_plan(plan, property_name, ordered, kind, total, len(keys), residual=residual)
-    # POF numeric operands retain their explicit width on the original client.
-    selected = predicate if client_predicate is None else client_predicate
+        if cache.session.format == "pof":
+            native = await cache.aggregate(Aggregators.record(kind), filter=selected)
+            assert isinstance(native, QueryRecord)
+            projected = compare_plans(native, plan)
+            assert_index_plan(projected, property_name, ordered, kind, total, len(keys), residual=residual)
+    # A diagnostic is independent of the actual query and its result keys.
     assert sorted([key async for key in await cache.keys(selected)]) == sorted(keys)
+    if cache.session.format == "pof":
+        print(f"verified native plans on v{cache.session._protocol_version} to {cache.name.split('-')[0]} {ordered=}")

@@ -25,6 +25,7 @@ def test_java_aggregations() -> None:
     serializer = PofSerializer()
     a, b = factories(serializer)
     controls = {
+        "record": A.record(),
         "min": A.min(identity),
         "max": A.max(identity),
         "sum": A.sum(identity),
@@ -52,7 +53,7 @@ def test_java_aggregations() -> None:
         "emptyDistinct": [],
         "emptyReduce": {},
     }
-    assert set(controls) | set(results) | {"record"} == frames.keys()
+    assert set(controls) | set(results) == frames.keys()
     with localcontext() as ctx:
         ctx.prec = 3
         for name, expected in results.items():
