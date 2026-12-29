@@ -14,6 +14,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from coherence.event import MapEventType
+from tests.conformance.overlap import _gap_writes
 from tests.conformance.peer import Peer, dispatch, serve
 from tests.conformance.subscription import Evidence, Subscription
 from tests.conformance.values import Failure, decode, encode, entries
@@ -152,3 +154,33 @@ async def test_invalid_mutation_never_dispatches() -> None:
         assert result["error"]["code"] == "INVALID_REQUEST"
     instance.direct.contains_key.assert_not_called()
     instance.direct.put.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("duplicate", [False, True])
+async def test_gap_writes_require_both_callbacks_before_reconnect(duplicate: bool) -> None:
+    peer = AsyncMock()
+    removed = asyncio.Event()
+    deletion = SimpleNamespace(key="b", type=MapEventType.ENTRY_DELETED, old=22, new=None)
+    update = SimpleNamespace(key="k", type=MapEventType.ENTRY_UPDATED, old=31, new=15)
+
+    async def remove(key: str) -> None:
+        # Deliver the delete first and hold the update past both write responses.
+        peer.add_map_listener.await_args.args[0]._emitter.emit("delete", deletion)
+        removed.set()
+
+    peer.remove.side_effect = remove
+    async with asyncio.timeout(2):
+        pending = asyncio.create_task(_gap_writes(peer, int))
+        await removed.wait()
+        witness = peer.add_map_listener.await_args.args[0]
+        assert not pending.done()
+        peer.remove_map_listener.assert_not_awaited()
+        if duplicate:
+            witness._emitter.emit("delete", deletion)
+            with pytest.raises(AssertionError):
+                await pending
+        else:
+            witness._emitter.emit("update", update)
+            await pending
+        peer.remove_map_listener.assert_awaited_once_with(witness)
