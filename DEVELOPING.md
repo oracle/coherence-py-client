@@ -178,10 +178,14 @@ PYTHONPATH=src:. poetry run python -m tests.messaging /path/to/grpc-client-tck/f
 
 The probe reuses the S2 launcher with a fresh proxy and storage member.
 `tests/fixtures/messaging/MessagingPeer.java` selects the shipped cache
-configuration for messaging and exports that release's protobuf descriptors.
-The Python test loads them in its own process. No extra generated modules or
-Go installation are required. Look for `verified messaging` lines for JSON
+configuration for messaging. The Python test uses the same fixed queue and
+topic bindings on every release. No Go installation is required. Look for `verified messaging` lines for JSON
 and POF. On 14.1.2, `unavailable` confirms the expected TopicService rejection.
+
+The queue and topic proto files come from the published CE 27.01 build 78
+coherence-grpc JAR. Use `poetry run make generate-messaging` to rebuild just
+these bindings from the checked-in schemas. The normal `generate-proto`
+target also refreshes both schemas from the selected Coherence revision.
 
 ### Filtered repair queries
 
