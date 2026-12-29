@@ -70,6 +70,7 @@ from .proxy_service_v1_pb2_grpc import ProxyServiceStub
 from .queue import NamedDeque, NamedQueue, _Queues
 from .serialization import Serializer, SerializerRegistry, _FrameSerializer
 from .services_pb2_grpc import NamedCacheServiceStub
+from .topic import NamedTopic, _Topics
 from .util import (
     Dispatcher,
     PagingDispatcher,
@@ -2193,6 +2194,7 @@ class Session:
         self._handshake = _Handshake(self)
         self._messaging = Messaging(self)
         self._queues = _Queues(self)
+        self._topics = _Topics(self)
 
         self._emitter: EventEmitter = EventEmitter()
         self._state_change: Task[None] | None = None
@@ -2328,6 +2330,10 @@ class Session:
     async def get_paged_queue(self, name: str) -> NamedQueue[V]:
         """Return a shared JSON paged queue on a v1 session."""
         return await self._queues.get(name, queue_pb.PagedQueue)
+
+    async def get_topic(self, name: str) -> NamedTopic[V]:
+        """Open a named topic on a v1 JSON session with TopicService support."""
+        return await self._topics.get(name)
 
     async def get_deque(self, name: str) -> NamedDeque[V]:
         """Return a shared JSON double-ended queue on a v1 session."""

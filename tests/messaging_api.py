@@ -8,7 +8,7 @@ import asyncio
 from typing import Any
 from uuid import uuid4
 
-from coherence import NamedDeque, NamedQueue, Options, Session
+from coherence import NamedDeque, NamedQueue, NamedTopic, Options, Session
 
 
 async def witness(java: Any, op: str, name: str) -> str:
@@ -97,3 +97,32 @@ async def check_deque(session: Session, java: Any) -> None:
     finally:
         await peer.close()
     print("verified public Deque", session.format)
+
+
+async def check_publishers(session: Session, java: Any) -> None:
+    name = "publish-" + uuid4().hex
+    topic: NamedTopic[str] = await session.get_topic(name)
+    assert topic is await session.get_topic(name)
+    assert await witness(java, "group", name) == "ready"
+    first = await topic.create_publisher()
+    second = await topic.create_publisher()
+    assert first is not second and first.channel_count > 0
+    result = await first.publish_many(["first", "second"])
+    assert result.successful and result.channel == 0 and result.accepted_count == 2
+    positions = [f"{row.position.page}/{row.position.offset}" for row in result.statuses if row.position]
+    assert len(set(positions)) == 2
+    assert (await witness(java, "consume", name)).split() == positions
+    await first.close()
+    await first.close()
+    assert first.closed and not second.closed
+    assert (await second.publish("sibling", channel=second.channel_count - 1)).successful
+    await topic.release()
+    assert topic.released and second.closed
+    other: NamedTopic[str] = await session.get_topic(name)
+    publisher = await other.create_publisher()
+    await other.destroy()
+    assert other.destroyed and publisher.closed
+    fresh: NamedTopic[str] = await session.get_topic(name)
+    assert fresh.active and fresh is not other
+    await fresh.destroy()
+    print("verified public Publisher", session.format)
