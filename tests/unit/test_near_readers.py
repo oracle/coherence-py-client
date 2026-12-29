@@ -31,7 +31,9 @@ async def parent(request: Any) -> AsyncIterator[Any]:
         yield cache
     finally:
         await cache.release()
-        assert not manager._filter_map and not manager._gap_handlers and not cache._readers.active
+        assert not manager._filter_map
+        assert not manager._gap_handlers
+        assert not cache._readers.active
 
 
 async def test_separate_limits_and_subscriptions(parent: Any) -> None:
@@ -54,19 +56,25 @@ async def test_separate_limits_and_subscriptions(parent: Any) -> None:
         for key in ("a", "b"):
             assert await second.get(key) == {"items": [key]}
         assert await first.get("b") == {"items": ["b"]}
-        assert first.stats.size == 1 and second.stats.size == 2
+        assert first.stats.size == 1
+        assert second.stats.size == 2
         assert await parent.get("a") == {"items": ["a"]}
         assert parent._get_remote.await_count == 5
     await first.close()
-    assert first.closed and first.stats.size == 0 and first.stats.hits == 1
-    assert not second.closed and second.stats.size == 2
+    assert first.closed
+    assert first.stats.size == 0
+    assert first.stats.hits == 1
+    assert not second.closed
+    assert second.stats.size == 2
     manager._send.assert_awaited_once()
     await notify(parent, "a")
     assert second.stats.size == second.stats.invalidations == 1
     with pytest.raises(RuntimeError, match="closed"):
         await first.get("a")
     await asyncio.gather(second.close(), second.close())
-    assert manager._send.await_count == 2 and not manager._filter_map and not manager._gap_handlers
+    assert manager._send.await_count == 2
+    assert not manager._filter_map
+    assert not manager._gap_handlers
     assert parent.active
 
 
@@ -89,7 +97,8 @@ async def test_shared_downgrade_bypasses_until_ack(parent: Any) -> None:
     try:
         parent._get_remote.return_value = "during"
         assert await reader.get("a") == "during"
-        assert reader.stats.bypasses == 1 and reader.stats.size == 0
+        assert reader.stats.bypasses == 1
+        assert reader.stats.size == 0
     finally:
         resume.set()
         await transition
@@ -133,14 +142,17 @@ async def test_readers_opened_during_overlapping_writes(parent: Any) -> None:
         await first
     assert await reader.get("a") == await reader.get("b") == await late.get("a") == "old"
     assert (reader.stats.bypasses, reader.stats.hits, reader.stats.invalidations) == (1, 1, 1)
-    assert late.stats.bypasses == 1 and late.stats.size == 0
+    assert late.stats.bypasses == 1
+    assert late.stats.size == 0
     second.cancel()
     with pytest.raises(asyncio.CancelledError):
         await second
     parent._get_remote.return_value = "new"
     assert await reader.get("a") == await late.get("a") == "new"
-    assert late.stats.size == 1 and reader.stats.size == 2
-    assert await late.get("d") == "new" and late.stats.bypasses == 2
+    assert late.stats.size == 1
+    assert reader.stats.size == 2
+    assert await late.get("d") == "new"
+    assert late.stats.bypasses == 2
     assert not parent._readers._joining
     subsequent.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -166,11 +178,15 @@ async def test_close_retires_owner_and_joiner_only(parent: Any) -> None:
     await first.close()
     results = await asyncio.wait_for(asyncio.gather(owner, joined, return_exceptions=True), 1)
     assert all(isinstance(r, RuntimeError) and "closed" in str(r) for r in results)
-    assert not first._pending and not first._front._active and not first._front._fills
-    assert await second.get("a") == "other" and second.stats.hits == 1
+    assert not first._pending
+    assert not first._front._active
+    assert not first._front._fills
+    assert await second.get("a") == "other"
+    assert second.stats.hits == 1
     assert parent._get_remote.await_count == 2
     await parent.release()
-    assert second.closed and second.stats.size == 0
+    assert second.closed
+    assert second.stats.size == 0
 
 
 async def test_old_bulk_result_does_not_refill_after_change(parent: Any) -> None:
@@ -191,10 +207,12 @@ async def test_old_bulk_result_does_not_refill_after_change(parent: Any) -> None
     assert await reader.get("a") == "new"
     resume.set()
     assert {e.key: e.value async for e in await task} == {"a": "old", "b": "stable"}
-    assert await reader.get("a") == "new" and await reader.get("b") == "stable"
+    assert await reader.get("a") == "new"
+    assert await reader.get("b") == "stable"
     assert reader.stats.hits == 2
     await notify(parent, "a", broken=True)
-    assert reader.stats.size == 0 and await reader.get("b") == "new"
+    assert reader.stats.size == 0
+    assert await reader.get("b") == "new"
     assert reader.stats.bypasses == 1
 
 
@@ -203,7 +221,8 @@ async def test_cancellation_and_failed_creation(parent: Any) -> None:
     manager._send.side_effect = RuntimeError("no ACK")
     with pytest.raises(RuntimeError, match="no ACK"):
         await parent.near()
-    assert not manager._filter_map and not manager._gap_handlers
+    assert not manager._filter_map
+    assert not manager._gap_handlers
     manager._send.side_effect = None
     held = asyncio.Event()
 
@@ -218,10 +237,14 @@ async def test_cancellation_and_failed_creation(parent: Any) -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert not reader.closed and reader.stats.size == 0 and not reader._front._active
+    assert not reader.closed
+    assert reader.stats.size == 0
+    assert not reader._front._active
     manager._send.side_effect = RuntimeError("failed unsubscribe")
     await reader.close()
-    assert reader.closed and not manager._filter_map and not manager._gap_handlers
+    assert reader.closed
+    assert not manager._filter_map
+    assert not manager._gap_handlers
 
 
 @pytest.mark.parametrize("client", [NamedCacheClient, NamedCacheClientV1])
@@ -243,15 +266,21 @@ async def test_framed_unknown_and_null_share_coverage_with_parent(client: Any) -
     raw._get_remote = AsyncMock(side_effect=[opaque, null, None])
     try:
         front = await raw.near(NearCacheOptions(mode="invalidate", high_units_memory=16))
-        assert await front.get("a") == opaque and await front.get("b") == null
-        assert await front.get("a") == opaque and await front.get("b") == null
-        assert front.stats.bytes == 16 and front.stats.hits == 2 and cache.near_cache_stats.size == 0
+        assert await front.get("a") == opaque
+        assert await front.get("b") == null
+        assert await front.get("a") == opaque
+        assert await front.get("b") == null
+        assert front.stats.bytes == 16
+        assert front.stats.hits == 2
+        assert cache.near_cache_stats.size == 0
         assert await cache.get("a") == "typed"
         await notify(cache, "a")
-        assert cache.near_cache_stats.size == 0 and front.stats.bytes == 6
+        assert cache.near_cache_stats.size == 0
+        assert front.stats.bytes == 6
         await front.close()
         assert len(cache._events_manager._filter_map) == 1
-        assert await cache.get("a") == "typed" and cache.near_cache_stats.misses == 2
+        assert await cache.get("a") == "typed"
+        assert cache.near_cache_stats.misses == 2
     finally:
         await cache.release()
 
@@ -271,7 +300,9 @@ async def test_cancellation_while_subscribing_and_unsubscribing(parent: Any) -> 
     opening.cancel()
     with pytest.raises(asyncio.CancelledError):
         await opening
-    assert not manager._filter_map and not parent._readers.active and not manager._gap_handlers
+    assert not manager._filter_map
+    assert not parent._readers.active
+    assert not manager._gap_handlers
     assert [c.args[1] for c in manager._send.await_args_list] == [True, False]
 
     manager._send.side_effect = None
@@ -286,13 +317,16 @@ async def test_cancellation_while_subscribing_and_unsubscribing(parent: Any) -> 
     manager._send.side_effect = hold_remove
     closing = asyncio.create_task(reader.close())
     await asyncio.wait_for(held.wait(), 1)
-    assert reader.closed and not parent._readers.active and not manager._gap_handlers
+    assert reader.closed
+    assert not parent._readers.active
+    assert not manager._gap_handlers
     closing.cancel()
     with pytest.raises(asyncio.CancelledError):
         await closing
     resume.set()
     await asyncio.wait_for(reader.close(), 1)
-    assert not manager._filter_map and manager._send.await_count == 4
+    assert not manager._filter_map
+    assert manager._send.await_count == 4
 
 
 async def test_session_shutdown_retires_pending_reader(parent: Any) -> None:
@@ -310,5 +344,19 @@ async def test_session_shutdown_retires_pending_reader(parent: Any) -> None:
     await parent.release()
     with pytest.raises(RuntimeError, match="closed"):
         await asyncio.wait_for(pending, 1)
-    assert reader.closed and reader.stats.size == 0 and not reader._pending
+    assert reader.closed
+    assert reader.stats.size == 0
+    assert not reader._pending
     await reader.close()
+
+
+async def test_caller_default_distinguishes_absence_from_mapped_null(parent: Any) -> None:
+    parent._get_remote = AsyncMock(side_effect=lambda key, default: default if key == "absent" else None)
+    async with await parent.near() as reader:
+        for default in (False, object()):
+            assert await reader.get_or_default("absent", default) is default
+            assert await reader.get_or_default("null", default) is None
+        assert reader.stats.size == 0
+        assert reader.stats.hits == 0
+        assert reader.stats.misses == 4
+        assert parent._get_remote.await_count == 4

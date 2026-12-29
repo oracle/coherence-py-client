@@ -131,14 +131,11 @@ class NearReader(Generic[K, V]):
         task = asyncio.create_task(read())
         self._pending.add(task)
         try:
-            result = await task
+            # A cancelled caller also cancels the gather. If close() cancels
+            # only our child, check the reader lifetime before taking its result.
+            await asyncio.gather(task, return_exceptions=True)
             self._check()
-            return result
-        except asyncio.CancelledError:
-            caller = asyncio.current_task()
-            if self.closed and caller and not caller.cancelling():
-                raise RuntimeError("Near reader closed") from None
-            raise
+            return task.result()
         finally:
             self._pending.discard(task)
 
@@ -149,17 +146,13 @@ class NearReader(Generic[K, V]):
     async def get_or_default(self, key: K, default_value: V | None = None) -> V | None:
         """Return the default only when the key is absent. Never cache defaults."""
         missing = cast(V, object())
-        absent = False
 
         async def fetch() -> V | None:
-            nonlocal absent
             self._check()
-            result = await self._get(key, missing)
-            absent = result is missing
-            return None if absent else result
+            return await self._get(key, missing)
 
-        value = await self._run(lambda current: self._front.read(key, current, fetch))
-        return default_value if absent else value
+        value = await self._run(lambda current: self._front.read(key, current, fetch, missing=missing))
+        return default_value if value is missing else value
 
     async def get_all(self, keys: set[K]) -> AsyncIterator[MapEntry[K, V]]:
         """Return a detached batch of present entries. Missing keys are omitted."""

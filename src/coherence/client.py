@@ -1046,19 +1046,17 @@ class _NearCacheClient(NamedCache[K, V]):
         # Invalidate mode distinguishes a present null from absence. Preserve
         # the legacy update mode's default for either result.
         missing = cast(V, object()) if near.options.mode == "invalidate" else None
-        absent = False
 
         async def fetch() -> Optional[V]:
-            nonlocal absent
             if not self.active or self._session.closed:
                 raise RuntimeError("Cache released during read")
-            value = await self._get_remote(key, missing)
-            absent = value is missing
-            return None if absent else value
+            return await self._get_remote(key, missing)
 
         async with asyncio.timeout(self._events_manager._timeout()):
-            value = await near.read(key, lambda: token is not None and token == self._near_token(), fetch)
-            return default_value if absent else value
+            value = await near.read(
+                key, lambda: token is not None and token == self._near_token(), fetch, missing=missing
+            )
+            return default_value if value is missing else value
 
     async def get_all(self, keys: set[K]) -> AsyncIterator[MapEntry[K, V]]:
         token = self._near_token()
