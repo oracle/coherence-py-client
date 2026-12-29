@@ -2,12 +2,14 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Public POF value types, encoded frames and classic PortableObject bindings."""
+"""Public POF value types, encoded frames and explicit portable class bindings."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, is_dataclass, replace
-from typing import Any, Callable, Self, TypeVar, cast
+from dataclasses import dataclass
+from dataclasses import fields as dataclass_fields
+from dataclasses import is_dataclass, replace
+from typing import Any, Callable, Iterable, Self, TypeVar, cast
 
 from . import _pof
 from ._pof import BigDecimal as BigDecimal
@@ -94,17 +96,83 @@ class _Registration:
     type_id: int
     cls: type[Any]
     version: int
+    versionable: bool
+
+
+@dataclass(frozen=True)
+class _Classic(_Registration):
     read: Callable[[PofReader], Any]
     write: Callable[[PofWriter, Any], None]
-    versionable: bool
+
+
+@dataclass(frozen=True, slots=True)
+class PortableField:
+    """One Java portable property. Use boxed=True for writeObject/readObject."""
+
+    index: int
+    name: str
+    kind: type
+    boxed: bool = False
+
+    def __post_init__(self) -> None:
+        _number("Property index", self.index, maximum=_pof._MAX_INDEX)
+        if not isinstance(self.name, str) or not self.name.isidentifier() or hasattr(Evolvable, self.name):
+            raise PofError("Invalid portable field name")
+        if not isinstance(self.kind, type) or type(self.boxed) is not bool:
+            raise PofError("Expected a property class and a boolean boxed option")
+        if not self.boxed and self.kind not in (str, bool, Int32, Int64):
+            raise UnsupportedType("Expected str, bool, Int32 or Int64 for an unboxed portable field")
+
+    def _read(self, reader: PofReader) -> Any:
+        if self.boxed:
+            return reader.read_object(self.index, self.kind)
+        if self.kind is str:
+            return reader.read_string(self.index)
+        if self.kind is bool:
+            return reader.read_boolean(self.index)
+        if self.kind is Int32:
+            return reader.read_int32(self.index)
+        return reader.read_int64(self.index)
+
+    def _write(self, writer: PofWriter, value: Any) -> None:
+        if self.boxed:
+            writer.write_object(self.index, value, self.kind)
+        elif self.kind is str:
+            writer.write_string(self.index, value)
+        elif self.kind is bool:
+            writer.write_boolean(self.index, value)
+        elif self.kind is Int32:
+            writer.write_int32(self.index, value)
+        else:
+            writer.write_int64(self.index, value)
+
+
+@dataclass(frozen=True)
+class _Level:
+    type_id: int
+    version: int
+    fields: tuple[PortableField, ...]
+
+
+@dataclass(frozen=True)
+class _Portable(_Registration):
+    levels: tuple[_Level, ...]
+
+
+@dataclass(frozen=True)
+class _LevelState:
+    type_id: int
+    version: int
+    remainder: bytes
 
 
 @dataclass(frozen=True)
 class _State:
     registration: _Registration
     version: int
-    schema: _Schema
-    remainder: bytes
+    schema: _Schema = ()
+    remainder: bytes = b""
+    levels: tuple[_LevelState, ...] = ()
 
 
 class Evolvable:
@@ -122,6 +190,15 @@ class Evolvable:
         """Version received from the wire, or zero on a newly constructed object."""
         state = getattr(self, "_pof_state", None)
         return state.version if state is not None else 0
+
+    def data_version_for(self, type_id: int) -> int:
+        """Incoming version of one portable level, or zero if it was absent."""
+        state = getattr(self, "_pof_state", None)
+        if state is None:
+            return 0
+        if state.registration.type_id == type_id:
+            return state.version
+        return next((level.version for level in state.levels if level.type_id == type_id), 0)
 
     def with_changes(self, **changes: Any) -> Self:
         """Replace dataclass fields while carrying the original wire metadata forward."""
@@ -287,6 +364,58 @@ class PofContext:
         Set versionable only if the Java class implements com.tangosol.util.Versionable.
         This application contract is independent of the POF schema version.
         """
+        self._check_registration(type_id, cls, version, versionable)
+        if not callable(read) or not callable(write):
+            raise PofError("Expected reader and writer callbacks")
+        item = _Classic(type_id, cls, version, versionable, read, write)
+        self._by_id[type_id] = self._by_class[cls] = item
+        return self
+
+    def register_portable(
+        self,
+        type_id: int,
+        cls: type[T],
+        *,
+        fields: Iterable[PortableField],
+        version: int = 0,
+        versionable: bool = False,
+    ) -> PofContext:
+        """Bind one PortableTypeSerializer level. Register base dataclasses first.
+
+        Declare exactly this level's constructor fields, in increasing wire index
+        order. A derived class may reuse a base index but cannot shadow its name.
+        """
+        self._check_registration(type_id, cls, version, versionable)
+        _number("Portable level type ID", type_id, 1000, _pof._MAX_INDEX)
+        if not is_dataclass(cls) or not issubclass(cls, Evolvable) or len(cls.__bases__) != 1:
+            raise PofError("Expected a single-inheritance Evolvable dataclass")
+        base = cls.__bases__[0]
+        levels: tuple[_Level, ...] = ()
+        if base is not Evolvable:
+            parent = self._by_class.get(base)
+            if not isinstance(parent, _Portable):
+                raise PofError("Register the portable base class first")
+            levels = parent.levels
+        members = {f.name: f for f in dataclass_fields(cls) if f.init}
+        if levels and any(members.get(f.name) is not f for f in dataclass_fields(base) if f.init):
+            raise PofError("A portable class cannot shadow inherited fields")
+        names = {f.name for level in levels for f in level.fields}
+        declared = tuple(fields)
+        last = -1
+        for field in declared:
+            if type(field) is not PortableField or field.index <= last or field.name in names:
+                raise PofError("Expected increasing portable field indexes and unique names")
+            if field.boxed and field.kind not in _NATIVE and field.kind not in self._by_class:
+                raise UnsupportedType("Register the boxed field type first")
+            names.add(field.name)
+            last = field.index
+        if names != members.keys():
+            raise PofError("Portable fields must match the dataclass constructor fields")
+        item = _Portable(type_id, cls, version, versionable, (*levels, _Level(type_id, version, declared)))
+        self._by_id[type_id] = self._by_class[cls] = item
+        return self
+
+    def _check_registration(self, type_id: int, cls: type, version: int, versionable: bool) -> None:
         if type(versionable) is not bool:
             raise PofError("Expected a boolean versionable option")
         _number("Application type ID", type_id, 1000)
@@ -297,13 +426,8 @@ class PofContext:
             or cls.__module__ in ("builtins", _pof.__name__)
         ):
             raise PofError("Expected an application class")
-        if not callable(read) or not callable(write):
-            raise PofError("Expected reader and writer callbacks")
         if type_id in self._by_id or cls in self._by_class:
             raise PofError(f"Duplicate POF type ID or class: {type_id}, {cls.__name__}")
-        item = _Registration(type_id, cls, version, read, write, versionable)
-        self._by_id[type_id] = self._by_class[cls] = item
-        return self
 
     def _snapshot(self) -> PofContext:
         context = PofContext()
@@ -358,6 +482,9 @@ class _ObjectReader(_ValueReader):
         item = self._context._by_id.get(type_id)
         if item is None:
             raise UnsupportedType(f"Unregistered POF type ID {type_id}")
+        if isinstance(item, _Portable):
+            return self._portable(item, version, depth)
+        assert isinstance(item, _Classic)
         reader = _RecordReader(version, self, depth)
         result = item.read(reader)
         if type(result) is not item.cls:
@@ -371,6 +498,41 @@ class _ObjectReader(_ValueReader):
         elif remainder or version > item.version:
             raise PofError(f"{item.cls.__name__} must be Evolvable to preserve future data")
         return result
+
+    def _portable(self, item: _Portable, version: int, depth: int) -> Evolvable:
+        if version != 0:
+            raise PofError("PortableTypeSerializer requires an unversioned outer record")
+        levels = {level.type_id: level for level in item.levels}
+        retained: dict[int, _LevelState] = {}
+        values: dict[str, Any] = {}
+        for index, _ in self.property_indexes():
+            self.consume(depth + 1)
+            if index < 1000 or self.packed() != index:
+                raise PofError("Expected a nested portable record with its type ID as the index")
+            incoming = self.packed()
+            if incoming < 0:
+                raise PofError("Negative portable data version")
+            reader = _RecordReader(incoming, self, depth + 1)
+            if index in levels:
+                for field in levels[index].fields:
+                    values[field.name] = field._read(reader)
+            elif index in self._context._by_id:
+                raise PofError("Unexpected registered type in portable hierarchy")
+            retained[index] = _LevelState(index, incoming, reader.finish(portable=True))
+        if item.type_id not in retained:
+            raise PofError("Missing portable leaf record")
+        # A class introduced after the writer's schema has no stream of its own.
+        for level in item.levels:
+            if level.type_id not in retained:
+                defaults = PofReader(0, {})
+                for field in level.fields:
+                    values[field.name] = field._read(defaults)
+        result = item.cls(**values)
+        if type(result) is not item.cls or hasattr(result, "_pof_state"):
+            raise PofError("Expected a fresh portable instance")
+        state = _State(item, retained[item.type_id].version, levels=tuple(retained.values()))
+        object.__setattr__(result, "_pof_state", state)
+        return cast(Evolvable, result)
 
 
 class _RecordReader(PofReader):
@@ -392,11 +554,11 @@ class _RecordReader(PofReader):
         value = self._source.read(self._depth + 1)
         nested = self._source._context._by_class.get(type(value))
         if nested is not None and index == nested.type_id:
-            raise UnsupportedType("Nested Java @PortableType layouts are unsupported")
+            raise UnsupportedType("Use register_portable for nested Java @PortableType layouts")
         self._current = next(self._indexes, None)
         return value, start
 
-    def finish(self) -> bytes:
+    def finish(self, *, portable: bool = False) -> bytes:
         if self._current is None:
             return b""
         first, start = self._current
@@ -408,8 +570,8 @@ class _RecordReader(PofReader):
         tail = _pof._FrameReader(source.data, framed=source.framed)
         tail.pos, tail.remaining = start, source.remaining
         for index, value, _ in tail.properties(self._depth):
-            if isinstance(value, UserType) and index == value.type_id:
-                raise UnsupportedType("Nested Java @PortableType layouts are unsupported")
+            if not portable and isinstance(value, UserType) and index == value.type_id:
+                raise UnsupportedType("Use register_portable for nested Java @PortableType layouts")
         source.pos, source.remaining = tail.pos, tail.remaining
         self._current = None
         return source.data[start : source.pos]
@@ -442,29 +604,59 @@ class _ObjectWriter(_ValueWriter):
         state: _State | None = getattr(value, "_pof_state", None) if isinstance(value, Evolvable) else None
         if state is not None and state.registration is not item:
             raise PofError("Cannot move an evolvable object to a different registration")
+        if isinstance(item, _Portable):
+            self._portable(item, value, state, depth)
+            return
+        assert isinstance(item, _Classic)
         writer = PofWriter()
         item.write(writer, value)
         if state is not None and tuple(writer._schema) != state.schema:
             raise PofError("Writing different property indexes or types would lose data")
         self.packed(item.type_id)
         self.packed(max(item.version, state.version) if state else item.version)
+        self._properties(writer, state.remainder if state else b"", depth)
+
+    def _portable(self, item: _Portable, value: object, state: _State | None, depth: int) -> None:
+        levels = {level.type_id: level for level in item.levels}
+        retained = {level.type_id: level for level in state.levels} if state else {}
+        self.packed(item.type_id)
+        self.packed(0)
+        for type_id in sorted(levels.keys() | retained.keys()):
+            self.consume(depth + 1)
+            self.packed(type_id)  # property index
+            self.packed(type_id)  # nested record
+            incoming = retained.get(type_id)
+            version = incoming.version if incoming else 0
+            writer = PofWriter()
+            if type_id in levels:
+                level = levels[type_id]
+                version = max(version, level.version)
+                for field in level.fields:
+                    field._write(writer, getattr(value, field.name))
+            elif type_id in self._context._by_id:
+                raise PofError("Unexpected registered type in portable hierarchy")
+            self.packed(version)
+            self._properties(writer, incoming.remainder if incoming else b"", depth + 1)
+        self.packed(-1)
+
+    def _properties(self, writer: PofWriter, remainder: bytes, depth: int) -> None:
         for index, field in writer._fields:
             nested = self._context._by_class.get(type(field))
             if nested is not None and index == nested.type_id:
-                raise UnsupportedType("Nested Java @PortableType layouts are unsupported")
+                raise UnsupportedType("Use register_portable for nested Java @PortableType layouts")
             self.packed(index)
             self.write(field, depth + 1)
-        if state is None or not state.remainder:
+        if not remainder:
             self.packed(-1)
         else:
             # The retained bytes include the terminator. Charge the original
             # properties against the new parent depth and remaining value budget.
-            tail = _pof._FrameReader(state.remainder, framed=False)
+            tail = _pof._FrameReader(remainder, framed=False)
             tail.remaining = self.remaining
             for index, _, _ in tail.properties(depth):
                 if index <= writer._last:
                     raise PofError("Cannot overwrite retained properties")
-            if tail.pos != len(state.remainder):
+            if tail.pos != len(remainder):
                 raise PofError("Trailing data after retained properties")
             self.remaining = tail.remaining
-            self.append(state.remainder)
+            self.append(remainder)

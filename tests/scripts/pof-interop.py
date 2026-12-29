@@ -23,7 +23,7 @@ from coherence.comparator import SafeComparator
 from coherence.event import MapEvent, MapListener
 from coherence.filter import LikeFilter, MapEventFilter
 from coherence.serialization import proxy
-from tests import pof_evolution, pof_frames
+from tests import pof_evolution, pof_frames, pof_hierarchy
 from tests.aggregation_controls import aggregation_controls
 from tests.association import associated_queries, register_routes, routed_keys
 from tests.balanced_indexes import balanced_indexes, ownership, wait_for_balance
@@ -572,6 +572,10 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
             ),
         ]
         cp = s2.compile_fixture(deps, temp, extra)
+        subprocess.run(
+            ["java", "-cp", cp, "grpc.client.interop.HierarchyFixtures", *pof_hierarchy.edits()], check=True, timeout=60
+        )
+        print("verified three inherited POF edits with Java")
         edited = [pof_evolution.edit_account(suffix).hex() for suffix in pof_evolution.SUFFIXES]
         subprocess.run(["java", "-cp", cp, "grpc.client.interop.EvolutionFixtures", *edited], check=True, timeout=60)
         edits = [pof_evolution.edit_future_record(record).hex() for record in pof_evolution.future_records().values()]
@@ -629,6 +633,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                         runner.run(peer.close())
                 finally:
                     runner.run(framed.close())
+                runner.run(pof_hierarchy.exchange_hierarchy(port, version))
                 for wire in ["pof", "json"]:
                     session = runner.run(connect(port, version, wire))
                     try:
