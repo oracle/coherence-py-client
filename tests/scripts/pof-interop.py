@@ -49,6 +49,7 @@ from tests.pof_temporal import temporal_controls
 from tests.pof_types import Key, NewAccount, boxed_key_context, new_context, register_key
 from tests.pof_uniform import edited_accounts, uniform_controls
 from tests.processor_controls import processor_controls, register_item
+from tests.projected_views import projected_views
 from tests.query_close import query_close
 from tests.query_controls import query_filters
 from tests.repair_queries import pof_repair_keys, repair_queries
@@ -691,6 +692,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(repair_queries(session, writer, service))
                                 runner.run(cache_views(session, writer, service))
                                 runner.run(key_views(session, writer, service))
+                                runner.run(projected_views(session, writer, service))
                                 runner.run(view_predicates(session, writer, service))
                                 for near in (False, True):
                                     runner.run(overlap(session, writer, service, near, core))

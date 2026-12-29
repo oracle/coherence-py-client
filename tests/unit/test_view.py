@@ -12,7 +12,7 @@ import pytest
 import pytest_asyncio
 from pymitter import EventEmitter
 
-from coherence import CacheView, Extractors, Filters, NamedMap, ViewStatus, pof, request_timeout
+from coherence import CacheView, Extractors, Filters, NamedMap, ProjectedView, ViewStatus, pof, request_timeout
 from coherence.event import MapLifecycleEvent
 from coherence.filter import MapEventFilter
 from coherence.proxy_service_messages_v1_pb2 import ProxyResponse
@@ -44,7 +44,7 @@ class Source:
         self.rows.finish()
         return await opening
 
-    async def close_view(self, view: CacheView[Any, Any]) -> None:
+    async def close_view(self, view: CacheView[Any, Any] | ProjectedView[Any, Any, Any]) -> None:
         closing = asyncio.create_task(view.close())
         await self.unsubscribe()
         await asyncio.wait_for(closing, 1)

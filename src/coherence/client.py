@@ -30,6 +30,7 @@ from typing import (
     TypeVar,
     cast,
     no_type_check,
+    overload,
 )
 
 # noinspection PyPackageRequirements
@@ -83,7 +84,7 @@ from .util import (
     StreamingDispatcher,
     UnaryDispatcher,
 )
-from .view import CacheView, KeyView
+from .view import CacheView, KeyView, ProjectedView
 
 _SPECIFY_EXTRACTOR: Final[str] = "A ValueExtractor must be specified"
 _SPECIFY_MAP_LISTENER: Final[str] = "A MapListener must be specified"
@@ -380,6 +381,66 @@ class NamedMap(abc.ABC, Generic[K, V]):
         view = KeyView(
             self,
             predicate,
+            max_entries=max_entries,
+            max_dirty_keys=max_dirty_keys,
+            max_bytes=max_bytes,
+            max_pending_bytes=max_pending_bytes,
+            recovery_timeout_seconds=recovery_timeout_seconds,
+            verify_interval_seconds=verify_interval_seconds,
+        )
+        return await view._start()
+
+    @overload
+    async def projected_view(
+        self,
+        predicate: Filter,
+        project: Callable[[V | None], Awaitable[E]],
+        *,
+        max_entries: int = ...,
+        max_dirty_keys: int = ...,
+        max_bytes: int = ...,
+        max_pending_bytes: int = ...,
+        recovery_timeout_seconds: float = ...,
+        verify_interval_seconds: float = ...,
+    ) -> ProjectedView[K, V, E]: ...
+
+    @overload
+    async def projected_view(
+        self,
+        predicate: Filter,
+        project: Callable[[V | None], E],
+        *,
+        max_entries: int = ...,
+        max_dirty_keys: int = ...,
+        max_bytes: int = ...,
+        max_pending_bytes: int = ...,
+        recovery_timeout_seconds: float = ...,
+        verify_interval_seconds: float = ...,
+    ) -> ProjectedView[K, V, E]: ...
+
+    async def projected_view(
+        self,
+        predicate: Filter,
+        project: Callable[[V | None], E | Awaitable[E]],
+        *,
+        max_entries: int = 10_000,
+        max_dirty_keys: int = 1_000,
+        max_bytes: int = 64 * 1024 * 1024,
+        max_pending_bytes: int = 8 * 1024 * 1024,
+        recovery_timeout_seconds: float = 30.0,
+        verify_interval_seconds: float = 0,
+    ) -> ProjectedView[K, V, E]:
+        """Open a read-only local projection of matching source entries.
+
+        A deterministic sync or async callable maps each original value (including
+        None) on the view worker. Full values cross the network. Non-null results
+        must round-trip through the session serializer. Limits and recovery follow
+        ``view()``, with resident bytes charged for keys and projected results.
+        """
+        view = ProjectedView(
+            self,
+            predicate,
+            project,
             max_entries=max_entries,
             max_dirty_keys=max_dirty_keys,
             max_bytes=max_bytes,

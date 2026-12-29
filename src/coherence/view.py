@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections.abc import Awaitable, Callable
 from contextvars import Context
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import TYPE_CHECKING, Generic, Self, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar
 
-from ._repair import RepairQuery, ViewCapacityError
+from ._repair import RepairQuery, ViewCapacityError, _row_size, _ViewRow
 from .entry import MapEntry
 from .event import MapEvent, MapLifecycleEvent, _InternalListener, _MapEventsManager
 from .filter import Filter
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 
 K = TypeVar("K")
 V = TypeVar("V")
+E = TypeVar("E")
 
 
 class ViewStatus(StrEnum):
@@ -55,6 +57,7 @@ class _ViewBase(Generic[K, V]):
     """Shared subscription, recovery and atomic publication for read-only views."""
 
     _keys_only = False
+    _project: Callable[[V | None], object] | None = None
     _MAX_ATTEMPTS = 5
     _MAX_ROUNDS = 64
 
@@ -86,6 +89,7 @@ class _ViewBase(Generic[K, V]):
             max_bytes=max_bytes,
             reserve_pending=self._reserve,
             keys_only=self._keys_only,
+            project=self._project,
         )
         self._max_bytes = max_bytes
         self._max_pending_bytes = max_pending_bytes
@@ -98,7 +102,7 @@ class _ViewBase(Generic[K, V]):
         self._max_dirty_keys = max_dirty_keys
         self._status = ViewStatus.STARTING
         self._error: Exception | None = None
-        self._image: dict[bytes, MapEntry[K, V] | None] = {}
+        self._image: dict[bytes, _ViewRow[K, V]] = {}
         self._dirty: dict[bytes, K] = {}
         self._checking: dict[bytes, K] = {}
         self._changed = asyncio.Event()
@@ -278,23 +282,17 @@ class _ViewBase(Generic[K, V]):
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError("View synchronization timed out")
 
-    @staticmethod
-    def _row_size(identity: bytes, entry: MapEntry[K, V] | None) -> int:
-        return len(identity) + (entry._value_size if entry is not None else 0)
-
-    def _apply_batch(
-        self, image: dict[bytes, MapEntry[K, V] | None], size: int, matches: dict[bytes, MapEntry[K, V] | None]
-    ) -> int:
+    def _apply_batch(self, image: dict[bytes, _ViewRow[K, V]], size: int, matches: dict[bytes, _ViewRow[K, V]]) -> int:
         # _mark removed keys changed during any chunk. Count only the clean answers,
         # including removals, before publishing anything. Never copy the full live image.
         count = len(image)
         for identity in self._checking:
             if identity in image:
                 count -= 1
-                size -= self._row_size(identity, image[identity])
+                size -= _row_size(identity, image[identity])
             if identity in matches:
                 count += 1
-                size += self._row_size(identity, matches[identity])
+                size += _row_size(identity, matches[identity])
         if count > self._max_entries:
             raise ViewCapacityError("View entry limit exceeded")
         if size > self._max_bytes:
@@ -310,16 +308,14 @@ class _ViewBase(Generic[K, V]):
             self._resident_bytes = size
         return size
 
-    async def _reconcile(
-        self, image: dict[bytes, MapEntry[K, V] | None], size: int, generation: int, deadline: float
-    ) -> int:
+    async def _reconcile(self, image: dict[bytes, _ViewRow[K, V]], size: int, generation: int, deadline: float) -> int:
         rounds = 0
         while self._dirty:
             rounds += 1
             if rounds > self._MAX_ROUNDS:
                 raise BufferError("View overloaded by sustained changes")
             self._checking, self._dirty = self._dirty, {}
-            matches: dict[bytes, MapEntry[K, V] | None] = {}
+            matches: dict[bytes, _ViewRow[K, V]] = {}
             for batch in self._query.batches(self._checking.values()):
                 matches.update(await self._query.read(batch))
                 self._check_generation(generation, deadline)
@@ -344,7 +340,7 @@ class _ViewBase(Generic[K, V]):
             self._accepting = True
             updated = await self._query.read()
             self._check_generation(generation, deadline)
-            size = sum(self._row_size(k, entry) for k, entry in updated.items())
+            size = sum(_row_size(k, entry) for k, entry in updated.items())
         else:
             updated = self._image
             size = self._resident_bytes
@@ -454,13 +450,12 @@ class CacheView(_ViewBase[K, V]):
         """Return a copy of the local value, or None if the key is absent."""
         self._require_ready()
         entry = self._image.get(self._query._identity(key))
-        return None if entry is None else deepcopy(entry.value)
+        return deepcopy(entry.value) if isinstance(entry, MapEntry) else None
 
     async def snapshot(self) -> tuple[MapEntry[K, V], ...]:
         """Copy the entries, preserving distinct wire keys even when Python considers them equal."""
         self._require_ready()
-        # Only key views use None for a row. A stored null value has a MapEntry.
-        return deepcopy(tuple(entry for entry in self._image.values() if entry is not None))
+        return deepcopy(tuple(entry for entry in self._image.values() if isinstance(entry, MapEntry)))
 
 
 class KeyView(_ViewBase[K, V]):
@@ -472,3 +467,39 @@ class KeyView(_ViewBase[K, V]):
         """Decode a detached tuple, preserving keys that compare equal in Python."""
         self._require_ready()
         return tuple(self._query.event_key(frame)[0] for frame in self._image)
+
+
+class ProjectedView(_ViewBase[K, V], Generic[K, V, E]):
+    """A read-only result created by :meth:`NamedMap.projected_view`.
+
+    The source predicate determines membership. Only the key and the local
+    projection are retained for each match, even when the projection is None.
+    """
+
+    def __init__(
+        self,
+        cache: NamedMap[K, V],
+        predicate: Filter,
+        project: Callable[[V | None], E | Awaitable[E]],
+        **options: Any,
+    ) -> None:
+        if not callable(project):
+            raise TypeError("A projected view requires a callable")
+        self._project = project
+        super().__init__(cache, predicate, **options)
+
+    def _decode(self, row: _ViewRow[K, V]) -> E | None:
+        if row is None:
+            return None
+        assert isinstance(row, bytes)
+        return self._query._serializer.deserialize(row)
+
+    async def get(self, key: K) -> E | None:
+        """Decode a local projection. Use contains_key to distinguish absence from None."""
+        self._require_ready()
+        return self._decode(self._image.get(self._query._identity(key)))
+
+    async def snapshot(self) -> tuple[MapEntry[K, E | None], ...]:
+        """Decode detached keys and results, preserving distinct wire identities."""
+        self._require_ready()
+        return tuple(MapEntry(self._query.event_key(k)[0], self._decode(row)) for k, row in self._image.items())

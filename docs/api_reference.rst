@@ -97,6 +97,12 @@ CacheView
     :members:
     :inherited-members:
 
+ProjectedView
+-------------
+.. autoclass:: coherence.ProjectedView
+    :members:
+    :inherited-members:
+
 ViewMetrics
 -----------
 .. autoclass:: coherence.ViewMetrics

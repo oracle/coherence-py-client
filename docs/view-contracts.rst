@@ -10,8 +10,10 @@ What to use today
 -----------------
 
 Choose a :doc:`read-only view <querying>` when membership in a filtered
-result matters. Choose ``cache.key_view(predicate)`` for membership alone or
-``cache.view(predicate)`` for keys and values. Each waits
+result matters. Choose ``cache.key_view(predicate)`` for membership alone,
+``cache.view(predicate)`` for keys and values, or
+``cache.projected_view(predicate, project)`` for a locally computed result
+per matching key. Each waits
 for both subscriptions, a complete query and reconciliation before
 publishing the initial result. Reads are local. Losing event coverage
 withdraws the result until recovery succeeds.
@@ -32,7 +34,8 @@ caches can fetch values for keys on demand. Maintaining values enables
 local filtering and indexing. In Java, an index requested through a
 value-caching continuous query cache can also affect the backing cache.
 Some configurations allow writes through an untransformed view. Python's
-``KeyView`` and ``CacheView`` are read-only and have no local index API.
+views are read-only and have no local index API. A ``ProjectedView`` receives
+full matching source values and keeps only the local results and keys.
 A Python ``cache.add_index()`` request targets the server. Fetch values
 explicitly from the backing cache if a key view is insufficient. Membership
 may change between a local check and a remote read.
@@ -73,23 +76,6 @@ The following options are design proposals. They introduce no public
 methods in this release. Each must retain typed key identity, explicit
 resource limits and the existing recovery rules. Each can be reviewed
 and tested separately.
-
-Projection
-~~~~~~~~~~
-
-Freeze a deterministic extractor alongside the original predicate.
-Determine membership using the original value and keep only the
-projected result. Preserve a projected null as a member. Apply the same
-extraction rules on the initial scan, repair and recovery. A failed
-projection must never publish a partially transformed batch. Require
-tests for absent properties, nulls, typed numeric widths and a change
-to a field outside the projection.
-
-A bounded client-side projection can consume existing entry queries
-and recheck dirty keys. It still transfers full values. Reducing network
-traffic requires server-side projection with matching key, extraction
-and null semantics for every query and event path. Verify those controls
-on each protocol and serializer before offering that guarantee.
 
 Local queries
 ~~~~~~~~~~~~~

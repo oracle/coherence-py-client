@@ -235,7 +235,48 @@ requires a new subscription and reconciliation.
 
 Only serialized key bytes count towards the resident limit. The pending
 limit covers dirty keys and staged key responses. Entry limits, readiness,
-verification, independent close and gap recovery apply to both view modes.
+verification, independent close and gap recovery apply to all view modes.
+
+Projected views
+~~~~~~~~~~~~~~~
+
+Use ``projected_view`` when you need a derived result for each matching key.
+For example, this JSON cache holds orders with an amount and an optional
+tracking code. The server selects orders by amount. Python keeps the
+tracking code for each match.
+
+.. code-block:: python
+
+    def tracking_code(order):
+        return order.get("tracking") if order is not None else None
+
+    large = Filters.greater("amount", 100)
+    async with await cache.projected_view(large, tracking_code) as tracking:
+        if await tracking.contains_key("order_1"):
+            print(await tracking.get("order_1"))
+        for entry in await tracking.snapshot():
+            print(entry.key, entry.value)
+
+The callback receives the original value, including a stored ``None`` if
+the entry matches. A result of ``None`` still occupies a key. Use
+``contains_key()`` to distinguish it from absence. Each read returns a fresh
+copy. Non-null results must round-trip through the session serializer with
+the same Python type. Use explicit POF types such as ``pof.Int64`` for
+integer results in a POF session.
+
+The view worker calls the same function serially on initial load, repair,
+verification and recovery. Use a deterministic function with no side
+effects. It can be synchronous or asynchronous. Keep it short, propagate
+cancellation and never wait for the same view to close or become ready.
+A mapping or conversion error fails creation or causes a live view to
+withdraw and rebuild. No partial batch becomes visible.
+
+The server filters the original entries. The listeners and queries still
+transfer full source values as in ``cache.view()``. Only serialized keys
+and projected results count toward the resident byte limit. A null result
+adds no bytes. The pending limit covers dirty keys and staged projected
+rows. For server-side extraction of individual event values, see
+``cache.listen_projected()``.
 
 Recovery and periodic reconciliation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
