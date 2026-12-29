@@ -278,6 +278,56 @@ adds no bytes. The pending limit covers dirty keys and staged projected
 rows. For server-side extraction of individual event values, see
 ``cache.listen_projected()``.
 
+Local equality indexes
+~~~~~~~~~~~~~~~~~~~~~~
+
+For frequent equality lookups on a projected view, build an index over
+the current result. For example, this JSON cache stores orders with
+an optional status. The server selects large orders. The local index
+groups their keys by status.
+
+.. code-block:: python
+
+    large = Filters.greater("amount", 100)
+
+    def status(order):
+        return order.get("status") if order is not None else None
+
+    async with await cache.projected_view(large, status) as orders:
+        async with await orders.index(max_bytes=4 * 1024 * 1024) as by_status:
+            pending = await by_status.keys("pending")
+            missing_status = await by_status.keys(None)
+
+``keys(value)`` returns a tuple of detached matching keys in unspecified
+order. An empty tuple means no matches. Equality compares the complete
+session-encoded projection. For POF, ``pof.Int32(1)`` and ``pof.Int64(1)``
+select separate buckets. Use a stable encoding. Even logically equivalent
+mappings can encode differently if their field order differs.
+
+Choose the indexed field in the projection function. To index the full
+value, use ``lambda value: value`` as the projection. A key view already
+supports local membership via ``contains_key()``. Building, querying and
+closing an index make no server calls. Use ``cache.add_index()`` for a
+server index.
+
+Build an index while the view is ready. Its buckets change atomically with
+the committed image, including when a repair was in progress during the
+build. The separate byte limit defaults to the view's ``max_bytes``. Each
+row counts its encoded key and projected result, even when several keys
+share a result. A null result counts only the key. Python container
+overhead is excluded. See ``index.resident_bytes`` for the current charge.
+
+A build that exceeds the limit raises ``ViewCapacityError``. If a later
+repair outgrows that limit, the index closes and subsequent lookups raise
+the same error. Other indexes, the view and its change subscriptions stay
+active. Closing the index explicitly is idempotent.
+
+An index belongs to one ``generation``. A stream gap, truncate or verification
+reload retires it. Lookups on the retired index raise ``ConnectionError``
+even after the view recovers. Call ``await view.wait_ready()``, then
+``await view.index()`` to build a replacement. Closing the view closes all
+its indexes.
+
 Following local changes
 ~~~~~~~~~~~~~~~~~~~~~~~
 

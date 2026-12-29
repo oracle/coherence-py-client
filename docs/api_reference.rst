@@ -103,6 +103,11 @@ ProjectedView
     :members:
     :inherited-members:
 
+ViewIndex
+---------
+.. autoclass:: coherence.ViewIndex
+    :members:
+
 ViewSubscription
 ----------------
 .. autoclass:: coherence.ViewSubscription

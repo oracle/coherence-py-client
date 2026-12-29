@@ -47,6 +47,7 @@ from .util import QueryIterator as QueryIterator
 from .view import CacheView as CacheView
 from .view import KeyView as KeyView
 from .view import ProjectedView as ProjectedView
+from .view import ViewIndex as ViewIndex
 from .view import ViewMetrics as ViewMetrics
 from .view import ViewStatus as ViewStatus
 from .view_changes import ViewChange as ViewChange

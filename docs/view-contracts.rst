@@ -37,8 +37,9 @@ caches can fetch values for keys on demand. Maintaining values enables
 local filtering and indexing. In Java, an index requested through a
 value-caching continuous query cache can also affect the backing cache.
 Some configurations allow writes through an untransformed view. Python's
-views are read-only and have no local index API. A ``ProjectedView`` receives
-full matching source values and keeps only the local results and keys.
+views are read-only. A ``ProjectedView`` receives full matching source
+values and keeps only the local results and keys. Its ``index()`` method
+creates an equality index for one generation of the local image.
 A Python ``cache.add_index()`` request targets the server. Fetch values
 explicitly from the backing cache if a key view is insufficient. Membership
 may change between a local check and a remote read.
@@ -91,17 +92,13 @@ server queries for typed equality, nulls and ordered ties. Client
 evaluation needs no new RPC. Arbitrary Java methods and comparators
 cannot be assumed to run locally.
 
-Local indexes
-~~~~~~~~~~~~~
+Ordered local indexes
+~~~~~~~~~~~~~~~~~~~~~
 
-Give local indexes an explicit lifetime and a separate memory budget.
-Build against one generation and publish together with the rows after
-replaying concurrent changes. Update or remove index entries on every
-repair. Retire indexes on reset. Test indexed results against a local
-scan before and after updates, removals, failed builds and recovery.
-Dropping a local index must never remove a server index. This needs
-client-side data structures only. Ordered indexes also need an ordering
-that agrees with the supported extractor and scalar types.
+The local equality index compares encoded bytes. Range queries need
+an ordering that agrees with the supported extractor and scalar types.
+Verify typed numeric comparisons, nulls and ties before extending local
+lookups to ordered results.
 
 Optional write-through
 ~~~~~~~~~~~~~~~~~~~~~~
