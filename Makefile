@@ -181,6 +181,9 @@ generate-proto:  ## Generate Proto Files
 # Both messaging protocols use the existing ProxyService gRPC stub.
 .PHONY: generate-messaging
 generate-messaging:
+	@for file in etc/proto/queue_service_messages_v1.proto etc/proto/topic_service_messages_v1.proto; do \
+		awk '{sub(/[[:blank:]]+$$/, ""); print}' "$$file" > "$$file.out" && mv "$$file.out" "$$file" || exit 1; \
+	done
 	python -m grpc_tools.protoc --proto_path=etc/proto --pyi_out=src/coherence --python_out=src/coherence \
 		etc/proto/queue_service_messages_v1.proto etc/proto/topic_service_messages_v1.proto
 	@for file in src/coherence/queue_service_messages_v1_pb2.py* src/coherence/topic_service_messages_v1_pb2.py*; do \
