@@ -8,7 +8,7 @@ import asyncio
 from typing import Any
 from uuid import uuid4
 
-from coherence import NamedDeque, NamedQueue, NamedTopic, Options, Session
+from coherence import NamedDeque, NamedQueue, NamedTopic, Options, Session, Subscriber, TopicElement
 
 
 async def witness(java: Any, op: str, name: str) -> str:
@@ -128,6 +128,15 @@ async def check_publishers(session: Session, java: Any) -> None:
     print("verified public Publisher", session.format)
 
 
+async def delivery(sub: Subscriber[str]) -> TopicElement[str]:
+    # An acknowledgement can precede visibility to a non-blocking reader.
+    # A transient empty read is the only reason to make another request.
+    async with asyncio.timeout(15):
+        while (row := await sub.receive()) is None:
+            await asyncio.sleep(0.05)
+        return row
+
+
 async def check_subscribers(session: Session, java: Any) -> None:
     name = "subscribe-" + uuid4().hex
     topic: NamedTopic[str] = await session.get_topic(name)
@@ -139,8 +148,9 @@ async def check_subscribers(session: Session, java: Any) -> None:
     assert len(positions) == 2
     assert await topic.get_remaining_messages("python") == 2
     for value, expected in zip(("one", "two"), positions):
-        row = await sub.receive()
-        assert row is not None and row.value == value and row.channel == 0
+        row = await delivery(sub)
+        assert row.value == value
+        assert row.channel == 0
         assert f"{row.position.page}/{row.position.offset}" == expected
         assert row.timestamp.tzinfo is not None
         result = await sub.commit(row)
@@ -162,20 +172,24 @@ async def check_recovery(session: Session, java: Any) -> None:
     publisher = await topic.create_publisher()
     group = "workers"
     worker = await topic.create_subscriber(group, complete_on_empty=True)
-    assert (await publisher.publish_many(["committed", "redeliver"])).successful
-    first = await worker.receive()
-    assert first is not None and first.value == "committed"
+    published = await publisher.publish_many(["committed", "redeliver"])
+    assert published.successful
+    first = await delivery(worker)
+    assert first.value == "committed"
+    assert first.channel == published.channel
+    assert first.position == published.statuses[0].position
     assert (await worker.commit(first)).successful
-    second = await worker.receive()
-    assert second is not None and second.value == "redeliver"
+    second = await delivery(worker)
+    assert second.value == "redeliver"
+    assert second.channel == published.channel
+    assert second.position == published.statuses[1].position
     assert await topic.get_remaining_messages(group) == 1
     # Force the loss of only this subscriber's stream.
     worker._stream.close()
     assert worker.closed and not publisher.closed
     resumed = await topic.create_subscriber(group, complete_on_empty=True)
-    async with asyncio.timeout(15):
-        while (again := await resumed.receive()) is None:
-            await asyncio.sleep(0.05)
+    again = await delivery(resumed)
+    assert again.channel == second.channel
     assert again.value == second.value and again.position == second.position
     assert (await resumed.commit(again)).successful
     assert await topic.get_remaining_messages(group) == 0
@@ -246,9 +260,13 @@ async def check_anonymous(session: Session, java: Any) -> None:
     publisher = await topic.create_publisher()
     assert await anonymous.receive() is None
     assert not await topic.get_subscriber_groups()
-    assert (await publisher.publish("broadcast")).successful
-    event = await anonymous.receive()
-    assert event is not None and event.value == "broadcast"
+    published = await publisher.publish("broadcast")
+    assert published.successful
+    event = await delivery(anonymous)
+    assert event.value == "broadcast"
+    assert event.channel == published.channel
+    assert event.position == published.statuses[0].position
+    assert await anonymous.receive() is None
     await topic.release()
     assert anonymous.closed and publisher.closed
     fresh: NamedTopic[str] = await session.get_topic(topic.name)
