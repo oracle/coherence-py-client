@@ -26,6 +26,7 @@ from .extractor import Extractors as Extractors
 from .filter import Filters as Filters
 from .local_cache import CacheStats as CacheStats
 from .local_cache import NearCacheOptions as NearCacheOptions
+from .near import NearReader as NearReader
 from .pof import PofFrame as PofFrame
 from .processor import Processors as Processors
 from .util import QueryIterator as QueryIterator

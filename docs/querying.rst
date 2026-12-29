@@ -163,6 +163,9 @@ cache. In this example the cache contains integer values serialized as JSON.
         for entry in await view.snapshot():
             print(entry.key, entry.value)
 
+See :doc:`view-contracts` for the differences from Java and Extend and
+the boundaries of future view options.
+
 The view copies its predicate when it opens. The initial query, both event
 subscriptions and subsequent repairs use that same predicate. You can
 combine comparisons with ``like``, ``regex``, ``present``, ``contains``,
