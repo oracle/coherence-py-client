@@ -117,6 +117,24 @@ class MapEvent(Generic[K, V]):
         self._key_bytes: bytes = response.key
         self._new_value_bytes: bytes = response.newValue
         self._old_value_bytes: bytes = response.oldValue
+        self._expired: bool | None = response.expired if isinstance(response, MapEventMessage) else None
+        self._synthetic: bool = response.synthetic
+        self._priming: bool = response.priming
+
+    @property
+    def expired(self) -> bool | None:
+        """The server's expiry flag on v1, or None on v0 where the field is unavailable."""
+        return self._expired
+
+    @property
+    def synthetic(self) -> bool:
+        """Whether the server marked this event as synthetic."""
+        return self._synthetic
+
+    @property
+    def priming(self) -> bool:
+        """Whether the server marked this event as an initial listener notification."""
+        return self._priming
 
     @property
     def source(self) -> coherence.client.NamedMap[K, V]:
