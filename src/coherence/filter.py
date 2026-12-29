@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from abc import ABC
+from dataclasses import dataclass
 from typing import Any, Generic, Iterable, Set, TypeVar
 
 from .extractor import ExtractorExpression, Extractors, ValueExtractor
@@ -620,6 +621,27 @@ class MapEventFilter(Filter, Generic[K, V]):
         """TODO DOCS"""
 
         return cls(cls.ALL, filter)
+
+
+@proxy("util.transformer.ExtractorEventTransformer")
+class _ExtractorEventTransformer:
+    def __init__(self, extractor: ValueExtractor[Any, Any]) -> None:
+        self.extractorNew = extractor
+        self.extractorOld = extractor
+
+
+@proxy("util.filter.MapEventTransformerFilter")
+class _EventProjection(Filter):
+    def __init__(self, predicate: Filter, extractor: ValueExtractor[Any, Any]) -> None:
+        self.filter: MapEventFilter[Any, Any] = MapEventFilter.from_filter(predicate)
+        self.transformer = _ExtractorEventTransformer(extractor)
+
+
+@dataclass(frozen=True, slots=True)
+class _EncodedProjection:
+    """Listener-only selector. Sharing, restoration and removal use the original bytes."""
+
+    data: bytes
 
 
 class Filters:

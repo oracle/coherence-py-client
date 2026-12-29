@@ -33,6 +33,7 @@ from tests.conformance import matrix
 from tests.conformance.overlap import overlap
 from tests.encoded_near import encoded_near
 from tests.event_metadata import event_metadata
+from tests.event_projection import event_projection
 from tests.index_transfer import run_transfers
 from tests.near_fills import near_fills
 from tests.near_invalidation import java_writer, near_invalidation
@@ -685,6 +686,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(subscription_recovery(session, writer, service))
                                 runner.run(associated_queries(session, storage, service))
                                 runner.run(event_metadata(session, writer, service))
+                                runner.run(event_projection(session, writer, service))
                                 runner.run(repair_queries(session, writer, service))
                                 runner.run(cache_views(session, writer, service))
                                 runner.run(view_predicates(session, writer, service))

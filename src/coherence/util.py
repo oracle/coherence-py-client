@@ -31,7 +31,7 @@ from .common_messages_v1_pb2 import BinaryKeyAndValue, CollectionOfBytesValues, 
 from .comparator import Comparator
 from .entry import MapEntry
 from .extractor import ValueExtractor
-from .filter import Filter, Filters, MapEventFilter
+from .filter import Filter, MapEventFilter, _EncodedProjection
 from .messages_pb2 import (
     AddIndexRequest,
     AggregateRequest,
@@ -502,6 +502,14 @@ class PagingDispatcher(StreamingDispatcher[T]):
         return request
 
 
+def _listener_filter(serializer: Serializer, target: Filter | _EncodedProjection) -> bytes:
+    if isinstance(target, _EncodedProjection):
+        return target.data
+    if not isinstance(target, MapEventFilter):
+        target = MapEventFilter.from_filter(target)
+    return serializer.serialize_control(target)
+
+
 class RequestFactory:
     def __init__(self, cache_name: str, scope: str, serializer: Serializer) -> None:
         self._cache_name: str = cache_name
@@ -776,7 +784,12 @@ class RequestFactory:
         return r
 
     def map_listener_request(
-        self, subscribe: bool, lite: bool = False, *, key: Optional[K] = None, filter: Optional[Filter] = None
+        self,
+        subscribe: bool,
+        lite: bool = False,
+        *,
+        key: Optional[K] = None,
+        filter: Filter | _EncodedProjection | None = None,
     ) -> MapListenerRequest:
         """Creates a gRPC generated MapListenerRequest"""
 
@@ -802,12 +815,8 @@ class RequestFactory:
             request.type = MapListenerRequest.RequestType.FILTER
             self.__next_filter_id += 1
             request.filterId = self.__next_filter_id
-            filter_local: Filter = filter if filter is not None else Filters.always()
-            if not isinstance(filter_local, MapEventFilter):
-                # noinspection PyUnresolvedReferences
-                filter_local = MapEventFilter.from_filter(filter_local)
-
-            request.filter = self._serializer.serialize_control(filter_local)
+            assert filter is not None
+            request.filter = _listener_filter(self._serializer, filter)
 
         return request
 
@@ -1334,7 +1343,7 @@ class RequestFactoryV1:
         priming: bool = False,
         *,
         key: Optional[K] = None,
-        filter: Optional[Filter] = None,
+        filter: Filter | _EncodedProjection | None = None,
         filter_id: int = -1,
     ) -> Tuple[UnaryDispatcher[Any], ProxyRequest, int]:
         """Creates a gRPC generated MapListenerRequest"""
@@ -1343,17 +1352,14 @@ class RequestFactoryV1:
             raise AssertionError("Must specify a key or a filter")
 
         if key is None:  # registering a Filter listener
-            filter_local: Filter = filter  # type: ignore
-            if not isinstance(filter_local, MapEventFilter):
-                # noinspection PyUnresolvedReferences
-                filter_local = MapEventFilter.from_filter(filter_local)
+            assert filter is not None
             listener_request: V1MapListenerRequest = V1MapListenerRequest(
                 subscribe=subscribe,
                 lite=lite,
                 synchronous=sync,
                 priming=priming,
                 filterId=RequestIdGenerator.next() if filter_id == -1 else filter_id,
-                keyOrFilter=KeyOrFilter(filter=self._serializer.serialize_control(filter_local)),
+                keyOrFilter=KeyOrFilter(filter=_listener_filter(self._serializer, filter)),
             )
         else:  # registering a key listener
             listener_request = V1MapListenerRequest(

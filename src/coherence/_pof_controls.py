@@ -288,6 +288,8 @@ def _control(value: Any, query: bool) -> wire.UserType:
         if not query:
             raise ValueError("InKeySetFilter is query-only")
         return _record(72, value.filter, _Set(value.keys, keys=True))
+    if cls is f._EventProjection:
+        return _record(88, value.filter, value.transformer)
     if cls is f.MapEventFilter:
         if type(value.mask) is not int or not 0 < value.mask <= 0x3F:
             raise ValueError("Invalid MapEventFilter mask")
@@ -397,6 +399,9 @@ class _ControlWriter(_ObjectWriter):
             wire._Writer.write(self, _manipulator(value), depth)
         elif type(value) in _pof_ai._DISTANCES:
             wire._Writer.write(self, _record(_pof_ai._DISTANCES[type(value)]), depth)
+        elif type(value) is f._ExtractorEventTransformer:
+            # Java writes an explicit Boolean at index zero for a shared old/new extractor.
+            wire._Writer.write(self, _record(121, True, value.extractorNew), depth)
         elif isinstance(value, _CONTROLS):
             # Only records constructed by the mappings above may use reserved IDs.
             wire._Writer.write(self, _control(value, self.query and depth == 0), depth)

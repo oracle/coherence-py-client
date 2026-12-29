@@ -20,13 +20,16 @@ from pymitter import EventEmitter
 
 import coherence.client
 
+from ._repair import _validate_predicate, _validate_value_extractor
 from .cache_service_messages_v1_pb2 import MapEventMessage
-from .filter import Filter, Filters, MapEventFilter
+from .extractor import ValueExtractor
+from .filter import Filter, Filters, MapEventFilter, _EncodedProjection, _EventProjection
 from .messages_pb2 import MapEventResponse, MapListenerRequest, MapListenerResponse
 from .serialization import Serializer
 from .services_pb2_grpc import NamedCacheServiceStub
 from .util import RequestFactory, RequestFactoryV1, RequestIdGenerator
 
+E = TypeVar("E")
 K = TypeVar("K")
 """the type of the map entry keys."""
 
@@ -327,6 +330,56 @@ class MapListener(Generic[K, V]):
         return self._priming
 
 
+@dataclass(frozen=True, slots=True)
+class ProjectedEvent(Generic[K, E]):
+    """An original cache key and the results of server-side extraction.
+
+    Old and new are None for an absent value or a null result. Expiry is
+    unavailable on v0. Synthetic and priming are independent server flags.
+    """
+
+    name: str
+    type: MapEventType
+    key: K
+    old: E | None
+    new: E | None
+    synthetic: bool
+    priming: bool
+    expired: bool | None
+
+
+class ProjectionSubscription(Generic[K, V]):
+    """One callback registered by :meth:`NamedMap.listen_projected`."""
+
+    def __init__(
+        self, manager: _MapEventsManager[K, V], target: _EncodedProjection, listener: MapListener[K, V]
+    ) -> None:
+        self._manager = manager
+        self._target = target
+        self._listener = listener
+        self._closed = False
+
+    @property
+    def closed(self) -> bool:
+        """Whether the subscription or its backing cache is closed."""
+        return self._closed or self._manager._closed
+
+    async def close(self) -> None:
+        """Remove only this callback. A rejected unsubscribe can be retried.
+
+        Previously queued events may still arrive after close.
+        """
+        if not self.closed:
+            await self._manager._change(self._listener, self._target, None)
+            self._closed = True
+
+    async def __aenter__(self) -> ProjectionSubscription[K, V]:
+        return self
+
+    async def __aexit__(self, *args: object) -> None:
+        await self.close()
+
+
 class _InternalListener(MapListener[K, V]):
     """Ordered client state updates only. Never issue an RPC from this callback."""
 
@@ -337,7 +390,7 @@ class _InternalListener(MapListener[K, V]):
 class _ListenerGroup(Generic[K, V]):
     """One wire registration shared by subscribers with the same key or encoded filter."""
 
-    target: K | MapEventFilter[K, V]
+    target: K | MapEventFilter[K, V] | _EncodedProjection
     filter_id: int
     listeners: dict[MapListener[K, V], bool] = field(default_factory=dict)
 
@@ -483,6 +536,10 @@ class _MapEventsManager(Generic[K, V], ABC):
                             for group in (*self._key_map.values(), *self._filter_map.values()):
                                 if generation != self._generation:
                                     break
+                                if isinstance(group.target, _EncodedProjection):
+                                    self._filter_id_listener_group_map.pop(group.filter_id)
+                                    group.filter_id = RequestIdGenerator.next()
+                                    self._filter_id_listener_group_map[group.filter_id] = group
                                 await self._send(group, True)
                             if generation == self._generation:
                                 self._ready.set()
@@ -519,6 +576,8 @@ class _MapEventsManager(Generic[K, V], ABC):
         users: list[MapListener[K, V]] = []
         for group in groups:
             if group is not None:
+                if isinstance(group.target, _EncodedProjection) and message.transformationState != message.TRANSFORMED:
+                    continue  # Never expose an original cache value as an extraction result.
                 for listener in tuple(group.listeners):
                     if isinstance(listener, _InternalListener):
                         await listener._emitter.emit_async(event.type.value, event)
@@ -568,6 +627,41 @@ class _MapEventsManager(Generic[K, V], ABC):
             return predicate
         return MapEventFilter.from_filter(predicate)
 
+    async def _listen_projected(
+        self,
+        extractor: ValueExtractor[V, E],
+        callback: Callable[[ProjectedEvent[K, E]], Awaitable[None] | None],
+        predicate: Filter | None,
+    ) -> ProjectionSubscription[K, V]:
+        if not callable(callback):
+            raise TypeError("Expected a projection callback")
+        if predicate is None:
+            predicate = Filters.always()
+        _validate_predicate(predicate)
+        _validate_value_extractor(extractor, projection=True)
+        target = _EncodedProjection(self._serializer.serialize_control(_EventProjection(predicate, extractor)))
+
+        def deliver(event: MapEvent[K, V]) -> Awaitable[None] | None:
+            # Decode off the response reader, using the same key validation as ordinary events.
+            if not event._key_bytes or event.key is None:
+                raise ValueError("Missing projected event key")
+            return callback(
+                ProjectedEvent(
+                    event.name,
+                    event.type,
+                    event.key,
+                    cast(E | None, event.old),
+                    cast(E | None, event.new),
+                    event.synthetic,
+                    event.priming,
+                    event.expired,
+                )
+            )
+
+        listener = MapListener[K, V]().on_any(deliver)
+        await self._change(listener, target, False)
+        return ProjectionSubscription(self, target, listener)
+
     async def _register_key_listener(self, listener: MapListener[K, V], key: K, lite: bool = False) -> None:
         await self._change(listener, key, lite)
 
@@ -605,14 +699,21 @@ class _MapEventsManager(Generic[K, V], ABC):
                 # Re-establish only retained groups if the server's state is uncertain.
                 self._lost()
 
-    async def _change(self, listener: MapListener[K, V], target: K | MapEventFilter[K, V], lite: bool | None) -> None:
+    async def _change(
+        self, listener: MapListener[K, V], target: K | MapEventFilter[K, V] | _EncodedProjection, lite: bool | None
+    ) -> None:
         await self._wait_ready()
         # Only a single mutation may be outstanding. Event delivery never needs this lock.
         async with self._changes:
             if self._closed or not self._ready.is_set():
                 raise ConnectionError("Listener stream closed")
-            is_filter = isinstance(target, MapEventFilter)
-            identity = self._serializer.serialize_control(target) if is_filter else self._key_identity(cast(K, target))
+            is_filter = isinstance(target, (MapEventFilter, _EncodedProjection))
+            if isinstance(target, _EncodedProjection):
+                identity: object = target.data
+            elif isinstance(target, MapEventFilter):
+                identity = self._serializer.serialize_control(target)
+            else:
+                identity = self._key_identity(target)
             groups = self._filter_map if is_filter else self._key_map
             group = groups.get(identity)
             if group is None:
@@ -713,7 +814,7 @@ class _MapEventsManagerV1(_MapEventsManager[K, V]):
             sync,
             priming,
             key=None if group.filter_id else cast(K, group.target),
-            filter=cast(Filter, group.target) if group.filter_id else None,
+            filter=cast(Filter | _EncodedProjection, group.target) if group.filter_id else None,
             filter_id=group.filter_id,
         )
         # Only the completion of this proxy request confirms the change.
@@ -804,7 +905,7 @@ class _MapEventsManagerV0(_MapEventsManager[K, V]):
             subscribe,
             group.options[0],
             key=None if group.filter_id else cast(K, group.target),
-            filter=cast(Filter, group.target) if group.filter_id else None,
+            filter=cast(Filter | _EncodedProjection, group.target) if group.filter_id else None,
         )
         request.filterId = group.filter_id
         request.priming = group.options[2]

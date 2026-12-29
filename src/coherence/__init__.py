@@ -22,6 +22,8 @@ from .client import TlsOptions as TlsOptions
 from .client import request_timeout as request_timeout
 from .comparator import Comparator as Comparator
 from .entry import MapEntry as MapEntry
+from .event import ProjectedEvent as ProjectedEvent
+from .event import ProjectionSubscription as ProjectionSubscription
 from .extractor import Extractors as Extractors
 from .filter import Filters as Filters
 from .local_cache import CacheStats as CacheStats

@@ -34,6 +34,52 @@ The following example demonstrates using lifecycle and map events.
   section, only updated and deleted events will be printed once the loop progresses
   enough to insert values larger than "9"
 
+Projected events
+----------------
+
+Use ``await cache.listen_projected(extractor, callback, predicate=...)`` to
+receive part of each changed value. The server evaluates the optional
+predicate on the original entries, then applies the same extractor to
+the old and new values. An update matches if either value passes the
+predicate. Omitting the predicate selects all inserts, updates and deletes.
+
+This example uses a fresh string key and a JSON cache. Updating the value
+from ``"hello"`` to ``"world!!"`` selects the event and returns lengths 5 and 7.
+
+.. code-block:: python
+
+    import asyncio
+    from coherence import Extractors, Filters
+
+    async def watch_lengths(cache):
+        changes = asyncio.Queue()
+        selected = Filters.equals(Extractors.identity(), "world!!")
+        async with await cache.listen_projected(
+            Extractors.extract("length()"), changes.put_nowait, predicate=selected
+        ):
+            await cache.put("greeting", "hello")
+            await cache.put("greeting", "world!!")
+            event = await asyncio.wait_for(changes.get(), timeout=5)
+            print(event.key, event.old, event.new)  # greeting 5 7
+
+The callback can be synchronous or asynchronous. Each ``ProjectedEvent``
+carries the cache name, event type, original key and the metadata described
+below. An absent or null result is ``None``. POF preserves result types, so a
+Java Integer length arrives as ``pof.Int32``. Ordinary listeners on the same
+cache continue to receive the original events.
+
+Use the same predicates as for continuous views. The projection operates on
+materialized values and supports identity, properties, no-argument methods
+permitted by the server and chains of these. Key extractors, binary POF paths,
+multi-extractors and method arguments are excluded from the projection.
+
+Registration returns a ``ProjectionSubscription`` after acknowledgement.
+Events can arrive before registration returns. Equal encoded subscriptions
+share one full listener. Each callback has an independent ``close()`` and
+``closed`` flag. Closing the last subscription waits for server removal.
+A rejected close can be retried. Already queued callbacks may still run.
+Stream recovery uses the selector bytes captured at registration.
+
 Event metadata
 --------------
 
