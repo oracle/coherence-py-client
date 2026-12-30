@@ -29,6 +29,7 @@ from tests.messaging_api import (
     check_assignment,
     check_deque,
     check_publishers,
+    check_queue_controls,
     check_queues,
     check_recovery,
     check_subscribers,
@@ -192,7 +193,7 @@ async def topics(session: Session, expect_topics: bool, java: Any) -> None:
         await subscribe(service, java)
 
 
-async def probe(member: Any, port: str, expect_topics: bool) -> None:
+async def probe(member: Any, port: str, expect_topics: bool, expect_expiry: bool) -> None:
     for wire in ("json", "pof"):
         options = Options(address="127.0.0.1:" + port, ser_format=wire)
         assert options.address == "127.0.0.1:" + port
@@ -203,6 +204,7 @@ async def probe(member: Any, port: str, expect_topics: bool) -> None:
             await cache.put("k", "ready")
             await queues(session, member)
             await topics(session, expect_topics, member)
+            await check_queue_controls(session, expiry=expect_expiry)
             await check_queues(session, member)
             await check_deque(session, member)
             if expect_topics:
@@ -247,7 +249,7 @@ def run(fixtures: Path, classpath: Path) -> None:
         cp = s2.compile_fixture(deps, temp, peers)
         expect_topics = not core.startswith("coherence-14.1.2")
         with s2.cluster(cp, "grpc.client.interop.MessagingPeer") as (member, _, port):
-            asyncio.run(probe(member, port, expect_topics))
+            asyncio.run(probe(member, port, expect_topics, not core.startswith("coherence-14.1.2-0-10")))
         with s2.cluster(cp, "grpc.client.interop.PortableMessagingPeer") as (member, _, port):
             asyncio.run(check_portable(member, port, expect_topics))
 

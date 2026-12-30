@@ -8,11 +8,66 @@ import asyncio
 from typing import Any
 from uuid import uuid4
 
-from coherence import NamedDeque, NamedQueue, NamedTopic, Options, Session, Subscriber, TopicElement, pof
+from coherence import (
+    NamedDeque,
+    NamedQueue,
+    NamedTopic,
+    Options,
+    QueueLifecycleEvent,
+    Session,
+    Subscriber,
+    TopicElement,
+    pof,
+)
+from coherence.client import OperationNotSupportedError
 
 
 async def witness(java: Any, op: str, name: str) -> str:
     return await asyncio.to_thread(java.request, f"{op} {name}", "OK")
+
+
+async def check_queue_controls(session: Session, expiry: bool) -> None:
+    """Exercise all three queue types in parallel so their expiry windows overlap."""
+
+    async def controls(kind: str, acquire: Any) -> None:
+        name = "positions-" + uuid4().hex
+        queue: NamedQueue[str] = await acquire(name)
+        assert await queue.is_ready()
+        index = await queue.append("stay")
+        assert type(index) is int
+        if expiry:
+            assert await queue.offer("never", ttl=-1)
+            last = await queue.append("expire", ttl=3000)
+            assert last is not None and index != last
+            if isinstance(queue, NamedDeque):
+                first = await queue.prepend("front", ttl=3000)
+                assert first is not None and first not in (last, index)
+                assert await queue.peek() == "front" and await queue.peek_tail() == "expire"
+            assert await queue.size() == (4 if isinstance(queue, NamedDeque) else 3)
+            async with asyncio.timeout(15):
+                while await queue.size() != 2:
+                    await asyncio.sleep(0.1)
+        else:
+            for insert in [queue.append] + ([queue.prepend] if isinstance(queue, NamedDeque) else []):
+                for ttl in (-1, 3000):
+                    try:
+                        await insert("unsupported", ttl=ttl)
+                    except OperationNotSupportedError:
+                        continue
+                    raise AssertionError("Unsupported expiry request accepted")
+            assert await queue.size() == 1
+        assert await queue.poll() == "stay"
+        if expiry:
+            assert await queue.poll() == "never"
+        assert await queue.is_empty()
+        await queue.destroy()
+        print("verified queue controls", kind, session.format, "expiry" if expiry else "unsupported")
+
+    await asyncio.gather(
+        controls("Queue", session.get_queue),
+        controls("PagedQueue", session.get_paged_queue),
+        controls("Deque", session.get_deque),
+    )
 
 
 async def check_queues(session: Session, java: Any) -> None:
@@ -32,7 +87,10 @@ async def check_queues(session: Session, java: Any) -> None:
             actual = await q.poll()
             assert type(actual) is type(item) and actual == item
         assert await q.offer("retained")
+        released: asyncio.Queue[str] = asyncio.Queue()
+        q.on(QueueLifecycleEvent.RELEASED, released.put_nowait)
         await q.release()
+        assert await asyncio.wait_for(released.get(), 5) == name
         assert q.released and not q.active
         reopened: NamedQueue[Any] = await acquire(name)
         assert reopened is not q and await reopened.peek() == "retained"
@@ -43,6 +101,8 @@ async def check_queues(session: Session, java: Any) -> None:
         assert reopened.destroyed
         recreated: NamedQueue[Any] = await acquire(name)
         assert await recreated.is_empty()
+        destroyed: asyncio.Queue[str] = asyncio.Queue()
+        recreated.on(QueueLifecycleEvent.DESTROYED, destroyed.put_nowait)
         sibling: NamedQueue[str] = await session.get_queue("sibling-" + uuid4().hex)
         assert await sibling.offer("sibling")
         peer = await Session.create(Options(address=session.options.address, ser_format=session.format))
@@ -50,16 +110,15 @@ async def check_queues(session: Session, java: Any) -> None:
             remote = await (peer.get_queue(name) if kind == "Queue" else peer.get_paged_queue(name))
             assert await remote.offer("remote") and await recreated.peek() == "remote"
             await remote.destroy()
-            async with asyncio.timeout(10):
-                while not recreated.destroyed:
-                    await asyncio.sleep(0.01)
+            assert await asyncio.wait_for(destroyed.get(), 10) == name
+            assert recreated.destroyed
         finally:
             await peer.close()
         replacement: NamedQueue[Any] = await acquire(name)
         assert await replacement.is_empty()
         assert await replacement.offer("fresh")
         assert await replacement.poll() == "fresh"
-        assert await sibling.poll() == "sibling"
+        assert await sibling.poll() == "sibling" and destroyed.empty()
         await sibling.destroy()
         await replacement.destroy()
         print("verified public", kind, session.format)
@@ -70,7 +129,9 @@ async def check_deque(session: Session, java: Any) -> None:
     q: NamedDeque[str] = await session.get_deque(name)
     assert q is await session.get_deque(name)
     assert await q.peek_tail() is None and await q.poll_head() is None
-    assert await q.offer_tail("right") and await q.offer_head("left")
+    right = await q.append("right")
+    left = await q.prepend("left")
+    assert right is not None and left is not None and right != left
     assert await q.peek_tail() == "right" and await q.peek_head() == "left"
     assert await witness(java, "Deque", name) == "deque"
     assert await q.poll_tail() == "back" and await q.poll_head() == "front"
@@ -87,12 +148,17 @@ async def check_deque(session: Session, java: Any) -> None:
         assert await q.offer_head("last")
         again: NamedDeque[str] = await peer.get_deque(name)
         assert await again.peek() == "last"
+        sibling: NamedQueue[str] = await session.get_queue("peer-" + uuid4().hex)
+        assert await sibling.offer("safe")
+        destroyed: asyncio.Queue[str] = asyncio.Queue()
+        q.on(QueueLifecycleEvent.DESTROYED, destroyed.put_nowait)
         await again.destroy()
-        async with asyncio.timeout(10):
-            while not q.destroyed:
-                await asyncio.sleep(0.01)
+        assert await asyncio.wait_for(destroyed.get(), 10) == name and q.destroyed
         fresh: NamedDeque[str] = await session.get_deque(name)
         assert await fresh.is_empty()
+        assert await fresh.offer_head("new") and await fresh.poll_tail() == "new"
+        assert await sibling.poll() == "safe" and destroyed.empty()
+        await sibling.destroy()
         await fresh.destroy()
     finally:
         await peer.close()

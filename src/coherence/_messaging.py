@@ -8,7 +8,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Callable, Literal
+from enum import Enum
+from inspect import iscoroutinefunction
+from typing import TYPE_CHECKING, Any, Callable, Generic, Literal, TypeVar
 
 import grpc
 from google.protobuf.any_pb2 import Any as Envelope
@@ -26,6 +28,36 @@ if TYPE_CHECKING:
 Protocol = Literal["QueueService", "TopicService"]
 _MAX_PENDING = 256
 _MAX_BYTES = 16 * 1024 * 1024
+
+
+E = TypeVar("E", bound=Enum)
+
+
+class LifecycleListeners(Generic[E]):
+    """Local name callbacks scheduled outside the shared response reader."""
+
+    def __init__(self, events: type[E], name: str):
+        self._events = events
+        self._name = name
+        self._callbacks: dict[E, list[Callable[[str], None]]] = {}
+
+    def on(self, event: E, callback: Callable[[str], None]) -> None:
+        if not isinstance(event, self._events) or not callable(callback) or iscoroutinefunction(callback):
+            raise TypeError("Expected a lifecycle event and a synchronous callback")
+        callbacks = self._callbacks.setdefault(event, [])
+        if callback not in callbacks:
+            callbacks.append(callback)
+
+    def off(self, event: E, callback: Callable[[str], None]) -> None:
+        callbacks = self._callbacks.get(event)
+        if callbacks and callback in callbacks:
+            callbacks.remove(callback)
+
+    def emit(self, event: E, *, final: bool = False) -> None:
+        for callback in self._callbacks.get(event, ()):
+            asyncio.get_running_loop().call_soon(callback, self._name)
+        if final:
+            self._callbacks.clear()
 
 
 class RemoteError(RuntimeError):
@@ -116,6 +148,7 @@ class Stream:
     def __init__(self, owner: Messaging, protocol: Protocol):
         self.session = owner.session
         self.protocol = protocol
+        self.server_version = ""
         self._owner = owner
         self._rpc = ProxyServiceStub(self.session.channel).subChannel()
         self._init = RequestFactoryV1.init_sub_channel(self.session.scope, self.session.format, protocol)
@@ -240,6 +273,7 @@ class Stream:
                 raise RemoteError(header.error.message)
             if not header.HasField("init") or header.init.protocolVersion != 1:
                 raise ConnectionError(f"Invalid {self.protocol} negotiation")
+            self.server_version = header.init.version
             self._writer = asyncio.create_task(self._write())
             self._owner.track(self._writer)
             self._ready.set()
