@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -18,7 +18,7 @@ from google.protobuf.empty_pb2 import Empty
 from google.protobuf.wrappers_pb2 import BoolValue, Int32Value, StringValue
 
 from . import topic_service_messages_v1_pb2 as pb
-from ._messaging import _MAX_BYTES, Stream, pack, timeout, unpack
+from ._messaging import _MAX_BYTES, LifecycleListeners, Stream, pack, timeout, unpack
 from .common_messages_v1_pb2 import CollectionOfInt32, CollectionOfStringValues
 
 if TYPE_CHECKING:
@@ -33,6 +33,22 @@ class TopicPosition:
 
     page: int
     offset: int
+
+
+@dataclass(frozen=True)
+class SeekResult:
+    """The server's actual seek position and next head on one channel."""
+
+    channel: int
+    seeked_to: TopicPosition
+    head: TopicPosition
+
+
+class TopicLifecycleEvent(Enum):
+    """Terminal notifications for one topic handle."""
+
+    RELEASED = "topic_released"
+    DESTROYED = "topic_destroyed"
 
 
 @dataclass(frozen=True)
@@ -67,6 +83,18 @@ class PublishResult:
 def _position(value: pb.TopicPosition) -> TopicPosition:
     paged = unpack(value.position, pb.PagedPosition())
     return TopicPosition(paged.page, paged.offset)
+
+
+def _wire_position(value: TopicPosition) -> pb.TopicPosition:
+    if (
+        not isinstance(value, TopicPosition)
+        or type(value.page) is not int
+        or not -(1 << 63) <= value.page < 1 << 63
+        or type(value.offset) is not int
+        or not -(1 << 31) <= value.offset < 1 << 31
+    ):
+        raise ValueError("Expected a TopicPosition with a signed 64-bit page and 32-bit offset")
+    return pb.TopicPosition(position=pack(pb.PagedPosition(page=value.page, offset=value.offset)))
 
 
 def _acknowledge(result: pb.PublishResult, channel: int, count: int) -> PublishResult:
@@ -123,6 +151,7 @@ class NamedTopic(Generic[V]):
         self._stream = stream
         self._id = 0
         self._name = name
+        self._listeners = LifecycleListeners(TopicLifecycleEvent, name)
         self._released = False
         self._destroying = False
         self._destroyed = False
@@ -155,7 +184,19 @@ class NamedTopic(Generic[V]):
         if not self.active:
             raise RuntimeError(f"Topic {self.name!r} is no longer active")
 
-    def _event(self, event: pb.TopicServiceResponse) -> None:
+    def on(self, event: TopicLifecycleEvent, callback: Callable[[str], None]) -> None:
+        """Schedule a synchronous callback with the name when this topic retires."""
+        self._check()
+        self._listeners.on(event, callback)
+
+    def off(self, event: TopicLifecycleEvent, callback: Callable[[str], None]) -> None:
+        """Detach a listener. Already scheduled callbacks may still run."""
+        self._listeners.off(event, callback)
+
+    def _event(self, event: pb.TopicServiceResponse, topic_id: int | None = None) -> None:
+        expected = self._id if topic_id is None else topic_id
+        if expected and expected != event.proxyId:
+            return
         if event.message.Is(pb.NamedTopicEvent.DESCRIPTOR):
             if unpack(event.message, pb.NamedTopicEvent()).type == pb.TopicDestroyed:
                 self._retire(destroyed=True)
@@ -163,10 +204,13 @@ class NamedTopic(Generic[V]):
                 self._stream.detach(drain=True)
 
     def _retire(self, destroyed: bool = False) -> None:
+        if self._released or self._destroyed:
+            return
         if destroyed:
             self._destroyed = True
-        elif not self._destroyed:
+        else:
             self._released = True
+        self._listeners.emit(TopicLifecycleEvent.DESTROYED if destroyed else TopicLifecycleEvent.RELEASED, final=True)
         if self._owner.handles.get(self.name) is self:
             del self._owner.handles[self.name]
         for stream in self._opening:
@@ -189,6 +233,9 @@ class NamedTopic(Generic[V]):
             self._check()
             if not result.proxyId or stream.closed:
                 raise ConnectionError("Invalid child topic proxy")
+            # A child stream has a different topic proxy from the main stream.
+            topic_id = result.proxyId
+            stream.on_event = lambda event: self._event(event, topic_id)
             yield stream
         except BaseException:
             stream.close()
@@ -210,13 +257,25 @@ class NamedTopic(Generic[V]):
         result = await self._stream.call("GetSubscriberGroups", body=StringValue(value=self.name))
         return frozenset(unpack(result.message, CollectionOfStringValues()).values)
 
-    async def get_remaining_messages(self, group: str) -> int:
-        """Return the server's remaining message count for a durable group."""
+    async def get_channel_count(self) -> int:
+        """Ask TopicService for the current number of channels."""
+        self._check()
+        result = await self._stream.call("GetChannelCount", body=StringValue(value=self.name))
+        count = int(unpack(result.message, Int32Value()).value)
+        if count <= 0:
+            raise ValueError("Invalid topic channel count")
+        return count
+
+    async def get_remaining_messages(self, group: str, channels: Collection[int] = ()) -> int:
+        """Count uncommitted messages for a durable group. An empty collection selects all channels."""
         self._check()
         _check_group(group)
-        request = pb.GetRemainingMessagesRequest(subscriberGroup=group)
+        request = pb.GetRemainingMessagesRequest(subscriberGroup=group, channels=_channels(channels))
         result = await self._stream.call("GetRemainingMessages", self._id, request)
-        return int(unpack(result.message, Int32Value()).value)
+        count = int(unpack(result.message, Int32Value()).value)
+        if count < 0:
+            raise ValueError("Invalid remaining message count")
+        return count
 
     async def destroy_subscriber_group(self, group: str) -> None:
         """Delete the group and its retention state for all clients."""
@@ -292,6 +351,7 @@ class _Child:
         self._close_lock = asyncio.Lock()
         self._operations = asyncio.Lock()
         parent._children.add(self)
+        self._topic_event = stream.on_event
         stream.on_close = self._retire
         stream.on_event = self._event
 
@@ -309,8 +369,8 @@ class _Child:
             raise RuntimeError("Topic child is closed")
 
     def _event(self, event: pb.TopicServiceResponse) -> None:
-        if event.message.Is(pb.NamedTopicEvent.DESCRIPTOR):
-            self._parent._event(event)
+        if self._topic_event is not None and event.message.Is(pb.NamedTopicEvent.DESCRIPTOR):
+            self._topic_event(event)
 
     async def close(self) -> None:
         """Close this child, waiting for its proxy acknowledgement."""
@@ -327,8 +387,19 @@ class _Child:
 
 
 def _check_channel(channel: int) -> None:
-    if type(channel) is not int or channel < 0:
-        raise ValueError("Expected a non-negative channel number")
+    if type(channel) is not int or not 0 <= channel < 1 << 31:
+        raise ValueError("Expected a non-negative 32-bit channel number")
+
+
+def _channels(channels: Collection[int]) -> tuple[int, ...]:
+    if not isinstance(channels, Collection) or isinstance(channels, (str, bytes, bytearray)):
+        raise ValueError("Expected a collection of channels")
+    values = tuple(channels)
+    for channel in values:
+        _check_channel(channel)
+    if len(set(values)) != len(values):
+        raise ValueError("Repeated channel number")
+    return values
 
 
 class Publisher(_Child, Generic[V]):
@@ -480,7 +551,70 @@ class Subscriber(_Child, Generic[V]):
         """Return a snapshot of the current assignment. Ownership can change."""
         self._check()
         reply = await self._stream.call("GetOwnedChannels", self._id)
-        return frozenset(unpack(reply.message, CollectionOfInt32()).values)
+        return frozenset(_channels(unpack(reply.message, CollectionOfInt32()).values))
+
+    async def get_heads(self, channels: Collection[int] | None = None) -> dict[int, TopicPosition]:
+        """Return heads for selected channels, defaulting to a snapshot of owned channels."""
+        self._check()
+        async with asyncio.timeout(timeout(self._stream.session)):
+            # An empty wire list may produce no heads, even when we own channels.
+            selected = await self.get_owned_channels() if channels is None else _channels(channels)
+            if not selected:
+                return {}
+            request = CollectionOfInt32(values=selected)
+            reply = await self._stream.call("GetSubscriberHeads", self._id, request)
+            heads = self._positions(unpack(reply.message, pb.MapOfChannelAndPosition()))
+            if not heads.keys() <= set(selected):
+                raise ValueError("Unrequested subscriber head")
+            return heads
+
+    async def get_last_committed(self) -> dict[int, TopicPosition]:
+        """Return the last committed positions reported by the subscriber."""
+        self._check()
+        # The v1 request name has one 't' in Commited.
+        reply = await self._stream.call("GetLastCommited", self._id)
+        return self._positions(unpack(reply.message, pb.MapOfChannelAndPosition()))
+
+    @staticmethod
+    def _positions(reply: pb.MapOfChannelAndPosition) -> dict[int, TopicPosition]:
+        result = {}
+        for channel, position in reply.positions.items():
+            _check_channel(channel)
+            result[channel] = _position(position)
+        return result
+
+    async def is_position_committed(self, channel: int, position: TopicPosition) -> bool:
+        """Ask the service whether this channel position has been committed."""
+        self._check()
+        _check_channel(channel)
+        request = pb.ChannelAndPosition(channel=channel, position=_wire_position(position))
+        result = await self._stream.call("IsPositionCommitted", self._id, request)
+        return bool(unpack(result.message, BoolValue()).value)
+
+    @asynccontextmanager
+    async def _position_change(self) -> AsyncIterator[None]:
+        # Include waiting behind a receive or earlier change in the caller's deadline.
+        async with asyncio.timeout(timeout(self._stream.session)), self._operations:
+            self._check()
+            try:
+                yield
+            except (asyncio.CancelledError, TimeoutError):
+                # Once dispatched, a late change could race the next receive.
+                self._stream.close()
+                raise
+
+    async def seek(self, channel: int, position: TopicPosition) -> SeekResult:
+        """Seek one channel. The server may clamp the requested position."""
+        self._check()
+        _check_channel(channel)
+        request = pb.SeekRequest(byPosition=pb.MapOfChannelAndPosition(positions={channel: _wire_position(position)}))
+        async with self._position_change():
+            result = await self._stream.call("SeekSubscriber", self._id, request)
+            positions = unpack(result.message, pb.SeekResponse()).positions
+            if len(positions) != 1 or channel not in positions:
+                raise ValueError("Mismatched seek response")
+            pair = positions[channel]
+            return SeekResult(channel, _position(pair.seekedTo), _position(pair.head))
 
     async def receive(self) -> TopicElement[V] | None:
         """Receive one element or None for an empty non-blocking read."""
@@ -489,6 +623,13 @@ class Subscriber(_Child, Generic[V]):
 
     async def receive_many(self, max_messages: int) -> tuple[TopicElement[V], ...]:
         """Read up to max_messages. Cancelling a dispatched receive retires this subscriber."""
+        return await self._receive(max_messages, self._complete_on_empty)
+
+    async def receive_wait(self, max_messages: int = 1) -> tuple[TopicElement[V], ...]:
+        """Wait for a nonempty batch within one request timeout, even on a non-blocking subscriber."""
+        return await self._receive(max_messages, False)
+
+    async def _receive(self, max_messages: int, complete_on_empty: bool) -> tuple[TopicElement[V], ...]:
         if type(max_messages) is not int or not 1 <= max_messages <= 2**31 - 1:
             raise ValueError("Expected a positive 32-bit message count")
         self._check()
@@ -511,7 +652,7 @@ class Subscriber(_Child, Generic[V]):
                             return tuple(self._element(row) for row in received.values)
                     elif received.status != pb.ChannelExhausted or received.values:
                         raise RuntimeError(f"Receive failed with status {received.status}")
-                    if self._complete_on_empty:
+                    if complete_on_empty:
                         return ()
                     # Older proxies do not always send a populated event.
                     try:
@@ -546,9 +687,10 @@ class Subscriber(_Child, Generic[V]):
             element.position,
         ):
             raise ValueError("Expected an element received by this subscriber")
-        position = pb.PagedPosition(page=element.position.page, offset=element.position.offset)
-        request = pb.ChannelAndPosition(channel=element.channel, position=pb.TopicPosition(position=pack(position)))
-        result = await self._stream.call("CommitPosition", self._id, request)
+        _check_channel(element.channel)
+        request = pb.ChannelAndPosition(channel=element.channel, position=_wire_position(element.position))
+        async with self._position_change():
+            result = await self._stream.call("CommitPosition", self._id, request)
         reply = unpack(result.message, pb.CommitResponse())
         status = CommitStatus(reply.status)
         at = _position(reply.position) if reply.HasField("position") else None

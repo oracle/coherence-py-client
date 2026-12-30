@@ -33,6 +33,7 @@ from tests.messaging_api import (
     check_queues,
     check_recovery,
     check_subscribers,
+    check_topic_controls,
     witness,
 )
 from tests.messaging_portable import check_portable
@@ -210,6 +211,7 @@ async def probe(member: Any, port: str, expect_topics: bool, expect_expiry: bool
             if expect_topics:
                 await check_publishers(session, member)
                 await check_subscribers(session, member)
+                await check_topic_controls(session, member)
                 await check_recovery(session, member)
                 await check_assignment(session, member)
                 await check_anonymous(session, member)

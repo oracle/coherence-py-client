@@ -12,22 +12,24 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
 from google.protobuf.empty_pb2 import Empty
-from google.protobuf.wrappers_pb2 import Int32Value
+from google.protobuf.wrappers_pb2 import BoolValue, Int32Value, StringValue
 
 from coherence import (
     CommitStatus,
     NamedTopic,
     Options,
     Publisher,
+    SeekResult,
     Session,
     Subscriber,
+    TopicLifecycleEvent,
     TopicPosition,
     pof,
     request_timeout,
 )
 from coherence import topic_service_messages_v1_pb2 as pb
 from coherence._messaging import RemoteError, pack, unpack
-from coherence.common_messages_v1_pb2 import Complete, ErrorMessage
+from coherence.common_messages_v1_pb2 import CollectionOfInt32, Complete, ErrorMessage
 from coherence.serialization import PofSerializer
 from coherence.topic import _acknowledge
 from tests.pof_types import Account, NewAccount, new_context, old_context
@@ -49,11 +51,11 @@ class TopicWire(Wire):
         self.respond(key, message=pack(row))
         self.respond(key, complete=Complete())
 
-    async def ensure(self, fmt: str = "json") -> None:
+    async def ensure(self, fmt: str = "json", *, topic_id: int = 3) -> None:
         await self.init("TopicService", fmt=fmt)
         key, body = await self.request("EnsureTopic")
         assert unpack(body, pb.EnsureTopicRequest()).topic == "news"
-        self.answer(key, 3)
+        self.answer(key, topic_id)
 
 
 @pytest_asyncio.fixture
@@ -221,6 +223,9 @@ async def test_topic_destroy_event_does_not_complete_request(topic: NamedTopic[s
     wire = topic._stream._rpc
     publisher_wire = TopicWire()
     pub = await publisher(topic, publisher_wire)
+    events: list[str] = []
+    topic.on(TopicLifecycleEvent.DESTROYED, events.append)
+    topic.on(TopicLifecycleEvent.RELEASED, events.append)
     destroying = asyncio.create_task(topic.destroy())
     key, _ = await wire.request("DestroyTopic")
     event = pb.NamedTopicEvent(type=pb.TopicDestroyed)
@@ -233,13 +238,14 @@ async def test_topic_destroy_event_does_not_complete_request(topic: NamedTopic[s
     with pytest.raises(RemoteError, match="late failure"):
         await destroying
     assert topic.destroyed
+    assert events == ["news"]
 
 
 async def subscriber(topic: NamedTopic[str], wire: TopicWire, *, empty: bool = False) -> Subscriber[str]:
     with patch("coherence._messaging.ProxyServiceStub") as stub:
         stub.return_value.subChannel.return_value = wire
         task = asyncio.create_task(topic.create_subscriber("workers", complete_on_empty=empty))
-        await wire.ensure(topic._session.format)
+        await wire.ensure(topic._session.format, topic_id=5)
         key, body = await wire.request("EnsureSimpleSubscriber")
         request = unpack(body, pb.EnsureSimpleSubscriberRequest())
         assert request.subscriberGroup == "workers"
@@ -436,3 +442,230 @@ async def test_pof_topic_failures_isolate_subscriber(topic: NamedTopic[Any], bad
     assert pub.closed
     assert fresh.closed
     assert pw.sent.empty()
+
+
+@pytest.mark.asyncio
+async def test_topic_channel_counts(topic: NamedTopic[str]) -> None:
+    wire = topic._stream._rpc
+    for count in (17, 0, -1):
+        pending = asyncio.create_task(topic.get_channel_count())
+        key, body = await wire.request("GetChannelCount")
+        assert unpack(body, StringValue()).value == "news"
+        wire.answer(key, 0, Int32Value(value=count))
+        if count > 0:
+            assert await pending == count
+        else:
+            with pytest.raises(ValueError):
+                await pending
+    for channels, remaining in (([], 2), ([1, 0], 0), ([1], -1)):
+        pending = asyncio.create_task(topic.get_remaining_messages("workers", channels))
+        key, body = await wire.request("GetRemainingMessages", 3)
+        request = unpack(body, pb.GetRemainingMessagesRequest())
+        assert request.subscriberGroup == "workers" and list(request.channels) == channels
+        wire.answer(key, 3, Int32Value(value=remaining))
+        if remaining < 0:
+            with pytest.raises(ValueError):
+                await pending
+        else:
+            assert await pending == remaining
+
+
+@pytest.mark.asyncio
+async def test_subscriber_position_snapshots(topic: NamedTopic[str]) -> None:
+    wire = TopicWire()
+    sub = await subscriber(topic, wire)
+    assert await sub.get_heads([]) == {}
+    page = (1 << 53) + 1
+    heads = asyncio.create_task(sub.get_heads())
+    key, _ = await wire.request("GetOwnedChannels", 8)
+    wire.answer(key, 8, CollectionOfInt32(values=[0, 2]))
+    key, body = await wire.request("GetSubscriberHeads", 8)
+    assert set(unpack(body, CollectionOfInt32()).values) == {0, 2}
+    wire.answer(key, 8, pb.MapOfChannelAndPosition(positions={0: item(-1).position, 2: item(0).position}))
+    assert await heads == {0: TopicPosition(page, -1), 2: TopicPosition(page, 0)}
+    last = asyncio.create_task(sub.get_last_committed())
+    key, body = await wire.request("GetLastCommited", 8)
+    assert not body.type_url
+    wire.answer(key, 8, pb.MapOfChannelAndPosition(positions={2: item(3).position}))
+    assert await last == {2: TopicPosition(page, 3)}
+    check = asyncio.create_task(sub.is_position_committed(2, TopicPosition(page, 3)))
+    key, body = await wire.request("IsPositionCommitted", 8)
+    assert unpack(body, pb.ChannelAndPosition()) == pb.ChannelAndPosition(channel=2, position=item(3).position)
+    wire.answer(key, 8, BoolValue(value=False))
+    assert await check is False
+    for bad in ({-1: item(3).position}, {1: item(3).position}, {0: pb.TopicPosition()}):
+        heads = asyncio.create_task(sub.get_heads([0]))
+        key, _ = await wire.request("GetSubscriberHeads", 8)
+        wire.answer(key, 8, pb.MapOfChannelAndPosition(positions=bad))
+        with pytest.raises(ValueError):
+            await heads
+    for ids in ([1, 1], [-1]):
+        owned = asyncio.create_task(sub.get_owned_channels())
+        key, _ = await wire.request("GetOwnedChannels", 8)
+        wire.answer(key, 8, CollectionOfInt32(values=ids))
+        with pytest.raises(ValueError):
+            await owned
+    assert not sub.closed
+
+
+@pytest.mark.asyncio
+async def test_invalid_position_arguments_never_dispatch(topic: NamedTopic[str]) -> None:
+    wire = TopicWire()
+    sub = await subscriber(topic, wire)
+    invalid: list[Any] = ["", b"0", [True], [0, 0], [-1], [1 << 31], [1.1]]
+    for channels in invalid:
+        with pytest.raises(ValueError):
+            await topic.get_remaining_messages("workers", channels)
+        with pytest.raises(ValueError):
+            await sub.get_heads(channels)
+    invalid = [None, TopicPosition(True, 1), TopicPosition(1 << 63, 0), TopicPosition(9, 1 << 31)]
+    for operation in (sub.seek, sub.is_position_committed):
+        for position in invalid:
+            with pytest.raises(ValueError):
+                await operation(0, position)
+        with pytest.raises(ValueError):
+            await operation(-1, TopicPosition(0, 1))
+    assert topic._stream._rpc.sent.empty() and wire.sent.empty()
+
+
+@pytest.mark.asyncio
+async def test_position_changes_serialize_with_receive(topic: NamedTopic[str]) -> None:
+    wire = TopicWire()
+    sub = await subscriber(topic, wire, empty=True)
+    read = asyncio.create_task(sub.receive_wait())
+    key, _ = await wire.request("SimpleReceive", 8)
+    row = delivery(topic, 0)
+    wire.answer(key, 8, pb.SimpleReceiveResponse(values=[row]))
+    (element,) = await read
+
+    read = asyncio.create_task(sub.receive_wait(2))
+    key, body = await wire.request("SimpleReceive", 8)
+    assert unpack(body, pb.SimpleReceiveRequest()).maxMessages == 2
+    wire.answer(key, 8, pb.SimpleReceiveResponse(status=pb.ChannelExhausted))
+    key, _ = await wire.request("SimpleReceive", 8)
+    commit = asyncio.create_task(sub.commit(element))
+    seek = asyncio.create_task(sub.seek(0, TopicPosition(2**53 + 1, 99)))
+    await asyncio.sleep(0)
+    assert wire.sent.empty()
+    wire.answer(key, 8, pb.SimpleReceiveResponse(values=[delivery(topic, 1)]))
+    assert (await read)[0].channel == 1
+    key, _ = await wire.request("CommitPosition", 8)
+    assert wire.sent.empty()
+    wire.answer(key, 8, pb.CommitResponse(channel=0, position=row.position, status=pb.Committed))
+    assert (await commit).successful
+    key, body = await wire.request("SeekSubscriber", 8)
+    request = unpack(body, pb.SeekRequest())
+    assert request.byPosition.positions == {0: item(99).position}
+    next_read = asyncio.create_task(sub.receive())
+    await asyncio.sleep(0)
+    assert wire.sent.empty()
+    # The server can clamp the requested offset.
+    pair = pb.SeekedPositions(seekedTo=item(4).position, head=item(5).position)
+    wire.answer(key, 8, pb.SeekResponse(positions={0: pair}))
+    assert await seek == SeekResult(0, TopicPosition(2**53 + 1, 4), TopicPosition(2**53 + 1, 5))
+    key, _ = await wire.request("SimpleReceive", 8)
+    wire.answer(key, 8, pb.SimpleReceiveResponse())
+    assert await next_read is None
+
+
+@pytest.mark.asyncio
+async def test_seek_rejects_bad_or_failed_acknowledgements(topic: NamedTopic[str]) -> None:
+    wire = TopicWire()
+    sub = await subscriber(topic, wire)
+    pair = pb.SeekedPositions(seekedTo=item(4).position, head=item(5).position)
+    for positions in ({}, {1: pair}, {0: pair, 1: pair}, {0: pb.SeekedPositions(head=item(4).position)}):
+        seek = asyncio.create_task(sub.seek(0, TopicPosition(0, 9)))
+        key, _ = await wire.request("SeekSubscriber", 8)
+        wire.answer(key, 8, pb.SeekResponse(positions=positions))
+        with pytest.raises(ValueError):
+            await seek
+    seek = asyncio.create_task(sub.seek(0, TopicPosition(0, 9)))
+    key, _ = await wire.request("SeekSubscriber", 8)
+    response = pb.SeekResponse(positions={0: pair})
+    wire.respond(key, message=pack(pb.TopicServiceResponse(proxyId=8, message=pack(response))))
+    wire.respond(key, error=ErrorMessage(message="ownership changed"))
+    with pytest.raises(RemoteError, match="ownership changed"):
+        await seek
+    assert wire.sent.empty()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["commit", "seek"])
+async def test_position_cancellation_before_and_after_dispatch(topic: NamedTopic[str], op: str) -> None:
+    wire = TopicWire()
+    sub = await subscriber(topic, wire)
+    read = asyncio.create_task(sub.receive_wait())
+    key, _ = await wire.request("SimpleReceive", 8)
+    wire.answer(key, 8, pb.SimpleReceiveResponse(values=[delivery(topic, 1)]))
+    (row,) = await read
+
+    async def change() -> None:
+        if op == "seek":
+            await sub.seek(1, row.position)
+        else:
+            await sub.commit(row)
+
+    async with sub._operations, request_timeout(0.02):
+        with pytest.raises(TimeoutError):
+            await change()
+    assert not sub.closed and wire.sent.empty()
+    task = asyncio.create_task(change())
+    key, _ = await wire.request("SeekSubscriber" if op == "seek" else "CommitPosition", 8)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    wire.respond(key, complete=Complete())
+    assert sub.closed and wire.sent.empty() and topic.active
+
+
+@pytest.mark.asyncio
+async def test_wait_uses_one_deadline_and_never_retries_error(topic: NamedTopic[str]) -> None:
+    wire = TopicWire()
+    sub = await subscriber(topic, wire, empty=True)
+    async with request_timeout(0.15):
+        waiting = asyncio.create_task(sub.receive_wait())
+    # Keep returning empty success. A renewed deadline per call would keep polling.
+    async with asyncio.timeout(2):
+        attempts = 0
+        while not waiting.done():
+            try:
+                frame = await asyncio.wait_for(wire.sent.get(), 0.05)
+            except TimeoutError:
+                continue
+            attempts += 1
+            wire.answer(frame.id, 8, pb.SimpleReceiveResponse())
+        with pytest.raises(TimeoutError):
+            await waiting
+    assert attempts >= 2 and sub.closed
+    wire = TopicWire()
+    sub = await subscriber(topic, wire, empty=True)
+    waiting = asyncio.create_task(sub.receive_wait())
+    key, _ = await wire.request("SimpleReceive", 8)
+    wire.respond(key, error=ErrorMessage(message="receive denied"))
+    with pytest.raises(RemoteError):
+        await waiting
+    assert sub.closed and wire.sent.empty() and topic.active
+
+
+@pytest.mark.asyncio
+async def test_topic_lifecycle_is_scoped_and_terminal(topic: NamedTopic[str]) -> None:
+    events: list[str] = []
+    removed: list[str] = []
+    topic.on(TopicLifecycleEvent.DESTROYED, events.append)
+    topic.on(TopicLifecycleEvent.RELEASED, events.append)
+    topic.on(TopicLifecycleEvent.DESTROYED, removed.append)
+    topic.off(TopicLifecycleEvent.DESTROYED, removed.append)
+    wire = TopicWire()
+    sub = await subscriber(topic, wire)
+    event = pack(pb.NamedTopicEvent(type=pb.TopicDestroyed))
+    # The main stream's ID (3) is not the topic ID on this subscriber's stream (5).
+    wire.respond(0, message=pack(pb.TopicServiceResponse(proxyId=3, type=pb.Event, message=event)))
+    await asyncio.sleep(0)
+    assert topic.active and not events
+    wire.respond(0, message=pack(pb.TopicServiceResponse(proxyId=5, type=pb.Event, message=event)))
+    async with asyncio.timeout(2):
+        while not events:
+            await asyncio.sleep(0)
+    assert sub.closed and topic.destroyed and not removed
+    await topic.release()
+    assert events == ["news"]

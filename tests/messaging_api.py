@@ -17,6 +17,7 @@ from coherence import (
     Session,
     Subscriber,
     TopicElement,
+    TopicLifecycleEvent,
     pof,
 )
 from coherence.client import OperationNotSupportedError
@@ -203,6 +204,70 @@ async def delivery(sub: Subscriber[str]) -> TopicElement[str]:
         return row
 
 
+async def check_topic_controls(session: Session, java: Any) -> None:
+    name = "position-" + uuid4().hex
+    topic: NamedTopic[str] = await session.get_topic(name)
+    count = await topic.get_channel_count()
+    assert count > 1
+    await topic.ensure_subscriber_group("python")
+    worker = await topic.create_subscriber("python", complete_on_empty=True)
+    assert await worker.receive() is None
+    assert await worker.get_owned_channels() == frozenset(range(count))
+    positions = (await witness(java, "publish", name)).split()
+    assert len(positions) == 2
+    assert await topic.get_remaining_messages("python", [0]) == 2
+    assert await topic.get_remaining_messages("python", [1]) == 0
+    (first,) = await worker.receive_wait()
+    assert first.value == "one" and first.channel == 0
+    assert f"{first.position.page}/{first.position.offset}" == positions[0]
+    assert 0 in await worker.get_heads([0])
+    assert not await worker.is_position_committed(0, first.position)
+    assert (await worker.commit(first)).successful
+    assert await worker.is_position_committed(0, first.position)
+    assert (await worker.get_last_committed())[0] == first.position
+    assert await topic.get_remaining_messages("python", [0, 1]) == 1
+    assert await witness(java, "remaining", name) == "1"
+    (second,) = await worker.receive_wait()
+    assert second.value == "two" and second.channel == 0
+    assert f"{second.position.page}/{second.position.offset}" == positions[1]
+    assert 0 in await worker.get_heads()
+    actual = await worker.seek(0, first.position)
+    assert actual.channel == 0 and actual.seeked_to == first.position and actual.head == second.position
+    assert not await worker.is_position_committed(0, second.position)
+    assert await witness(java, "remaining", name) == "1"
+    # A seek acknowledgement does not promise immediate delivery. Independently
+    # check durable recovery after a lost subscriber and an uncommitted row.
+    worker._stream.close()
+    assert worker.closed and topic.active
+    worker = await topic.create_subscriber("python", complete_on_empty=True)
+    (again,) = await worker.receive_wait()
+    assert again.channel == 0 and again.position == second.position and again.value == second.value
+    assert not await worker.is_position_committed(0, again.position)
+    assert (await worker.commit(again)).successful
+    assert (await worker.get_last_committed())[0] == again.position
+    assert await witness(java, "remaining", name) == "0"
+    assert await worker.receive() is None
+
+    destroyed: asyncio.Queue[str] = asyncio.Queue()
+    topic.on(TopicLifecycleEvent.DESTROYED, destroyed.put_nowait)
+    peer = await Session.create(Options(address=session.options.address, ser_format=session.format))
+    try:
+        await (await peer.get_topic(name)).destroy()
+        assert await asyncio.wait_for(destroyed.get(), 10) == name
+        assert topic.destroyed and worker.closed
+    finally:
+        await peer.close()
+    fresh: NamedTopic[str] = await session.get_topic(name)
+    assert fresh is not topic and await fresh.get_channel_count() == count
+    released: asyncio.Queue[str] = asyncio.Queue()
+    fresh.on(TopicLifecycleEvent.RELEASED, released.put_nowait)
+    await fresh.release()
+    assert await asyncio.wait_for(released.get(), 5) == name
+    assert destroyed.empty() and fresh.released
+    await (await session.get_topic(name)).destroy()
+    print("verified topic controls", session.format)
+
+
 async def check_subscribers(session: Session, java: Any) -> None:
     name = "subscribe-" + uuid4().hex
     topic: NamedTopic[str] = await session.get_topic(name)
@@ -296,7 +361,7 @@ async def check_assignment(session: Session, java: Any) -> None:
     topic: NamedTopic[str] = await session.get_topic("assign-" + uuid4().hex)
     publisher = await topic.create_publisher()
     channels = frozenset(range(publisher.channel_count))
-    assert len(channels) > 1
+    assert len(channels) == await topic.get_channel_count() > 1
     group = "balance"
     left = await topic.create_subscriber(group, complete_on_empty=True)
     # The first receive initializes the subscriber and its channel assignment.
