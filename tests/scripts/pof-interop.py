@@ -50,6 +50,7 @@ from tests.near_invalidation import java_writer, near_invalidation
 from tests.near_lifecycle import near_lifecycle
 from tests.near_present import near_present
 from tests.near_readers import near_readers
+from tests.numeric_aggregates import historical_double_max, numeric_aggregates
 from tests.path_controls import path_controls
 from tests.pof_arrays import array_controls
 from tests.pof_controls import verify_controls
@@ -563,6 +564,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
         if Path(path).name.startswith("coherence-") and Path(path).name[len("coherence-") :][:1].isdigit()
     ]
     core = core_path.name
+    old_max = historical_double_max(core_path)
     sorted_results = has_sorted_results(deps)
     numbered_pages = has_numbered_pages(deps)
     # The 14.1.2 core has no AI classes or POF registrations.
@@ -671,6 +673,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                             for service in ("pof", "java"):
                                 runner.run(empty_selection(session, service))
                                 runner.run(aggregate_results(session, service))
+                                runner.run(numeric_aggregates(session, service, old_max))
                                 runner.run(bulk_targets(session, service))
                                 runner.run(extend_controls(session, observer, service))
                         finally:

@@ -92,12 +92,11 @@ Check the result inside groups and composite results as well.
   collapsing keys under Python equality. Go observed JSON-to-POF compound
   grouping errors on 14.1.2-0-10, 15.1.1-0-6, 26.1.0-0-0 and 26.10.
   The same combination passed on 27.01 build 86.
-* Keep decimal sum and average semantics. Java's conversion of primitive
+* The default sum and average use decimal arithmetic. Java's conversion of primitive
   inputs through double can lose low bits above 53 bits. The
-  `Go numeric fixtures`_ and `JS numeric controls`_ show how to request
-  explicit Long or Double arithmetic via POF. Stock JSON lacks these
-  aliases. Preserve signed 64-bit overflow, floating-point behavior and
-  empty results. Verify older deployments for `DoubleMax issue 256`_
+  `Go numeric fixtures`_ and `JS numeric controls`_ use the same
+  explicit Long and Double operations as Python. See :doc:`aggregation`
+  for the POF API and empty results. Verify older deployments for `DoubleMax issue 256`_
   before relying on negative-only or zero-only maxima.
 
 **Navigation.** The `Java cache`_, `C++ cache`_ and `.NET cache`_ can copy

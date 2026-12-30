@@ -270,8 +270,12 @@ Result and control limits
   Java converts primitive numbers through ``doubleValue()`` before decimal
   aggregation. For example, summing Long values ``2**60 + 1`` and ``2**60``
   returned ``2**61``. Use care above 53 bits of integer precision.
-  Decimal decoding applies only to results. Decimal cache writes remain
-  outside the supported subset.
+  Use ``long_sum`` to retain that low bit. Decimal aggregate results decode
+  as ``Decimal``. Use ``pof.BigDecimal`` for a decimal cache value.
+* The explicit Long and Double operations in :doc:`aggregation` return
+  ``pof.Int64`` and ``pof.Float64`` respectively, or ``None`` when no
+  non-null values match. These result types also apply inside composite,
+  grouped and priority aggregations.
 * ``distinct`` and ``top(n)`` return lists. Distinct order is unspecified.
   ``reduce`` maps cache keys to projections and ``group_by`` maps hashable
   group keys to results, optionally filtered with a predicate on each result.

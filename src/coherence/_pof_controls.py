@@ -103,6 +103,13 @@ _EXTRACTING_AGGREGATORS: dict[type[Any], int] = {
     a.AverageAggregator: 20,
     a.SumAggregator: 23,
     a.DistinctValuesAggregator: 29,
+    a.LongSumAggregator: 38,
+    a.LongMinAggregator: 37,
+    a.LongMaxAggregator: 36,
+    a.DoubleSumAggregator: 33,
+    a.DoubleAverageAggregator: 30,
+    a.DoubleMinAggregator: 32,
+    a.DoubleMaxAggregator: 31,
     a.ReducerAggregator: 250,
 }
 
