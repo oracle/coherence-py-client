@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, Final, Iterable, Type, TypeVar, cast
 import jsonpickle
 
 from . import _pof
-from .pof import PofContext, PofFrame, _ValueReader, _ValueWriter, _VectorValue
+from .pof import GraphRecord, PofContext, PofFrame, _ValueReader, _ValueWriter, _VectorValue
 
 T = TypeVar("T", covariant=True)
 
@@ -388,6 +388,8 @@ class JavaProxyPickler(jsonpickle.Pickler):
         self._bindings = bindings or _JsonBindings()
 
     def _flatten(self, obj: Any) -> dict[str, str] | None | dict[str, Any] | Decimal:
+        if isinstance(obj, GraphRecord):
+            raise TypeError("Use pof.encode_graph and a POF cache")
         if isinstance(obj, PofFrame):
             raise TypeError("PofFrame requires a POF cache and encoded()")
         if isinstance(obj, int):
