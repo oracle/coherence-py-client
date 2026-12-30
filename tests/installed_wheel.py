@@ -4,6 +4,7 @@
 
 """Exercise the installed distribution against the pinned split-member fixture."""
 
+import argparse
 import asyncio
 import hashlib
 import importlib.util
@@ -20,6 +21,7 @@ from coherence import Options, Session, pof
 from coherence.serialization import proxy
 from tests.aggregate_results import aggregate_results
 from tests.bulk_targets import bulk_targets
+from tests.empty_reducers import empty_reducers
 from tests.empty_selection import empty_selection
 
 
@@ -66,13 +68,17 @@ async def rejected_writes(session: Session, service: str) -> None:
         await cache.release()
 
 
-async def check(port: str, version: int, fmt: str) -> None:
+async def check(port: str, version: int, fmt: str, verify_json: bool) -> None:
     context = pof.PofContext() if fmt == "pof" else None
     options = Options(address=f"127.0.0.1:{port}", ser_format=fmt, pof_context=context)
     session = await Session.create(options) if version else Session(options)
     try:
         assert session._protocol_version == version and session.format == fmt
         for service in ("pof", "java"):
+            # POF works on historical servers. The JSON check requires the
+            # published Java fix for empty final results (oracle/coherence#259).
+            if fmt == "pof" or verify_json:
+                await empty_reducers(session, service)
             await empty_selection(session, service)
             await aggregate_results(session, service)
             await bulk_targets(session, service)
@@ -83,7 +89,7 @@ async def check(port: str, version: int, fmt: str) -> None:
         await session.close()
 
 
-def main(wheel: Path, fixtures: Path, classpath: Path) -> None:
+def main(wheel: Path, fixtures: Path, classpath: Path, verify_json: bool) -> None:
     verify_install(wheel)
     spec = importlib.util.spec_from_file_location("s2", fixtures / "live/run.py")
     assert spec and spec.loader
@@ -94,8 +100,14 @@ def main(wheel: Path, fixtures: Path, classpath: Path) -> None:
         with s2.cluster(cp) as (_, _, port):
             for version in (0, 1):
                 for fmt in ("json", "pof"):
-                    runner.run(asyncio.wait_for(check(port, version, fmt), 120))
+                    runner.run(asyncio.wait_for(check(port, version, fmt, verify_json), 120))
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path)
+    parser.add_argument("fixtures", type=Path)
+    parser.add_argument("classpath", type=Path)
+    parser.add_argument("--empty-json-reducers", action="store_true", help="Require the published Java #259 fix")
+    args = parser.parse_args()
+    main(args.wheel, args.fixtures, args.classpath, args.empty_json_reducers)

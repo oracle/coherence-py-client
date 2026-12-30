@@ -269,3 +269,28 @@ For release sign-off, download the published wheel with
 into a new directory. Rerun the same command against that file. Match the
 logged digest with the PyPI file digest and record the version, SHA-256,
 tested CE builds and results in [#481](https://github.com/oracle/coherence-py-client/issues/481).
+
+### Qualify a Java publication for empty JSON reducers
+
+On affected deployments the server can fail while serializing an empty
+`ReducerAggregator` result. Python propagates the failure. An exception
+cannot establish that a query matched zero rows. Avoid replaying the call
+or replacing a failed reduction with an empty dictionary.
+
+The wheel check always exercises empty POF reducers. To run the additional
+JSON cases, use an independently verified published CE classpath containing
+[the Java fix](https://github.com/oracle/coherence/issues/259) on both the
+proxy and storage member. Supply the wheel and fixtures as above.
+
+```sh
+bash tests/scripts/qualify-wheel.sh "$wheel" "$fixtures" "$classpath_file" --empty-json-reducers
+```
+
+Require `verified reducers` lines for each of `empty-cache`, `no-match`,
+`empty-keys` and `populated` in all eight protocol, serializer and storage
+combinations. Each line covers a single extractor, a multi-extractor,
+a priority wrapper and a composite containing both reducers and Count.
+Expect two empty maps and a zero in the empty composite. Require all eight
+`verified reducer reuse` lines as well. A failed assertion or RPC fails the
+run. Record the wheel digest, server artifact and classpath checksums and
+results in [#482](https://github.com/oracle/coherence-py-client/issues/482).
