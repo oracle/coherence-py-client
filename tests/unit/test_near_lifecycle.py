@@ -72,7 +72,7 @@ async def test_handle_options_in_both_orders(front: Any, other: CacheOptions) ->
 
 async def test_remote_truncate_purges_before_public_callbacks(front: Any) -> None:
     near = front._near_cache
-    await near.put("a", "old")
+    await near.put(near.identity("a"), "old")
     stats = front.near_cache_stats
     assert stats.bytes > 0
     seen = []
@@ -93,7 +93,7 @@ async def test_remote_truncate_purges_before_public_callbacks(front: Any) -> Non
 
 async def test_gap_purges_and_read_started_before_ack_bypasses_front(front: Any) -> None:
     manager = front._events_manager
-    await front._near_cache.put("a", "old")
+    await front._near_cache.put(front._near_cache.identity("a"), "old")
     stats = front.near_cache_stats
     manager._disconnect()
     assert (stats.size, stats.bytes) == (0, 0)
@@ -156,7 +156,7 @@ async def test_late_reply_cannot_revive_cleared_state(front: Any, event: str) ->
 
 
 async def test_truncate_during_partially_cached_bulk_read(front: Any) -> None:
-    await front._near_cache.put("a", "resident")
+    await front._near_cache.put(front._near_cache.identity("a"), "resident")
     sent, resume = asyncio.Event(), asyncio.Event()
 
     async def rows() -> AsyncIterator[MapEntry[str, str]]:
@@ -193,7 +193,7 @@ async def test_gap_during_session_wait_does_not_hit_new_generation(front: Any) -
         await waiting.wait()
         front._events_manager._disconnect()
         await front._events_manager._reconnect()
-        await front._near_cache.put("a", "newer")
+        await front._near_cache.put(front._near_cache.identity("a"), "newer")
         resume.set()
         assert await task == "backing"
         assert front.near_cache_stats.gets == 0
@@ -205,7 +205,7 @@ async def test_session_close_invalidates_before_session_callbacks(front: Any) ->
     session = front.session
     session._closed = False
     session._caches = {front.name: front}
-    await front._near_cache.put("a", "old")
+    await front._near_cache.put(front._near_cache.identity("a"), "old")
     stats = front.near_cache_stats
     seen = []
     session._emitter.on(SessionLifecycleEvent.CLOSED.value, lambda: seen.append((stats.size, stats.bytes)))
@@ -221,7 +221,7 @@ async def test_late_release_does_not_forget_recreated_handle(front: Any) -> None
     session = front.session
     session._caches = {front.name: front}
     Session._setup_event_handlers(session, front)
-    await front._near_cache.put("a", "old")
+    await front._near_cache.put(front._near_cache.identity("a"), "old")
     front._internal_emitter.emit(MapLifecycleEvent.DESTROYED.value, front.name)
     assert front.near_cache_stats.size == 0
     assert not session._caches
@@ -261,7 +261,7 @@ async def test_session_closed_during_initial_ack_never_publishes_handle(front: A
 
 async def test_failed_resubscription_remains_cold_through_retry(front: Any) -> None:
     manager = front._events_manager
-    await front._near_cache.put("a", "old")
+    await front._near_cache.put(front._near_cache.identity("a"), "old")
     stats = front.near_cache_stats
     manager._disconnect()
     retry, accept = asyncio.Event(), asyncio.Event()

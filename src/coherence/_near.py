@@ -28,7 +28,8 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
     def __init__(self, name: str, options: NearCacheOptions, serializer: Serializer) -> None:
         super().__init__(name, options)
         # Invalidate mode owns immutable frames. Legacy update mode keeps Python objects.
-        self._codec = serializer if options.mode == "invalidate" else None
+        self._codec = serializer
+        self._invalidate_only = options.mode == "invalidate"
         self.disabled = False
         self._fills: dict[Any, asyncio.Event] = {}
         self._active = 0
@@ -36,22 +37,25 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         self._writes: dict[Any, int] = {}
         self._global_writes = 0
 
-    def identity(self, key: K) -> Any:
-        return key if self._codec is None else self._codec.serialize_key(key)
+    def identity(self, key: K) -> bytes:
+        return self._codec._key_identity(self._codec.serialize_key(key))
+
+    def event_identity(self, frame: bytes) -> bytes:
+        if self._codec.format == "pof":
+            self._codec.deserialize_key(frame)  # validate the POF key before admission
+        return self._codec._key_identity(frame)
 
     def _keys(self, identities: set[Any]) -> set[K]:
-        if self._codec is None:
-            return identities.copy()
         keys = {self._codec.deserialize_key(i) for i in identities}
         if {self.identity(k) for k in keys} != identities:
             raise ValueError("Cannot reproduce serialized cache keys")
         return keys
 
     def _encode(self, value: V) -> Any:
-        return value if self._codec is None else self._codec.serialize(value)
+        return value if not self._invalidate_only else self._codec.serialize(value)
 
     def _decode(self, stored: Any) -> V:
-        return stored if self._codec is None else self._codec.deserialize(stored)
+        return stored if not self._invalidate_only else self._codec.deserialize(stored)
 
     def evict(self, key: Any) -> None:
         self._expire()
@@ -99,11 +103,15 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         return bool(self._global_writes or key in self._writes)
 
     async def read(
-        self, key: K, current: Callable[[], bool], fetch: Callable[[], Awaitable[V | None]], *, missing: V | None = None
+        self,
+        original: K,
+        current: Callable[[], bool],
+        fetch: Callable[[], Awaitable[V | None]],
+        *,
+        missing: V | None = None,
     ) -> V | None:
         # Joiners wait for the owner to settle or lose its reservation. Cancellation
         # of either caller never cancels another caller's read.
-        original = key
         key = self.identity(original)
         while current() and key in self._fills:
             await self._fills[key].wait()
@@ -139,14 +147,13 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         current: Callable[[], bool],
         fetch: Callable[[set[K]], Awaitable[AsyncIterator[MapEntry[K, V]]]],
     ) -> AsyncIterator[MapEntry[K, V]]:
-        remaining: set[Any] = set(keys) if self._codec is None else set(self._codec.serialize_keys(keys))
+        remaining = {self._codec._key_identity(frame) for frame in self._codec.serialize_keys(keys)}
         if len(remaining) != len(keys):
             raise ValueError("Multiple cache keys have the same encoding")
         results: list[MapEntry[K, V]] = []
         while remaining:
             if not current() or self._global_writes:
-                self.stats._bypasses += len(remaining)
-                results.extend([entry async for entry in await fetch(self._keys(remaining))])
+                results.extend(await self._load_batch(set(), remaining, current, fetch))
                 break
             # Do not hold a reservation while waiting for another reader's key.
             batch, bypass = self._plan(remaining)
@@ -157,7 +164,7 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
             remaining.difference_update(batch, bypass)
             local = await self.get_all(batch)
             for k, v in local.items():
-                original = k if self._codec is None else self._codec.deserialize_key(k)
+                original = self._codec.deserialize_key(k)
                 results.append(MapEntry(original, self._decode(v)))
             missing = batch.difference(local)
             if missing or bypass:
@@ -211,6 +218,8 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
             staged: dict[Any, Any] = {}
             for row in rows:
                 key = self.identity(row.key)
+                if row._key_bytes is not None and self._codec._key_identity(row._key_bytes) != key:
+                    raise ValueError("Non-reproducible key in get_all response")
                 if key not in requested:
                     raise ValueError("Unexpected or duplicate key in get_all response")
                 requested.remove(key)
@@ -249,7 +258,7 @@ class Mutation(Generic[K, V]):
         else:
             for key in self._prior:
                 near.revoke(key)
-                if near._codec is not None:
+                if near._invalidate_only:
                     near.evict(key)
                 near._writes[key] = near._writes.get(key, 0) + 1
 
@@ -268,7 +277,7 @@ class Mutation(Generic[K, V]):
                 del near._writes[key]
             # Preserve synchronous listener refreshes and confirmed no-op conditionals.
             # A missing event or an uncertain write outcome must force a backing read.
-            if near._codec is not None or failed or (not self.unchanged and near.storage.get(key) is previous):
+            if near._invalidate_only or failed or (not self.unchanged and near.storage.get(key) is previous):
                 near.evict(key)
         self._prior.clear()
 

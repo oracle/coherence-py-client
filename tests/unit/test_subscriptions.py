@@ -65,6 +65,7 @@ class Wire:
         assert message.message.Unpack(listener)
         return MagicMock(
             uid=request.id,
+            key=listener.keyOrFilter.key,
             filter=listener.keyOrFilter.filter,
             subscribe=listener.subscribe,
             filterId=listener.filterId,
@@ -283,7 +284,11 @@ async def test_abandoned_subscription_is_undone(wire: Wire, cancel: bool) -> Non
 async def test_reconnect_waits_for_all_groups_and_close_is_idempotent(wire: Wire) -> None:
     m = wire.manager
     listener = MapListener()
-    await wire.change(m._register_key_listener(listener, "a", True))
+    original_key = {"id": 1}
+    frozen = wire.serializer.serialize_key(original_key)
+    request = await wire.change(m._register_key_listener(listener, original_key, True))
+    assert request.key == frozen
+    original_key["id"] = 2
     original = await wire.change(m._register_filter_listener(listener, None))
     if wire.version:
         # Leave the old reader suspended until a new request is in flight.
@@ -308,7 +313,7 @@ async def test_reconnect_waits_for_all_groups_and_close_is_idempotent(wire: Wire
         assert init.type == MapListenerRequest.RequestType.INIT
         wire.respond(init)
     key = await wire.next()
-    assert key.lite
+    assert key.lite and key.key == frozen
     if wire.version:
         wire.cache._ensure_cache.assert_awaited_once()
         obsolete = ProxyResponse(id=key.uid)
@@ -322,8 +327,8 @@ async def test_reconnect_waits_for_all_groups_and_close_is_idempotent(wire: Wire
     assert not task.done()
     wire.respond(filt)
     await task
-    await wire.change(m._remove_key_listener(listener, "a"), fail=True)
-    assert "a" in m._key_map
+    await wire.change(m._remove_key_listener(listener, {"id": 1}), fail=True)
+    assert frozen in m._key_map
     await wire.close()
     await wire.close()
     assert not m._filter_map and not m._key_map and not m._filter_id_listener_group_map
@@ -344,7 +349,7 @@ async def test_stream_loss_fails_pending_change_and_retains_only_confirmed_route
         m._disconnect()
     with pytest.raises(ConnectionError, match="closed|disconnected"):
         await asyncio.wait_for(task, 1)
-    assert set(m._key_map) == {"a"}
+    assert set(m._key_map) == {wire.serializer.serialize_key("a")}
     assert not m._filter_map and not m._filter_id_listener_group_map
     wire.check_idle()
 
@@ -372,7 +377,7 @@ async def test_cancel_during_write_does_not_cancel_other_subscriptions(wire: Wir
     wire.respond(remove)
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert set(m._key_map) == {"a"}
+    assert set(m._key_map) == {wire.serializer.serialize_key("a")}
     wire.cancel.assert_not_called()
 
 
@@ -389,7 +394,7 @@ async def test_wrong_ack_kind_cannot_remove_a_listener() -> None:
         wire.inbox.put_nowait(response)
         with pytest.raises(RuntimeError, match="Expected unsubscribed"):
             await task
-        assert set(wire.manager._key_map) == {"a"}
+        assert set(wire.manager._key_map) == {wire.serializer.serialize_key("a")}
         wire.check_idle()
     finally:
         await wire.close()
@@ -552,7 +557,7 @@ async def test_near_hit_waits_for_recovery_and_cannot_return_pre_gap_value() -> 
     near = cache._near_cache
     manager._send = AsyncMock()
     await cache._post_create()
-    await near.put("a", "stale")
+    await near.put(near.identity("a"), "stale")
     assert await cache.get("a") == "stale"
     manager._disconnect()
     ensure, get = MagicMock(), MagicMock()

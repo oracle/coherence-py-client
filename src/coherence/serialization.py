@@ -110,6 +110,12 @@ class Serializer(ABC):
         """Encode one cache key for an RPC."""
         return self.serialize(key)
 
+    def _key_identity(self, frame: bytes) -> bytes:
+        """Identity of a serialized key, before decoding it as an application object."""
+        if not frame:
+            raise ValueError("Missing cache key")
+        return frame
+
     def serialize_keys(self, keys: Iterable[object]) -> list[bytes]:
         """Encode all keys before constructing a bulk request."""
         return [self.serialize_key(key) for key in keys]
@@ -127,6 +133,21 @@ class Serializer(ABC):
 
     def __str__(self) -> str:
         return f"Serializer(format={self.format})"
+
+
+def _key_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("Duplicate JSON key field")
+    return result
+
+
+def _key_number(token: str) -> float | int:
+    # Reject spellings that would round or alias a different numeric token.
+    number = float(token) if any(c in token for c in ".eE") else int(token)
+    if str(number) != token:
+        raise ValueError("Non-reproducible JSON key number")
+    return number
 
 
 class JSONSerializer(Serializer):
@@ -148,6 +169,22 @@ class JSONSerializer(Serializer):
         jsn: str = self._to_json_from_object(obj)
         b: bytes = MAGIC_BYTE + jsn.encode()
         return b
+
+    def _key_identity(self, frame: bytes) -> bytes:
+        # Work on the wire document, before jsonpickle can turn a tagged
+        # BigInteger into an int or apply a registered class's equality.
+        # Preserve member order and all fields, normalizing only whitespace
+        # and string escapes (including literal UTF-8 vs surrogate pairs).
+        if not frame.startswith(MAGIC_BYTE):
+            raise ValueError("Invalid JSON key format")
+        value = json.loads(
+            frame[1:].decode(),
+            object_pairs_hook=_key_object,
+            parse_int=_key_number,
+            parse_float=_key_number,
+            parse_constant=_key_number,
+        )
+        return MAGIC_BYTE + json.dumps(value, allow_nan=False).encode()
 
     def _to_object_from_json(self, json_str: str) -> T:  # type: ignore
         o = jsonpickle.decode(json_str, context=self._unpickler)
