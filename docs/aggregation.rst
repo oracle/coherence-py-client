@@ -36,6 +36,29 @@ a `NamedMap`:
 * Line 56 - Returns an average of all Hobbits under the age of 40
 * Line 60 - For each hobby, list the oldest Hobbit for that interest
 
+Reducer keys and nullable groups
+--------------------------------
+
+A reducer returns a dictionary of cache keys and projected values. A
+grouping returns a dictionary of labels and child results. A null group
+label or a null projection is represented by ``None``, including when
+Java omits a nullable JSON field. A reducer row must have a key.
+
+The client checks the returned reducer key against its original encoding
+and any explicit selection before returning the dictionary. These checks
+also apply inside priority, composite and grouped aggregations. An invalid
+key or a collision fails the result. For example, JSON keys ``true`` and
+``1`` are distinct on the wire but compare equal in Python. In this case
+use an entry stream and keep the rows separate. A Python set or dictionary
+can also merge equal keys before the call.
+
+Keep the same key schema across all participants. A server can materialize
+a key while building a result map, changing a boxed POF field to a compact
+integer or combining equal objects with a different JSON field order. A
+client cannot recover the original keys from that response alone. Some
+servers cannot serialize an empty reducer map in JSON. The client reports
+the server error. POF supports empty reducer maps.
+
 Continuous aggregation
 ----------------------
 
