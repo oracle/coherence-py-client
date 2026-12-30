@@ -22,3 +22,8 @@ python "$fixtures/live/recovery.py" --classpath-file "$work/classpath"
 
 # Separate v1 services with a native Java queue and topic peer.
 python -m tests.messaging "$fixtures" "$work/classpath"
+
+# Qualify the exact supplied wheel with the same CE dependencies in a fresh cluster.
+if [[ $# -ge 3 ]]; then
+    bash tests/scripts/qualify-wheel.sh "$3" "$fixtures" "$work/classpath"
+fi
