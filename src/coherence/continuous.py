@@ -9,24 +9,21 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
-import grpc
-
 from . import aggregator as a
 from . import cache_service_messages_v1_pb2 as pb
-from ._messaging import RemoteError, pack, timeout, unpack
+from ._cache_rpc import read_response, unary
+from ._messaging import pack, timeout
 from ._repair import _validate_predicate
 from .cache_service_messages_v1_pb2 import ContinuousAggregationRequest as Definition
 from .event import MapLifecycleEvent
 from .filter import Filter, Filters
-from .proxy_service_messages_v1_pb2 import ProxyRequest, ProxyResponse
 from .proxy_service_v1_pb2_grpc import ProxyServiceStub
-from .util import BytesValueTransformer, CacheIdTransformer, RequestFactoryV1, ResponseTransformer, UnaryDispatcher
+from .util import BytesValueTransformer, CacheIdTransformer, RequestFactoryV1
 
 if TYPE_CHECKING:
     from .client import NamedCacheClientV1
 
 R = TypeVar("R")
-T = TypeVar("T")
 _SUPPORTED = (
     a.CountAggregator,
     a.MinAggregator,
@@ -35,39 +32,6 @@ _SUPPORTED = (
     a.AverageAggregator,
     a.DistinctValuesAggregator,
 )
-
-
-async def _read(rpc: Any, expected: int) -> ProxyResponse:
-    while True:
-        frame = await rpc.read()
-        if frame is grpc.aio.EOF:
-            raise ConnectionError("Continuous aggregation stream ended before completion")
-        if frame.HasField("heartbeat") or frame.id == 0:
-            # This stream never owns listeners or the ordinary handle's cache ID.
-            continue
-        if frame.id != expected:
-            raise ValueError("Unexpected continuous aggregation response ID")
-        if frame.HasField("error"):
-            raise RemoteError(frame.error.message)
-        return frame
-
-
-async def _exchange(
-    rpc: Any, request_id: int, body: pb.NamedCacheRequest, transformer: ResponseTransformer[T] | None = None
-) -> T:
-    request = ProxyRequest(id=request_id, message=pack(body))
-    # A single caller drives the stream. Its outer deadline covers all three
-    # steps. Reuse the ordinary unary result, cache ID and cardinality checks.
-    response: UnaryDispatcher[T] = UnaryDispatcher(0, request, transformer, cache_id=body.cacheId)
-    await rpc.write(request)
-    while True:
-        frame = await _read(rpc, request_id)
-        if frame.HasField("complete"):
-            response._done()
-            return response.result()
-        if not frame.HasField("message"):
-            raise ValueError("Unexpected continuous aggregation response")
-        response._next(unpack(frame.message, pb.NamedCacheResponse()))
 
 
 class ContinuousAggregation(Generic[R]):
@@ -129,14 +93,14 @@ class ContinuousAggregation(Generic[R]):
         session = cache.session
         init = RequestFactoryV1.init_sub_channel(session.scope, session.format, protocol_version=2)
         await rpc.write(init)
-        header = await _read(rpc, init.id)
+        header = await read_response(rpc, init.id)
         if header.HasField("init") and header.init.protocolVersion == 1:
             raise OperationNotSupportedError("Continuous aggregation requires CacheService protocol 2")
         if not header.HasField("init") or header.init.protocolVersion != 2:
             raise ConnectionError("Invalid CacheService protocol 2 negotiation")
 
         ensure = pb.NamedCacheRequest(type=pb.EnsureCache, message=pack(pb.EnsureCacheRequest(cache=cache.name)))
-        target = await _exchange(rpc, init.id + 1, ensure, CacheIdTransformer(cache._serializer))
+        target = await unary(rpc, init.id + 1, ensure, CacheIdTransformer(cache._serializer))
         if not cache.active or session.closed:
             raise RuntimeError("Cache released or session closed during continuous aggregation")
         definition = Definition(operation=operation, filter=self._filter, aggregator=self._agent)
@@ -144,4 +108,4 @@ class ContinuousAggregation(Generic[R]):
         decoder = (
             BytesValueTransformer[R](cache._serializer, control_result=True) if operation == Definition.Query else None
         )
-        return await _exchange(rpc, init.id + 2, request, decoder)
+        return await unary(rpc, init.id + 2, request, decoder)

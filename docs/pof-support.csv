@@ -21,6 +21,8 @@ NamedMap,key_view,Yes,Yes,Membership and key snapshots from filtered key queries
 NamedMap,projected_view,Yes,Yes,Local projection of full source entries with session-encoded results.
 NamedMap,extracted_view,Yes,Yes,Server extraction of identity or properties. On v0 verify matching keys before publication.
 NamedMap,continuous_aggregation,Excluded,Yes,Requires CacheService 2 and compatible storage owners
+NamedMap,read_bundler,Yes,Yes,Bounded remote GetAll with typed results and explicit presence
+EncodedCache,read_bundler,Yes,Yes,Bounded remote GetAll with original POF frames and explicit presence
 NamedMap,near,Yes,Yes,Independent invalidating typed readers
 EncodedCache,near,Yes,Yes,Independent invalidating POF frame readers
 NamedMap,near_cache_stats,Yes,Yes,POF invalidate mode only

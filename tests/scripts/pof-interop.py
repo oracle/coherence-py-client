@@ -59,6 +59,7 @@ from tests.processor_controls import processor_controls, register_item
 from tests.projected_views import projected_views
 from tests.query_close import query_close
 from tests.query_controls import query_filters
+from tests.read_bundles import read_bundles
 from tests.repair_queries import pof_repair_keys, repair_queries
 from tests.unit.pof_manifest import load_manifest
 from tests.vector_controls import vector_controls
@@ -714,6 +715,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(near_invalidation(session, writer, service))
                                 runner.run(near_present(session, writer, service))
                                 runner.run(near_readers(session, writer, service))
+                                runner.run(read_bundles(session, writer, service))
                                 runner.run(subscription_recovery(session, writer, service))
                                 runner.run(associated_queries(session, storage, service))
                                 runner.run(event_metadata(session, writer, service))

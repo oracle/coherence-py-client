@@ -67,6 +67,54 @@ Use POF throughout when the same cache can contain both Java Integer and
 Long keys of equal value. A proxy can present both as the same JSON token.
 No listener or local cache can recover the original width from that token.
 
+Bundling concurrent reads
+=========================
+
+Use a read bundler when several tasks need individual keys from the same
+cache at about the same time. The bundler combines overlapping calls into
+a remote ``GetAll``. It bypasses near caches and never buffers writes.
+
+.. code-block:: python
+
+    import asyncio
+
+    async def load_accounts(cache, account_ids):
+        async with cache.read_bundler(max_size=64, delay_millis=2) as reads:
+            results = await asyncio.gather(*(reads.get(key) for key in account_ids))
+            return [result.value for result in results if result.present]
+
+``max_size`` counts callers, including duplicates, and must be between 1
+and 1,024. Each collection window starts with its first caller. The batch
+closes at capacity or after ``delay_millis`` (a positive signed 32-bit
+integer). Later callers start another batch even if the previous request
+for their key is still running. These are per-batch limits. Bound the
+number of tasks in your application to limit simultaneous batches.
+
+Only one request key is sent for each serialized identity. Every caller
+gets its own decoded result. Check ``result.present`` to distinguish
+a stored null from a missing key. Both have ``result.value is None`` on
+a typed handle. With ``cache.encoded().read_bundler(...)``, a stored POF
+null returns a present ``PofFrame`` with bytes ``15 64``.
+
+The request timeout includes collection and delivery. You can pass an
+absolute event-loop deadline, for example
+``await reads.get(key, deadline=asyncio.get_running_loop().time() + 0.5)``.
+Cancellation or timeout drops only that caller. When the last caller
+leaves, the client stops waiting for the RPC. Supplying gRPC metadata,
+for example ``metadata=(("x-request-id", "abc"),)``, always starts a
+separate request. On v1 this opens a private CacheService stream for
+that read because metadata applies to the entire stream.
+
+A transport error, duplicate reply key or unexpected row fails the batch.
+The client never retries or delivers partial results. Value decoding runs
+after successful completion, independently for each caller. As with
+``get_all``, the client treats an omitted row as a miss. A proxy that
+silently omits a value it cannot convert makes that row indistinguishable
+from an absent key. Use values supported by both serializers.
+
+Closing a bundler cancels pending reads and leaves its source handle open. Releasing
+or destroying the source cache or closing the session retires its bundlers.
+
 Near Caches
 ===========
 
