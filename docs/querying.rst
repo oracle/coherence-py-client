@@ -278,8 +278,33 @@ adds no bytes. The pending limit covers dirty keys and staged projected
 rows. For server-side extraction of individual event values, see
 ``cache.listen_projected()``.
 
-Local equality indexes
-~~~~~~~~~~~~~~~~~~~~~~
+Selecting local rows
+~~~~~~~~~~~~~~~~~~~~
+
+Call ``await view.select(match)`` to filter a detached snapshot of the
+last committed image. Omitting ``match`` returns the whole snapshot.
+Full and projected views return tuples of entries. Their predicates
+receive a key and a value, including ``None`` for a present null. A key
+view returns a tuple of keys and passes only the key to the predicate.
+Selection does not load values or send a new query.
+
+.. code-block:: python
+
+    async with await cache.view(Filters.always()) as orders:
+        unpaid = await orders.select(lambda key, order: order is not None and not order["paid"])
+
+    async with await cache.key_view(Filters.always()) as names:
+        european = await names.select(lambda key: key.startswith("EU-"))
+
+Use a Python callable returning a boolean or an awaitable boolean.
+The callback sees detached data and can read the view again. A repair
+that commits while the callback waits leaves the selection on its original
+snapshot. Closing the view or withdrawing its generation prevents a
+pending selection from returning stale rows. Callback failures propagate
+to the caller without changing the view.
+
+Local projection indexes
+~~~~~~~~~~~~~~~~~~~~~~~~
 
 For frequent equality lookups on a projected view, build an index over
 the current result. For example, this JSON cache stores orders with
@@ -303,6 +328,37 @@ order. An empty tuple means no matches. Equality compares the complete
 session-encoded projection. For POF, ``pof.Int32(1)`` and ``pof.Int64(1)``
 select separate buckets. Use a stable encoding. Even logically equivalent
 mappings can encode differently if their field order differs.
+
+For ordered lookups, project strings or numbers. For example, these
+queries use a JSON cache of orders with an optional numeric amount.
+
+.. code-block:: python
+
+    async with await cache.projected_view(Filters.present(), lambda order: order.get("amount")) as orders:
+        async with await orders.index() as amounts:
+            # At least 100 and less than 200
+            in_band = await amounts.range_keys(100, 200, include_upper=False)
+            above = await amounts.range_keys(lower=200, include_lower=False)
+            unknown = await amounts.keys(None)
+
+``range_keys`` returns detached keys in ascending projected order.
+Bounds default to inclusive. Set ``include_lower`` and ``include_upper``
+independently. Omit either bound or pass ``None`` to leave that end open.
+All tied keys are included in unspecified order. Null projections stay
+outside ranges. Reversed bounds return an empty tuple.
+
+String order follows Python string comparison. Numeric order supports
+integers and floats, including POF Octet, Int16, Int32, Int64, BigInteger,
+Float32 and Float64. Use the session's types for bounds. Numeric widths
+compare by value without converting large integers to floats. Negative
+and positive zero tie, and NaN sorts before other numbers. Mixing strings
+and numbers or ordering other types, including booleans, raises
+``TypeError``. Equality remains available on those indexes.
+
+The first range lookup sorts the distinct non-null encoded buckets.
+Further lookups use binary search until a bucket appears or disappears.
+The index retains references to existing frames and discards the ordering
+when the index closes.
 
 Choose the indexed field in the projection function. To index the full
 value, use ``lambda value: value`` as the projection. A key view already
