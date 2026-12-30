@@ -104,7 +104,8 @@ Use ``contains_key`` to check for an entry when the distinction matters.
 
 The live tests cover single and bulk puts and gets, including previous values.
 Use ``register_portable`` for Java's nested ``@PortableType`` layout as
-described below. Object references remain unsupported.
+described below. Use the explicit graph API below for shared records
+and cycles.
 
 Characters, decimals and tagged arrays
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -247,6 +248,40 @@ logical byte array. Frames cannot be used as keys or JSON values.
 An unread trailing property in an evolvable record is validated using
 the same limits and preserved byte-for-byte. Its nested application types
 do not need to be registered.
+
+Reference-enabled record graphs
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``pof.GraphRecord`` with a Java POF context configured for references
+and matching application type IDs. Build the graph locally, then send or
+receive the complete frame through ``cache.encoded()``. No Python class
+registration is needed.
+
+.. code-block:: python
+
+    from coherence import pof
+
+    root = pof.GraphRecord(10020, fields={0: "root"})
+    child = pof.GraphRecord(10020, fields={0: "child", 1: None, 2: root})
+    root.fields.update({1: child, 2: child})
+    frame = pof.encode_graph(root)
+
+    copy = pof.decode_graph(frame)
+    assert copy.fields[1] is copy.fields[2]
+    assert copy.fields[1].fields[2] is copy
+
+Supply a type ID of at least 1000, an optional version (default zero) and
+fields in increasing index order. Only records have identity. Two records
+with equal fields remain distinct. Each frame starts numbering at one.
+References can point to the current record or a previously declared record.
+Each declaration and each reference counts toward the usual POF limits.
+Containers can hold records but do not carry their own identities.
+
+``PofFrame`` validates the entire graph before forwarding. Each
+``decode_graph`` call builds fresh records. Typed operations, cache keys,
+unread evolution fields and local property edits do not accept references.
+To change a graph, decode the whole frame, update the fields and encode it
+again. This does not change server configuration.
 
 Local record edits
 ~~~~~~~~~~~~~~~~~~
@@ -562,8 +597,7 @@ types and serializers.
 For local inspection without bindings, ``PofSerializer()`` reads supported
 records as ``UserType`` data. Re-encoding those fields does not provide the
 registered evolution guarantees. Use ``PofFrame`` for exact forwarding.
-This API does not edit arbitrary binary paths in place or resolve identity
-and reference tags, including in non-evolvable graphs.
+For an identity-wrapped graph, use ``pof.decode_graph`` instead.
 
 JSON interoperability
 ---------------------

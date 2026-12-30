@@ -11,7 +11,7 @@ from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass, replace
 from typing import Any, Callable, Iterable, Self, Sequence, TypeVar, cast
 
-from . import _pof
+from . import _pof, _pof_graph
 from ._pof import BigDecimal as BigDecimal
 from ._pof import BigInteger as BigInteger
 from ._pof import Binary as Binary
@@ -43,6 +43,7 @@ from ._pof import UniformMap as UniformMap
 from ._pof import UnsupportedType as UnsupportedType
 from ._pof import UserType as UserType
 from ._pof import YearMonthInterval as YearMonthInterval
+from ._pof_graph import GraphRecord as GraphRecord
 
 ZoneOffset = _pof.ZoneOffset
 
@@ -226,7 +227,10 @@ class PofFrame:
         if memoryview(data).nbytes > _pof._MAX_BYTES + len(_pof._MARKER):
             raise _pof.LimitError("POF byte limit exceeded")
         owned = bytes(data)
-        _pof._FrameReader(owned, framed=True).root()
+        if owned.startswith(_pof_graph.PREFIX):
+            _pof_graph.GraphReader(owned, validate_only=True).root()
+        else:
+            _pof._FrameReader(owned, framed=True).root()
         object.__setattr__(self, "data", owned)
 
     def __bytes__(self) -> bytes:
@@ -270,6 +274,22 @@ class PofFrame:
             raise _pof.LimitError("POF byte limit exceeded")
         # Revalidate the combined depth and item count with the normal frame reader.
         return PofFrame(b"".join((data[:value], index.data, payload, data[end:])))
+
+
+def encode_graph(root: GraphRecord) -> PofFrame:
+    """Encode one graph for a reference-enabled Java POF context."""
+    if type(root) is not GraphRecord:
+        raise UnsupportedType("Expected a GraphRecord root")
+    writer = _pof_graph.GraphWriter()
+    writer.write(root)
+    return PofFrame(_pof._MARKER + bytes(writer.data))
+
+
+def decode_graph(frame: PofFrame) -> GraphRecord:
+    """Decode shared records and cycles without resolving application classes."""
+    if type(frame) is not PofFrame:
+        raise TypeError("Expected a PofFrame")
+    return cast(GraphRecord, _pof_graph.GraphReader(frame.data).root())
 
 
 class _Properties:
@@ -461,7 +481,7 @@ class PofContext:
         _number("Implementation version", version)
         if (
             not isinstance(cls, type)
-            or issubclass(cls, (PofFrame, _VectorValue))
+            or issubclass(cls, (PofFrame, GraphRecord, _VectorValue))
             or cls.__module__ in ("builtins", _pof.__name__)
         ):
             raise PofError("Expected an application class")

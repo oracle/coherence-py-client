@@ -17,7 +17,7 @@ import math
 import struct
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import ClassVar, Iterator, Literal, Self, Sequence
+from typing import ClassVar, Iterable, Iterator, Literal, Self, Sequence
 
 _MARKER = b"\x15"
 _MAX_INDEX = 0x7FFFFFFE  # Java reserves Integer.MAX_VALUE for the end of a record.
@@ -746,22 +746,25 @@ class _Writer(_Budget):
                 self.write(key, depth + 1)
                 self.write(item, depth + 1)
         elif isinstance(value, UserType):
-            if value.type_id < 0 or value.version < 0:
-                raise PofError("Negative type ID or version")
-            self.packed(value.type_id)
-            self.packed(value.version)
-            previous = -1
-            for index, item in value.properties:
-                if index > _MAX_INDEX or index <= previous:
-                    raise PofError("Property indexes must be nonnegative and strictly increasing")
-                self.packed(index)
-                self.write(item, depth + 1)
-                previous = index
-            self.packed(-1)
+            self.write_record(value.type_id, value.version, value.properties, depth)
         elif isinstance(value, Compact):
             self.compact(value.value)
         else:
             raise UnsupportedType(f"Unsupported Python type {type(value).__name__}")
+
+    def write_record(self, type_id: int, version: int, properties: Iterable[tuple[int, object]], depth: int) -> None:
+        if type_id < 0 or version < 0:
+            raise PofError("Negative type ID or version")
+        self.packed(type_id)
+        self.packed(version)
+        previous = -1
+        for index, item in properties:
+            if type(index) is not int or index > _MAX_INDEX or index <= previous:
+                raise PofError("Property indexes must be nonnegative and strictly increasing")
+            self.packed(index)
+            self.write(item, depth + 1)
+            previous = index
+        self.packed(-1)
 
 
 class _Reader(_Budget):
