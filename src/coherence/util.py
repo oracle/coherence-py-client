@@ -31,7 +31,7 @@ from .common_messages_v1_pb2 import BinaryKeyAndValue, CollectionOfBytesValues, 
 from .comparator import Comparator
 from .entry import MapEntry
 from .extractor import ValueExtractor
-from .filter import _EVENT_SELECTORS, Filter, MapEventFilter, _EncodedEventFilter
+from .filter import _EVENT_SELECTORS, Filter, Filters, MapEventFilter, _EncodedEventFilter
 from .messages_pb2 import (
     AddIndexRequest,
     AggregateRequest,
@@ -712,11 +712,7 @@ class RequestFactory:
             processor=self._serializer.serialize_control(processor),
         )
 
-        if keys is not None:
-            r.keys.extend(self._serializer.serialize_keys(keys))
-        elif filter is not None:
-            r.filter = _execution_filter(self._serializer, filter, view_query=_view_query)
-
+        self._execution_target(r, keys, filter, view_query=_view_query)
         return r
 
     def aggregate_request(
@@ -733,12 +729,26 @@ class RequestFactory:
             aggregator=self._serializer.serialize_control(aggregator),
         )
 
-        if keys is not None:
-            r.keys.extend(self._serializer.serialize_keys(keys))
-        if filter is not None:
-            r.filter = _execution_filter(self._serializer, filter)
-
+        self._execution_target(r, keys, filter)
         return r
+
+    def _execution_target(
+        self,
+        request: InvokeAllRequest | AggregateRequest,
+        keys: set[K] | None,
+        predicate: Filter | None,
+        *,
+        view_query: bool = False,
+    ) -> None:
+        if keys is not None:
+            request.keys.extend(self._serializer.serialize_keys(keys))
+            if request.keys:
+                return
+            # v0 repeated keys have no presence bit. An empty list without
+            # a filter would select every entry, just like an omitted selector.
+            predicate = Filters.never()
+        if predicate is not None:
+            request.filter = _execution_filter(self._serializer, predicate, view_query=view_query)
 
     def values_request(self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None) -> ValuesRequest:
         if filter is None and comparator is not None:

@@ -52,16 +52,13 @@ provide. Neither label indicates a new Python method.
 Queries and ordering
 --------------------
 
-.. warning::
-
-   On Python revisions affected by `empty selection issue 472`_, passing
-   ``keys=set()`` to v0 ``invoke_all`` or ``aggregate`` selects the entire
-   cache. Skip the call for an empty selection. With two entries on CE
-   build 86, Count returned two and a no-op invocation yielded both keys
-   on v0. The same calls returned zero and no keys on v1 across both
-   serializers and both stores. V0 repeated keys
-   encode an empty list and an omitted list identically. V1 has a distinct
-   keys arm. Test both cases before using a processor that mutates data.
+**Empty key selections.** Pass ``keys=set()`` for an empty selection.
+Omit both keys and filter only when the whole cache is intended. Older
+clients affected by `empty selection issue 472`_ could send a whole-cache
+request on v0 for an empty set. The repeated keys field cannot distinguish
+the two cases. Python now completes empty processor calls locally and
+uses an explicit never-matching filter for empty v0 aggregates. See
+:doc:`entryprocessing` and :doc:`aggregation`.
 
 **Partition selection.** An associated query visits the anchor's partition
 even if the anchor is absent. Other keys can share that partition. The

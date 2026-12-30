@@ -202,10 +202,11 @@ async def test_processor_fence_until_stream_terminal(front: Any, outcome: str, s
     await near.put(near.identity("a"), 1)
     await near.put(near.identity("b"), 2)
     front._stream_handler.send_proxy_request = AsyncMock()
-    keys = {"a"} if scoped else set()
+    keys = {"a"} if scoped else None
     async with request_timeout(0.05 if outcome == "timeout" else 2):
         stream = await front.invoke_all(Processors.nop(), keys=keys)
-    keys.clear()
+    if keys is not None:
+        keys.clear()
     assert near.blocked(near.identity("a"))
     assert near.blocked(near.identity("b")) is not scoped
     if outcome == "success":

@@ -872,7 +872,8 @@ class NamedMap(abc.ABC, Generic[K, V]):
         could be easily accomplished by wrapping the processor with the ConditionalProcessor.
 
         :param processor: the EntryProcessor to use to process the specified keys
-        :param keys: the keys to process these keys are not required to exist within the Map
+        :param keys: explicit keys to process, including absent keys. An empty set processes nothing.
+         Omit both keys and filter to process all entries.
         :param filter: a Filter that results in the set of keys to be processed
         :return: an AsyncIterator of MapEntry instances containing the results of invoking the EntryProcessor against
          each of the specified keys
@@ -886,7 +887,8 @@ class NamedMap(abc.ABC, Generic[K, V]):
         Perform an aggregating operation against the entries specified by the passed keys.
 
         :param aggregator: the EntryAggregator that is used to aggregate across the specified entries of this Map
-        :param keys: the Iterable of keys that specify the entries within this Map to aggregate across
+        :param keys: explicit keys to aggregate. An empty set requests the aggregator's empty-input result.
+         Omit both keys and filter to aggregate all entries.
         :param filter: the Filter that is used to select entries within this Map to aggregate across
         :return: the result of the invocation as returned from the EntryProcessor
         """
@@ -1520,6 +1522,10 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         self, processor: EntryProcessor[R], keys: Optional[set[K]] = None, filter: Optional[Filter] = None
     ) -> AsyncIterator[MapEntry[K, R]]:
         r = self._request_factory.invoke_all_request(processor, keys, filter)
+        if keys is not None and not r.keys:
+            # After validating the selector and processor, avoid dispatch
+            # and leave all near readers untouched for an empty selection.
+            return _EmptyStream()
         write = _CacheMutation(self, keys)
         try:
             stream = self._client_stub.invokeAll(r)
@@ -1903,6 +1909,9 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
         dispatcher: StreamingDispatcher[MapEntry[K, R]] = self._request_factory.invoke_all_request(
             processor, keys, filter
         )
+        if keys is not None and not keys:
+            # An empty selection must not trigger the whole-cache mutation fence.
+            return _EmptyStream()
         # Returning the iterator does not complete the mutation. Finish even if the
         # caller never iterates, cancels, or receives a terminal error after rows.
         write = _CacheMutation(self, keys)
@@ -2974,6 +2983,16 @@ class _V0Iterator(QueryIterator[T]):
         stream, self._stream = self._stream, None
         if stream is not None and hasattr(stream, "cancel") and not stream.done():
             stream.cancel()
+
+
+class _EmptyStream(QueryIterator[T]):
+    """An explicit empty processor selection owns no RPC or mutation fence."""
+
+    async def __anext__(self) -> T:
+        raise StopAsyncIteration
+
+    async def aclose(self) -> None:
+        pass
 
 
 class _Stream(_V0Iterator[T]):
