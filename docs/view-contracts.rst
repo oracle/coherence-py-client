@@ -44,8 +44,11 @@ computed projection needs the original source values. Its ``index()`` method
 creates an index for one generation of the local image. Equality uses
 encoded bytes. Ordered ranges compare numeric values or strings and keep
 all tied keys. All view modes support local selection over a detached
-snapshot. Python predicates run outside publication and a key view loads
-no values.
+snapshot. The optional local ordering function uses serialized key ties.
+A key view loads no values. Python can also restrict a subscription by
+serialized key or by a synchronous predicate over committed rows. Both
+filters apply before the subscription budget is charged.
+
 A Python ``cache.add_index()`` request targets the server. Fetch values
 explicitly from the backing cache if a key view is insufficient. Membership
 may change between a local check and a remote read.

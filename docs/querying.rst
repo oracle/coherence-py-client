@@ -462,6 +462,21 @@ snapshot. Closing the view or withdrawing its generation prevents a
 pending selection from returning stale rows. Callback failures propagate
 to the caller without changing the view.
 
+Pass ``order_by`` to sort the selected rows. The function takes the
+same arguments as the predicate and may be asynchronous. It runs once per
+selected row. Return comparable Python values, choosing a position for nulls
+if needed. Use ``reverse=True`` for descending order. Ties always use
+ascending serialized key bytes, so distinct keys survive equal sort ranks.
+
+.. code-block:: python
+
+    async with await cache.view(Filters.always()) as orders:
+        recent = await orders.select(
+            lambda key, order: order is not None,
+            order_by=lambda key, order: order["created"],
+            reverse=True,
+        )
+
 Local projection indexes
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -564,7 +579,28 @@ read. Use a context manager to detach promptly if you break out of the loop.
                 else:
                     print(change.kind, change.key, change.old, change.new)
 
-The current image arrives as one ``INSERT`` per member, in unspecified
+Choose either ``key`` or ``match`` to restrict a subscription locally.
+A non-null key is serialized when creating the subscription. For example,
+``view.changes(key=1)`` excludes the JSON boolean key ``True``. Omitting
+both selectors follows the whole image.
+
+.. code-block:: python
+
+    async with await cache.view(Filters.always()) as orders:
+        async with orders.changes(match=lambda k, v: v is not None and not v["paid"]) as unpaid:
+            async for change in unpaid:
+                print(change.kind, change.key)
+
+A change predicate takes the key and value, or just the key for a key
+view. Supply a fast, deterministic synchronous function returning a bool.
+It runs on detached data during replay and after each committed repair.
+Changing from excluded to included produces an insert. The opposite
+transition produces a delete. Changes outside the selection use no queue
+space. Only included sides count towards the byte budget. A callback
+failure discards the affected subscription's queue and raises on its next
+read. Other subscriptions and the view remain available.
+
+The selected image arrives as one ``INSERT`` per member, in unspecified
 order, then ``SYNCHRONIZED`` even for an empty image. A subscription started
 during recovery waits for the new image. Subsequent changes reflect the
 results of completed repairs. Entering the predicate is an insert, leaving

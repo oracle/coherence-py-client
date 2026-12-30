@@ -212,3 +212,48 @@ async def test_null_only_and_mixed_projections(source: Source) -> None:
         assert await idx.keys(number) == ("n",)
         assert await idx.keys("text") == ("x",)
     await source.close_view(view)
+
+
+async def test_order_after_filter_and_serialized_ties(source: Source) -> None:
+    frame = source.rows.serializer.serialize_key
+    first, second = (pof.Int32(1), pof.Int64(1)) if source.rows.serializer.format == "pof" else (True, 1)
+    task = await projected.begin(source, lambda v: v)
+    for key, value in ((second, "tied"), (first, "tied"), ("z", None), ("a", "first")):
+        source.row(key, value)
+    source.rows.finish()
+    view = await task
+
+    async def order(key: Any, value: Any) -> str:
+        assert value is not None and await view.contains_key(key)
+        return value
+
+    ties = sorted(map(frame, (first, second)))
+    for reverse in (False, True):
+        rows = await view.select(lambda k, v: v is not None, order_by=order, reverse=reverse)
+        assert [frame(row.key) for row in rows] == (ties + [frame("a")] if reverse else [frame("a")] + ties)
+    with pytest.raises(TypeError):
+        await view.select(order_by=lambda k, v: v)
+    with pytest.raises(ValueError):
+        await view.select(reverse=True)
+    assert view.ready
+    await source.close_view(view)
+
+
+async def test_order_callback_withdrawal(source: Source) -> None:
+    task = source.open()
+    await source.subscribe()
+    source.row("a", "before")
+    source.rows.finish()
+    view = await task
+
+    def withdraw(key: Any, value: Any) -> Any:
+        source.manager._emitter.emit(MapLifecycleEvent.TRUNCATED.value, "events")
+        return key
+
+    with pytest.raises(ConnectionError):
+        await view.select(order_by=withdraw)
+    await source.query()
+    source.rows.finish()
+    await view.wait_ready()
+    assert await view.select(order_by=withdraw) == ()
+    await source.close_view(view)
