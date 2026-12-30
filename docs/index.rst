@@ -14,6 +14,7 @@
    basics
    querying
    view-contracts
+   extend-contracts
    aggregation
    entryprocessing
    events
