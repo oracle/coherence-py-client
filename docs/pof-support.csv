@@ -24,7 +24,7 @@ NamedMap,encoded,Yes,Yes,POF-only value facade
 NamedCache,put put_if_absent,Yes,Yes,Default expiry. See TTL restrictions below.
 Expiry,put with TTL,Yes,Yes,One TTL per call
 Expiry,put_all with nonzero TTL,Yes,Blocked,One TTL for the batch on v0. Rejected locally on v1.
-Expiry,put_if_absent with TTL,Yes,Blocked,Affected v1 proxies may ignore the TTL.
+Expiry,put_if_absent with nonzero TTL,Yes,Blocked,Rejected locally on v1 including inherited nonzero expiry.
 EncodedCache,get put get_all put_all,Yes,Yes,Typed keys and owned PofFrame values only
 Filters,always never present equals not_equals greater greater_equals less less_equals,Wire,Wire,Box numeric operands
 Filters,is_none is_not_none is_in between all any negate,Wire,Wire,Also Filter.And Or Xor

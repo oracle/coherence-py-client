@@ -15,19 +15,35 @@ argument accepts a `CacheOptions` to configure the default time-to-live (ttl)
 for entries placed in the cache as well as allowing the configuration of near
 caching (discussed later in this section).
 
-Here are some examples:
-
 .. code-block:: python
 
   # obtain NamedCache 'person'
   cache: NamedCache[int, Person] = await session.get_cache("person")
 
+Conditional expiry
+~~~~~~~~~~~~~~~~~~
+
+A single ``put`` supports a time to live on both protocols. For
+``put_if_absent``, omitting ``ttl`` or passing ``None`` selects the cache
+handle's default. Passing ``ttl=0`` explicitly selects the server default.
+
+On gRPC v1, ``put_if_absent`` raises ``ValueError`` before sending a request
+if the resulting TTL is nonzero, including ``-1``. Some proxies acknowledge
+a conditional insert without applying its expiry. Protocol negotiation
+does not establish whether the proxy has the
+`conditional expiry fix <https://github.com/oracle/coherence/issues/235>`_.
+The guard applies to JSON and POF sessions, including on fixed servers.
+
+Use ``ttl=0`` only when the server default is appropriate. If a conditional
+insert requires a specific expiry, use a v0 connection that supports it.
+A separate read followed by a put cannot guarantee atomic insertion.
+
+To give ordinary writes a two-second default expiry, set the option when
+first obtaining the cache.
+
 .. code-block:: python
 
-  # obtain NamedCache 'person' with a default ttl of 2000 millis
-  # any entry inserted into this cache, unless overridden by a put call
-  # with a custom ttl, will have a default ttl of 2000
-  options: CacheOptions = CacheOptions(2000)
+  cache_options = CacheOptions(default_expiry=2000)
   cache: NamedCache[int, Person] = await session.get_cache("person", cache_options)
 
 Choosing keys

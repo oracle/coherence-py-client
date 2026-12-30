@@ -29,6 +29,7 @@ from tests.association import associated_queries, register_routes, routed_keys
 from tests.balanced_indexes import balanced_indexes, ownership, wait_for_balance
 from tests.cache_views import cache_views
 from tests.comparator_controls import comparator_controls, has_sorted_results
+from tests.conditional_expiry import conditional_expiry
 from tests.conformance import matrix
 from tests.conformance.overlap import overlap
 from tests.encoded_near import encoded_near
@@ -686,6 +687,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(between_controls(session, service))
                                 runner.run(like_controls(session, service))
                                 runner.run(membership(session, service))
+                                runner.run(conditional_expiry(session, writer, service, storage))
                                 runner.run(path_controls(session, service, storage))
                                 runner.run(near_invalidation(session, writer, service))
                                 runner.run(near_readers(session, writer, service))

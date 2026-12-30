@@ -8,7 +8,9 @@ package grpc.client.interop;
 import com.tangosol.net.ConfigurableCacheFactory;
 import com.tangosol.net.NamedCache;
 import com.tangosol.net.PartitionedService;
+import com.tangosol.net.cache.ConfigurableCacheMap;
 import com.tangosol.net.partition.PartitionSet;
+import com.tangosol.util.Base;
 import com.tangosol.util.Binary;
 import com.tangosol.util.ExternalizableHelper;
 import com.tangosol.util.NullImplementation;
@@ -33,6 +35,16 @@ public final class TypedMember {
             return "INTEROP RECOVERY " + new RecoveryCommands(factory).execute(line);
         }
         String[] args = line.split(" ");
+        if (line.matches("expiry (pof|java)-[a-f0-9]+ [a-z]+")) {
+            NamedCache<Binary, Binary> cache = factory.ensureCache(args[1], NullImplementation.getClassLoader());
+            var context = cache.getCacheService().getBackingMapManager().getContext();
+            var map = (ConfigurableCacheMap) context.getBackingMapContext(args[1]).getBackingMap();
+            var entry = map.getCacheEntry(context.getKeyToInternalConverter().convert(args[2]));
+            if (entry == null) {
+                throw new AssertionError("Missing backing entry " + args[2]);
+            }
+            return "INTEROP EXPIRY " + Base.getSafeTimeMillis() + " " + entry.getExpiryMillis();
+        }
         if (args[0].equals("route") && args[1].matches("(pof|java)-[a-f0-9]+")) {
             return route(factory.ensureCache(args[1], TypedMember.class.getClassLoader()), args);
         }

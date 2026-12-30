@@ -905,6 +905,8 @@ class NamedCache(NamedMap[K, V]):
         :param value: the value to be associated with the specified key
         :param ttl: the expiry time in millis (optional).  If not specified, it will default to the default
           ttl defined in the cache options provided when the cache was obtained.
+        :raises ValueError: on gRPC v1 if the explicit or inherited TTL is nonzero.
+          Pass zero to use the server's default expiry.
         :return: resolving to the previous value associated with specified key, or `None` if there was no mapping for
          key. A `None` return can also indicate that the map previously associated `None` with the specified key
          if the implementation supports `None` values
