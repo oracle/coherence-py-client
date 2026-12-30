@@ -93,6 +93,56 @@ Normal iteration preserves duplicates and nulls and delivers received
 rows before a terminal error. Paged traversal is available for unfiltered
 queries without a comparator. The next page is fetched on demand.
 
+Batch a filtered query
+----------------------
+
+Use ``entry_pages``, ``key_pages`` or ``value_pages`` to group one result stream
+into lists. Each list contains at most the specified positive page size.
+The filter and optional value comparator are applied once. Keys have no
+comparator. The stream shares one request deadline and the usual buffering
+limits. A short batch can precede a terminal error. Consume to completion
+to confirm success. Cancellation or timeout discards a partial batch.
+
+.. code-block:: python
+
+    from contextlib import aclosing
+    from coherence import Filters
+
+    active = Filters.equals("active", True)
+    async with aclosing(await cache.entry_pages(50, active)) as batches:
+        async for batch in batches:
+            print([entry.key for entry in batch])
+
+Navigate numbered pages
+-----------------------
+
+Use ``entry_pager``, ``key_pager`` or ``value_pager`` only on deployments
+verified to include both `Coherence #228 <https://github.com/oracle/coherence/issues/228>`_
+and `#248 <https://github.com/oracle/coherence/issues/248>`_. Older proxies
+may fail, lose ties or return cumulative prefixes. The client does not
+infer these capabilities from a version label.
+
+.. code-block:: python
+
+    from coherence.comparator import SafeComparator
+
+    pager = cache.entry_pager(50, active, SafeComparator("lastName"))
+    first = await pager.next()
+    third = await pager.page(2)
+    second = await pager.previous()
+
+The pager copies a continuous-view predicate (default all) and optional
+value comparator at creation. Each call runs a fresh server ``LimitFilter``
+query with its own deadline. Keys use server order. There is no snapshot
+across calls. Writes, partition transfers and tied ranks can cause repeats
+or omissions. Use a unique secondary sort field when possible.
+
+Only one request may run at a time. The position changes only after a
+complete, successful page. Failure, cancellation or an oversized response
+discards the attempted page. After a short page, ``next()`` returns an empty
+list until ``page()`` or ``previous()`` succeeds. Going before page zero or
+beyond the signed Java integer offset range raises ``ValueError``.
+
 Query one partition
 -------------------
 

@@ -38,6 +38,7 @@ from tests.event_metadata import event_metadata
 from tests.event_projection import event_projection
 from tests.extend_controls import extend_controls
 from tests.extracted_views import extracted_views
+from tests.filtered_pages import filtered_pages, has_numbered_pages
 from tests.index_transfer import run_transfers
 from tests.json_keys import check_json_keys
 from tests.key_views import key_views
@@ -559,6 +560,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
     ]
     core = core_path.name
     sorted_results = has_sorted_results(deps)
+    numbered_pages = has_numbered_pages(deps)
     # The 14.1.2 core has no AI classes or POF registrations.
     vectors_available = not core.startswith("coherence-14.1.2")
     spec = importlib.util.spec_from_file_location("s2", fixtures / "live/run.py")
@@ -701,6 +703,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                             runner.run(java_writer(session, storage))
                             for service in ("pof", "java"):
                                 runner.run(query_close(session, service))
+                                runner.run(filtered_pages(session, writer, service, numbered_pages))
                                 runner.run(between_controls(session, service))
                                 runner.run(like_controls(session, service))
                                 runner.run(membership(session, service))

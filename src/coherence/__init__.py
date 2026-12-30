@@ -34,6 +34,7 @@ from .local_cache import NearCacheOptions as NearCacheOptions
 from .near import NearReader as NearReader
 from .pof import PofFrame as PofFrame
 from .processor import Processors as Processors
+from .query import QueryPager as QueryPager
 from .queue import NamedDeque as NamedDeque
 from .queue import NamedQueue as NamedQueue
 from .topic import CommitResult as CommitResult

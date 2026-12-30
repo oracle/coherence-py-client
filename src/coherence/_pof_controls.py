@@ -296,6 +296,20 @@ def _control(value: Any, query: bool) -> wire.UserType:
         return _record(_COMPOSITES[cls], _ObjectArray(value.filters))
     if cls is f.NotFilter:
         return _record(82, value.filter)
+    if cls is f._PageFilter:
+        if not query:
+            raise ValueError("LimitFilter is query-only and must be outermost")
+        size = wire.Int32(value.pageSize)
+        # An empty nested user type leaves the next primitive explicitly tagged.
+        page_fields: list[tuple[int, object]] = [
+            (0, value.filter),
+            (1, size if value.pageSize > 22 or type(value.filter) in _EMPTY else wire.Compact(size)),
+        ]
+        if value.page:
+            page = wire.Int32(value.page)
+            page_fields.append((2, page if value.page > 22 else wire.Compact(page)))
+        page_fields.extend(((3, value.comparator), (4, None), (5, None)))
+        return wire.UserType(78, 0, tuple(page_fields))
     if cls is f.KeyAssociatedFilter:
         if not query:
             raise ValueError("KeyAssociatedFilter is query-only and must be outermost")

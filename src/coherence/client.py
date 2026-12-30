@@ -71,6 +71,7 @@ from .pof import PofContext, PofFrame
 from .processor import EntryProcessor, ExtractorProcessor
 from .proxy_service_messages_v1_pb2 import ProxyRequest, ProxyResponse
 from .proxy_service_v1_pb2_grpc import ProxyServiceStub
+from .query import QueryPager, _Batches, _size
 from .queue import NamedDeque, NamedQueue, _Queues
 from .serialization import Serializer, SerializerRegistry, _FrameSerializer
 from .services_pb2_grpc import NamedCacheServiceStub
@@ -881,6 +882,38 @@ class NamedMap(abc.ABC, Generic[K, V]):
         :param filter: the Filter that is used to select entries within this Map to aggregate across
         :return: the result of the invocation as returned from the EntryProcessor
         """
+
+    async def entry_pages(
+        self, page_size: int, filter: Filter | None = None, comparator: Comparator | None = None
+    ) -> QueryIterator[list[MapEntry[K, V]]]:
+        """Batch matching entries from a single query. Close the iterator when stopping early."""
+        return _Batches(_size(page_size), await self.entries(filter, comparator))
+
+    def entry_pager(
+        self, page_size: int, filter: Filter | None = None, comparator: Comparator | None = None
+    ) -> QueryPager[MapEntry[K, V]]:
+        """Navigate entries by server offset. Requires Coherence fixes #228 and #248."""
+        return QueryPager(self.entries, page_size, filter, comparator)
+
+    async def key_pages(self, page_size: int, filter: Filter | None = None) -> QueryIterator[list[K]]:
+        """Batch matching keys from a single query. Close the iterator when stopping early."""
+        return _Batches(_size(page_size), await self.keys(filter))
+
+    def key_pager(self, page_size: int, filter: Filter | None = None) -> QueryPager[K]:
+        """Navigate keys by server offset. Requires Coherence fixes #228 and #248."""
+        return QueryPager(lambda f, _: self.keys(f), page_size, filter, None)
+
+    async def value_pages(
+        self, page_size: int, filter: Filter | None = None, comparator: Comparator | None = None
+    ) -> QueryIterator[list[V]]:
+        """Batch matching values from a single query. Close the iterator when stopping early."""
+        return _Batches(_size(page_size), await self.values(filter, comparator))
+
+    def value_pager(
+        self, page_size: int, filter: Filter | None = None, comparator: Comparator | None = None
+    ) -> QueryPager[V]:
+        """Navigate values by server offset. Requires Coherence fixes #228 and #248."""
+        return QueryPager(self.values, page_size, filter, comparator)
 
     @abc.abstractmethod
     async def values(

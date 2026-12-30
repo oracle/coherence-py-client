@@ -153,6 +153,11 @@ Filters
 .. autoclass:: coherence.Filters
     :members:
 
+QueryPager
+----------
+.. autoclass:: coherence.QueryPager
+    :members:
+
 QueryIterator
 -------------
 .. autoclass:: coherence.QueryIterator
