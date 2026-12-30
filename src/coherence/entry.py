@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Generic, TypeVar
 
 if TYPE_CHECKING:
-    from .serialization import Serializer
+    from .serialization import Serializer, _BulkKeys
 
 K = TypeVar("K")
 V = TypeVar("V")
@@ -23,9 +23,16 @@ class MapEntry(Generic[K, V]):
 
     @classmethod
     def _from_wire(
-        cls, serializer: Serializer, key: bytes, value: bytes, *, retain_value: bool = False
+        cls,
+        serializer: Serializer,
+        key: bytes,
+        value: bytes,
+        *,
+        retain_value: bool = False,
+        keys: _BulkKeys | None = None,
     ) -> MapEntry[K, V]:
-        entry = cls(serializer.deserialize_key(key), serializer.deserialize(value))
+        decoded = serializer.deserialize_key(key) if keys is None else keys.decode(key)
+        entry = cls(decoded, serializer.deserialize(value))
         # A serialized null is a non-empty frame. A missing field cannot establish membership.
         if key and value:
             entry._key_bytes = key
@@ -34,10 +41,13 @@ class MapEntry(Generic[K, V]):
         return entry
 
     @classmethod
-    def _from_result(cls, serializer: Serializer, key: bytes, value: bytes) -> MapEntry[K, V]:
+    def _from_result(
+        cls, serializer: Serializer, key: bytes, value: bytes, *, keys: _BulkKeys | None = None
+    ) -> MapEntry[K, V]:
         # The presence of a processor row establishes membership even when
         # Java storage omits the payload for an extracted null.
-        entry = cls(serializer.deserialize_key(key), serializer.deserialize_result(value))
+        decoded = serializer.deserialize_key(key) if keys is None else keys.decode(key)
+        entry = cls(decoded, serializer.deserialize_result(value))
         entry._key_bytes = key
         return entry
 

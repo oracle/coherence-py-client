@@ -7,6 +7,7 @@ from __future__ import annotations
 import collections
 import json
 from abc import ABC, abstractmethod
+from copy import copy
 from decimal import Decimal
 from functools import cache
 from threading import Lock
@@ -131,6 +132,9 @@ class Serializer(ABC):
         """Encode all keys before constructing a bulk request."""
         return [self.serialize_key(key) for key in keys]
 
+    def _read_keys(self, keys: Iterable[object]) -> list[bytes]:
+        return self.serialize_keys(keys)
+
     def deserialize_key(self, data: bytes) -> Any:
         """Decode one returned cache key."""
         return self.deserialize(data)
@@ -166,9 +170,10 @@ class JSONSerializer(Serializer):
 
     SER_FORMAT = "json"
 
-    def __init__(self) -> None:
+    def __init__(self, *, _bindings: _JsonBindings | None = None) -> None:
         super().__init__(JSONSerializer.SER_FORMAT)
-        bindings = _JsonBindings()
+        bindings = _bindings or _JsonBindings()
+        self._bindings = bindings
         self._pickler = JavaProxyPickler(bindings)
         self._unpickler = JavaProxyUnpickler(bindings=bindings)
 
@@ -195,7 +200,42 @@ class JSONSerializer(Serializer):
             parse_float=_key_number,
             parse_constant=_key_number,
         )
-        return MAGIC_BYTE + json.dumps(value, allow_nan=False).encode()
+        # Strict UTF-8 encoding also rejects lone escaped surrogate code units.
+        return MAGIC_BYTE + json.dumps(value, allow_nan=False, ensure_ascii=False).encode()
+
+    def _checked_key(self, frame: bytes, identity: bytes) -> Any:
+        key = self.deserialize_key(frame)
+        if key is None or self._key_identity(self.serialize_key(key)) != identity:
+            raise ValueError("Missing or non-reproducible JSON bulk key")
+        return key
+
+    def _public_fields(self, key: object) -> bytes:
+        # The public fields of a registered object are its default JSON data.
+        # Compare their encodings, independent of __eq__ and the object's
+        # __getstate__, which may ignore an identifying field.
+        fields = getattr(key, "__dict__", {})
+        return self.serialize([[k, v] for k, v in fields.items() if not k.startswith("_")])
+
+    def _batch(self, keys: Iterable[object], *, read: bool) -> list[bytes]:
+        frames: dict[bytes, bytes] = {}
+        for key in keys:
+            frame = self.serialize_key(key)
+            identity = self._key_identity(frame)
+            decoded = self._checked_key(frame, identity)
+            if type(key) is not type(decoded) or (
+                type(key) in self._bindings.aliases and self._public_fields(key) != self._public_fields(decoded)
+            ):
+                raise ValueError("Lossy JSON bulk key")
+            if not read and identity in frames:
+                raise ValueError("Duplicate JSON bulk key")
+            frames.setdefault(identity, frame)
+        return list(frames.values())
+
+    def serialize_keys(self, keys: Iterable[object]) -> list[bytes]:
+        return self._batch(keys, read=False)
+
+    def _read_keys(self, keys: Iterable[object]) -> list[bytes]:
+        return self._batch(keys, read=True)
 
     def _to_object_from_json(self, json_str: str) -> T:  # type: ignore
         o = jsonpickle.decode(json_str, context=self._unpickler)
@@ -224,6 +264,32 @@ class JSONSerializer(Serializer):
         jsn = json.dumps(the_dict)
         o: T = self._to_object_from_json(jsn)
         return o
+
+
+class _BulkKeys:
+    """Per-stream validation against the actual encoded request, never Python equality."""
+
+    def __init__(self, codec: Serializer, frames: Iterable[bytes] | None) -> None:
+        self._codec = codec
+        self._remaining = None
+        if isinstance(codec, JSONSerializer) and frames is not None:
+            self._remaining = {codec._key_identity(f) for f in frames}
+        self._seen: set[bytes] = set()
+
+    def decode(self, frame: bytes) -> Any:
+        codec = self._codec
+        if not isinstance(codec, JSONSerializer):
+            return codec.deserialize_key(frame)
+        identity = codec._key_identity(frame)
+        if self._remaining is not None:
+            if identity not in self._remaining:
+                raise ValueError("Unexpected or duplicate JSON bulk reply key")
+            self._remaining.remove(identity)
+        elif identity in self._seen:
+            raise ValueError("Duplicate JSON bulk reply key")
+        else:
+            self._seen.add(identity)
+        return codec._checked_key(frame, identity)
 
 
 class PofSerializer(Serializer):
@@ -409,9 +475,35 @@ class JavaProxyPickler(jsonpickle.Pickler):
 
         return data
 
+    def _bulk_control(self, obj: Any) -> Any:
+        # Flatten targets as keys before jsonpickle can coerce dict keys to strings.
+        # Use the same registration snapshot with separate encoder state, including
+        # when the processor is inside a conditional or composite.
+        from .filter import InKeySetFilter
+
+        codec = JSONSerializer(_bindings=self._bindings)
+        control = copy(obj)
+        if isinstance(obj, InKeySetFilter):
+            control.keys = []
+            result = self._flatten_fields(control)
+            result["keys"] = [json.loads(f[1:]) for f in codec.serialize_keys(obj.keys)]
+        else:
+            control.entries = {}
+            result = self._flatten_fields(control)
+            entries = list(obj.entries.items())
+            frames = codec.serialize_keys(k for k, _ in entries)
+            result["entries"] = {
+                "entries": [
+                    {"key": json.loads(frame[1:]), "value": self._flatten(v)}
+                    for frame, (_, v) in zip(frames, entries, strict=True)
+                ]
+            }
+        return result
+
     def _flatten_obj(self, obj: Any) -> dict[str, str | dict[str, list[dict[str, Any]]]] | None:
         from .extractor import PofExtractor, PofUpdater
-        from .filter import KeyAssociatedFilter, SemiLiteEventFilter
+        from .filter import InKeySetFilter, KeyAssociatedFilter, SemiLiteEventFilter
+        from .processor import ConditionalPutAll, VersionedPutAll
 
         if isinstance(obj, SemiLiteEventFilter):
             raise TypeError("Semi-lite events require a POF session")
@@ -422,6 +514,11 @@ class JavaProxyPickler(jsonpickle.Pickler):
                 raise TypeError("Expected a JSON scalar or registered key for KeyAssociatedFilter")
         if isinstance(obj, (PofExtractor, PofUpdater)):
             raise TypeError(f"{type(obj).__name__} requires a POF session")
+        if isinstance(obj, (ConditionalPutAll, VersionedPutAll, InKeySetFilter)):
+            return self._bulk_control(obj)
+        return self._flatten_fields(obj)
+
+    def _flatten_fields(self, obj: Any) -> Any:
         result = super()._flatten_obj(obj)
         object_type = type(obj)
         alias = self._bindings.aliases.get(object_type)

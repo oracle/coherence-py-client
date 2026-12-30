@@ -76,7 +76,7 @@ from .proxy_service_messages_v1_pb2 import ProxyRequest, ProxyResponse
 from .proxy_service_v1_pb2_grpc import ProxyServiceStub
 from .query import QueryPager, _Batches, _size
 from .queue import NamedDeque, NamedQueue, _Queues
-from .serialization import Serializer, SerializerRegistry, _FrameSerializer
+from .serialization import Serializer, SerializerRegistry, _BulkKeys, _FrameSerializer
 from .services_pb2_grpc import NamedCacheServiceStub
 from .topic import NamedTopic, _Topics
 from .util import (
@@ -1393,8 +1393,9 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         return self._request_factory.serializer.deserialize(response.value)
 
     async def _get_all_remote(self, keys: set[K]) -> AsyncIterator[MapEntry[K, V]]:
-        stream = self._client_stub.getAll(self._request_factory.get_all_request(keys))
-        return _Stream(self._request_factory.serializer, stream, _entry_producer)
+        request = self._request_factory.get_all_request(keys)
+        codec = self._request_factory.serializer
+        return _Stream(codec, self._client_stub.getAll(request), _bulk_producer(_BulkKeys(codec, request.key)))
 
     @_pre_call_cache
     async def put(self, key: K, value: V, ttl: Optional[int] = None) -> Optional[V]:
@@ -1535,7 +1536,10 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         except BaseException:
             write.finish(True)
             raise
-        return _Stream(self._request_factory.serializer, stream, _processor_result)
+        codec = self._request_factory.serializer
+        return _Stream(
+            codec, stream, _bulk_producer(_BulkKeys(codec, r.keys if keys is not None else None), processor=True)
+        )
 
     @_pre_call_cache
     async def aggregate(
@@ -3125,6 +3129,19 @@ async def _scalar_producer(serializer: Serializer, stream: grpc.Channel.unary_st
     async for item in stream:
         return _scalar_deserializer(serializer, item)
     raise StopAsyncIteration
+
+
+def _bulk_producer(
+    keys: _BulkKeys, *, processor: bool = False
+) -> Callable[[Serializer, Any], Awaitable[MapEntry[Any, Any]]]:
+    async def produce(serializer: Serializer, stream: Any) -> MapEntry[Any, Any]:
+        async for item in stream:
+            if processor:
+                return MapEntry._from_result(serializer, item.key, item.value, keys=keys)
+            return MapEntry._from_wire(serializer, item.key, item.value, keys=keys)
+        raise StopAsyncIteration
+
+    return produce
 
 
 async def _processor_result(serializer: Serializer, stream: grpc.Channel.unary_stream) -> MapEntry[K, V]:

@@ -10,7 +10,7 @@ from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
 
-from coherence import CacheOptions, Filters, NearCacheOptions, Options, Session, pof, serialization
+from coherence import CacheOptions, Filters, NearCacheOptions, Options, Processors, Session, pof, serialization
 from coherence.event import MapListener
 from tests.repair_queries import _AccountKey
 
@@ -47,6 +47,16 @@ async def _check(session: Session, writer: Session, service: str, mode: str, cas
         elif case == "wrapped":
             left = 1
             assert [key async for key in await cache.keys(Filters.always())] == [1, 1]
+            # Java returns a tagged BigInteger alongside the plain integer.
+            # The JSON binding cannot reproduce the tag on this small value.
+            try:
+                _ = [row async for row in await cache.invoke_all(Processors.extract(), filter=Filters.always())]
+            except ValueError as error:
+                assert "non-reproducible JSON bulk key" in str(error)
+            else:
+                raise AssertionError("Lossy JSON bulk reply escaped validation")
+            assert await cache.get(left) == 7
+            print(f"verified tagged bulk rejection v{session._protocol_version} {service} {mode}")
         else:
             view = await cache.view(Filters.always())
             try:

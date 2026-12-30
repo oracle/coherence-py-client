@@ -28,6 +28,7 @@ from tests.aggregate_results import aggregate_results
 from tests.aggregation_controls import aggregation_controls
 from tests.association import associated_queries, register_routes, routed_keys
 from tests.balanced_indexes import balanced_indexes, ownership, wait_for_balance
+from tests.bulk_targets import bulk_targets
 from tests.cache_views import cache_views
 from tests.comparator_controls import comparator_controls, has_sorted_results
 from tests.conditional_expiry import conditional_expiry
@@ -670,6 +671,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                             for service in ("pof", "java"):
                                 runner.run(empty_selection(session, service))
                                 runner.run(aggregate_results(session, service))
+                                runner.run(bulk_targets(session, service))
                                 runner.run(extend_controls(session, observer, service))
                         finally:
                             runner.run(session.close())

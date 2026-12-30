@@ -66,7 +66,7 @@ from .messages_pb2 import (
 )
 from .processor import EntryProcessor
 from .proxy_service_messages_v1_pb2 import InitRequest, ProxyRequest
-from .serialization import Serializer
+from .serialization import Serializer, _BulkKeys
 
 _FILTER_REQUIRED: Final[str] = "Filter cannot be None"
 _KEYS_FILTERS_EXCLUSIVE: Final[str] = "keys and filter are mutually exclusive"
@@ -126,10 +126,18 @@ class ScalarResultProducer(ABC, Generic[T]):
 
 
 class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
-    def __init__(self, serializer: Serializer, *, control_result: bool = False, retain_value: bool = False):
+    def __init__(
+        self,
+        serializer: Serializer,
+        *,
+        control_result: bool = False,
+        retain_value: bool = False,
+        keys: _BulkKeys | None = None,
+    ):
         super().__init__(serializer)
         self._control_result = control_result
         self._retain_value = retain_value
+        self._keys = keys
 
     def transform(self, response: NamedCacheResponse) -> MapEntry[K, V]:
         from coherence import MapEntry
@@ -138,9 +146,13 @@ class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
         if not response.message.Unpack(binary_key_value):
             raise ValueError("Expected BinaryKeyAndValue for entry")
         if self._control_result:
-            return MapEntry._from_result(self.serializer, binary_key_value.key, binary_key_value.value)
+            return MapEntry._from_result(self.serializer, binary_key_value.key, binary_key_value.value, keys=self._keys)
         return MapEntry._from_wire(
-            self.serializer, binary_key_value.key, binary_key_value.value, retain_value=self._retain_value
+            self.serializer,
+            binary_key_value.key,
+            binary_key_value.value,
+            retain_value=self._retain_value,
+            keys=self._keys,
         )
 
 
@@ -578,7 +590,7 @@ class RequestFactory:
             scope=self._scope, cache=self._cache_name, format=self._serializer.format
         )
 
-        get_all.key.extend(self._serializer.serialize_keys(keys))
+        get_all.key.extend(self._serializer._read_keys(keys))
 
         return get_all
 
@@ -1037,15 +1049,16 @@ class RequestFactoryV1:
         if keys is None:
             raise ValueError("Must specify a set of keys")
 
+        frames = self._serializer._read_keys(keys)
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
-            CollectionOfBytesValues(
-                values=self._serializer.serialize_keys(keys),
-            ),
+            CollectionOfBytesValues(values=frames),
             NamedCacheRequestType.GetAll,
         )
 
         return StreamingDispatcher(
-            self.request_timeout, self.create_proxy_request(named_cache_request), KeyValueTransformer(self._serializer)
+            self.request_timeout,
+            self.create_proxy_request(named_cache_request),
+            KeyValueTransformer(self._serializer, keys=_BulkKeys(self._serializer, frames)),
         )
 
     def put_if_absent_request(self, key: K, value: V, ttl: int = 0) -> UnaryDispatcher[Optional[V]]:
@@ -1245,7 +1258,17 @@ class RequestFactoryV1:
         return StreamingDispatcher(
             self.request_timeout,
             self.create_proxy_request(named_cache_request),
-            KeyValueTransformer(self._serializer, control_result=True),
+            KeyValueTransformer(
+                self._serializer,
+                control_result=True,
+                # The internal view query already validates its bounded repair set
+                # as a unit, as does its v0 counterpart.
+                keys=(
+                    None
+                    if _view_query
+                    else _BulkKeys(self._serializer, cache_request.keys.keys.values if keys is not None else None)
+                ),
+            ),
         )
 
     def aggregate_request(
