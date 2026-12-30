@@ -386,11 +386,18 @@ class _InternalListener(MapListener[K, V]):
     _on_lite_gap: Callable[[], None] | None = None
 
 
+@dataclass(frozen=True)
+class _EncodedKey:
+    """The original request key, retained through the last unsubscribe."""
+
+    frame: bytes
+
+
 @dataclass
 class _ListenerGroup(Generic[K, V]):
     """One wire registration shared by subscribers with the same key or encoded filter."""
 
-    target: K | MapEventFilter[K, V] | _EncodedProjection
+    target: K | _EncodedKey | MapEventFilter[K, V] | _EncodedProjection
     filter_id: int
     key_frame: bytes | None = None
     listeners: dict[MapListener[K, V], bool] = field(default_factory=dict)
@@ -564,7 +571,17 @@ class _MapEventsManager(Generic[K, V], ABC):
         try:
             identity = self._serializer._key_identity(event._key_bytes)
         except ValueError:
-            # Still deliver by filter ID so internal readers can retire unsafe fills.
+            # We cannot identify which key lost coverage. Withdraw each
+            # affected reader once, then continue routing by filter ID.
+            readers = {
+                listener
+                for group in self._key_map.values()
+                for listener in group.listeners
+                if isinstance(listener, _InternalListener)
+            }
+            for reader in readers:
+                if reader._on_lite_gap is not None:
+                    reader._on_lite_gap()
             _LOG.warning("Cannot route an invalid listener key for %s", self._map_name)
             return None
         return self._key_map.get(identity)
@@ -679,31 +696,39 @@ class _MapEventsManager(Generic[K, V], ABC):
     async def _remove_filter_listener(self, listener: MapListener[K, V], filter: Optional[Filter]) -> None:
         await self._change(listener, self._normalize(filter), None)
 
-    async def _discard_filter_listener(self, listener: MapListener[K, V], target: MapEventFilter[K, V]) -> None:
+    async def _discard_listener(self, listener: MapListener[K, V], target: MapEventFilter[K, V] | _EncodedKey) -> None:
         """Permanently detach a private listener, even on a failed unsubscribe or during a gap."""
         if self._closed:
             return
         if self._ready.is_set():
             try:
-                await self._remove_filter_listener(listener, target)
+                await self._change(listener, target, None)
                 return
             except (Exception, asyncio.CancelledError) as error:
                 _LOG.warning("Could not unsubscribe private listener on %s: %s", self._map_name, error)
         async with self._changes:
-            identity = self._serializer.serialize_control(target)
-            group = self._filter_map.get(identity)
+            if isinstance(target, _EncodedKey):
+                identity = self._serializer._key_identity(target.frame)
+                groups = self._key_map
+            else:
+                identity = self._serializer.serialize_control(target)
+                groups = self._filter_map
+            group = groups.get(identity)
             if group is None or listener not in group.listeners:
                 return
             del group.listeners[listener]
             if not group.listeners:
-                del self._filter_map[identity]
+                del groups[identity]
                 self._filter_id_listener_group_map.pop(group.filter_id, None)
             if self._ready.is_set():
                 # Re-establish only retained groups if the server's state is uncertain.
                 self._lost()
 
     async def _change(
-        self, listener: MapListener[K, V], target: K | MapEventFilter[K, V] | _EncodedProjection, lite: bool | None
+        self,
+        listener: MapListener[K, V],
+        target: K | _EncodedKey | MapEventFilter[K, V] | _EncodedProjection,
+        lite: bool | None,
     ) -> None:
         await self._wait_ready()
         # Only a single mutation may be outstanding. Event delivery never needs this lock.
@@ -717,7 +742,7 @@ class _MapEventsManager(Generic[K, V], ABC):
             elif isinstance(target, MapEventFilter):
                 identity = self._serializer.serialize_control(target)
             else:
-                key_frame = self._serializer.serialize_key(target)
+                key_frame = target.frame if isinstance(target, _EncodedKey) else self._serializer.serialize_key(target)
                 identity = self._serializer._key_identity(key_frame)
             groups = self._filter_map if is_filter else self._key_map
             group = groups.get(identity)

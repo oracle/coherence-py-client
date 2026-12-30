@@ -8,16 +8,97 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from contextvars import Context
 from types import TracebackType
 from typing import Any, Generic, TypeVar
 
 from .entry import MapEntry
-from .local_cache import LocalCache, NearCacheOptions
+from .event import MapListener, _EncodedKey, _MapEventsManager
+from .local_cache import LocalCache, LocalEntry, NearCacheOptions
 from .serialization import Serializer
 from .util import cur_time_millis
 
 K = TypeVar("K")
 V = TypeVar("V")
+
+
+class _Present:
+    """One front's interest in shared, ACKed key listener groups."""
+
+    def __init__(
+        self, front: NearCache[Any, Any], manager: _MapEventsManager[Any, Any], listener: MapListener[Any, Any]
+    ) -> None:
+        self._front = front
+        self._manager = manager
+        self._listener = listener
+        self._targets: dict[bytes, _EncodedKey] = {}
+        self._retiring: set[bytes] = set()
+        self._worker: asyncio.Task[None] | None = None
+        self._changes = asyncio.Lock()
+        self._timer: asyncio.TimerHandle | None = None
+
+    async def watch(self, key: bytes, frame: bytes, owner: asyncio.Event) -> None:
+        # Serialize re-acquisition with pending removals. A revoked reservation
+        # may finish its read, but it can no longer install an entry.
+        async with self._changes:
+            if owner.is_set() or key in self._targets:
+                return
+            if len(self._targets) - len(self._front.storage) >= self._front._LIMIT:
+                # Bound the pending cleanup backlog when the proxy is slow.
+                self._front.revoke(key)
+                return
+            target = _EncodedKey(frame)
+            await self._manager._change(self._listener, target, True)
+            self._targets[key] = target
+            self.idle(key)
+
+    def idle(self, key: bytes) -> None:
+        if key not in self._targets or key in self._front._fills or key in self._front.storage:
+            return
+        self._retiring.add(key)
+        if self._worker is None:
+            # Invalidation can run on the stream reader that must deliver
+            # our unsubscribe ACK. Never await a removal on that reader.
+            self._worker = asyncio.create_task(self._retire(), context=Context())
+
+    async def _retire(self) -> None:
+        try:
+            while self._retiring:
+                async with self._changes:
+                    key = self._retiring.pop()
+                    if key in self._front._fills or key in self._front.storage:
+                        continue
+                    target = self._targets.pop(key)
+                    await self._manager._discard_listener(self._listener, target)
+        finally:
+            self._worker = None
+
+    async def drain(self) -> None:
+        # An interrupted cold read may still be compensating for a late ACK.
+        async with self._changes:
+            worker = self._worker
+        if worker is not None:
+            await worker
+
+    def reset(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+        for key in self._targets:
+            self.idle(key)
+
+    def schedule(self) -> None:
+        # Unlike an all-entry front, an idle reader must release expiring
+        # subscriptions even if the application never makes another call.
+        if self._timer is None and self._front._expiries:
+            due = max(min(self._front._expiries) + 1, self._front._next_expiry)
+            delay = max(1, due - cur_time_millis()) / 1000
+            self._timer = asyncio.get_running_loop().call_later(delay, self._expire, context=Context())
+
+    def _expire(self) -> None:
+        self._timer = None
+        self._front._expire()
+        self.schedule()
 
 
 class NearCache(LocalCache[Any, Any], Generic[K, V]):
@@ -29,13 +110,32 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         super().__init__(name, options)
         # Invalidate mode owns immutable frames. Legacy update mode keeps Python objects.
         self._codec = serializer
-        self._invalidate_only = options.mode == "invalidate"
+        self._invalidate_only = options.mode != "update"
+        self._present: _Present | None = None
         self.disabled = False
         self._fills: dict[Any, asyncio.Event] = {}
         self._active = 0
         self._available = asyncio.Event()
         self._writes: dict[Any, int] = {}
         self._global_writes = 0
+
+    def listen_present(self, manager: _MapEventsManager[Any, Any], listener: MapListener[Any, Any]) -> None:
+        self._present = _Present(self, manager, listener)
+
+    async def drain_present(self) -> None:
+        if self._present is not None:
+            await self._present.drain()
+
+    def _discard(self, key: Any) -> Any:
+        previous = super()._discard(key)
+        if self._present is not None:
+            self._present.idle(key)
+        return previous
+
+    def _register_expiry(self, entry: LocalEntry[Any, Any]) -> None:
+        super()._register_expiry(entry)
+        if self._present is not None:
+            self._present.schedule()
 
     def identity(self, key: K) -> bytes:
         return self._codec._key_identity(self._codec.serialize_key(key))
@@ -69,6 +169,8 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         if owner is not None:
             owner.set()
             self._available.set()
+            if self._present is not None:
+                self._present.idle(key)
 
     def _invalidate(self) -> None:
         for key in tuple(self._fills):
@@ -77,6 +179,8 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         self._expire()
         self.stats._invalidations += len(self.storage)
         super()._invalidate()
+        if self._present is not None:
+            self._present.reset()
 
     def _reserve(self, keys: set[Any]) -> dict[Any, asyncio.Event]:
         owners = {key: asyncio.Event() for key in keys}
@@ -112,7 +216,8 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
     ) -> V | None:
         # Joiners wait for the owner to settle or lose its reservation. Cancellation
         # of either caller never cancels another caller's read.
-        key = self.identity(original)
+        frame = self._codec.serialize_key(original)
+        key = self._codec._key_identity(frame)
         while current() and key in self._fills:
             await self._fills[key].wait()
             if key != self.identity(original):
@@ -131,6 +236,10 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         owners = self._reserve({key})
         start = cur_time_millis()
         try:
+            if self._present is not None:
+                await self._present.watch(key, frame, owners[key])
+                if self.identity(original) != key:
+                    raise ValueError("Cache key changed while subscribing")
             value = await fetch()
             # Return the caller's absence sentinel unchanged, without admitting
             # it as a value. A typed null is also ineligible for admission.
@@ -147,13 +256,14 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         current: Callable[[], bool],
         fetch: Callable[[set[K]], Awaitable[AsyncIterator[MapEntry[K, V]]]],
     ) -> AsyncIterator[MapEntry[K, V]]:
-        remaining = {self._codec._key_identity(frame) for frame in self._codec.serialize_keys(keys)}
+        frames = {self._codec._key_identity(frame): frame for frame in self._codec.serialize_keys(keys)}
+        remaining = set(frames)
         if len(remaining) != len(keys):
             raise ValueError("Multiple cache keys have the same encoding")
         results: list[MapEntry[K, V]] = []
         while remaining:
             if not current() or self._global_writes:
-                results.extend(await self._load_batch(set(), remaining, current, fetch))
+                results.extend(await self._load_batch(set(), remaining, current, fetch, frames))
                 break
             # Do not hold a reservation while waiting for another reader's key.
             batch, bypass = self._plan(remaining)
@@ -168,7 +278,7 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
                 results.append(MapEntry(original, self._decode(v)))
             missing = batch.difference(local)
             if missing or bypass:
-                results.extend(await self._load_batch(missing, bypass, current, fetch))
+                results.extend(await self._load_batch(missing, bypass, current, fetch, frames))
 
         async def entries() -> AsyncIterator[MapEntry[K, V]]:
             for item in results:
@@ -199,6 +309,7 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         bypass: set[Any],
         current: Callable[[], bool],
         fetch: Callable[[set[K]], Awaitable[AsyncIterator[MapEntry[K, V]]]],
+        frames: dict[bytes, bytes],
     ) -> list[MapEntry[K, V]]:
         owners = self._reserve(missing)
         start = cur_time_millis()
@@ -206,7 +317,11 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
             # A row is provisional until the matching Complete or clean EOF.
             requested = missing | bypass
             self.stats._bypasses += len(bypass)
-            stream = await fetch(self._keys(requested))
+            keys = self._keys(requested)
+            if self._present is not None:
+                for key, owner in owners.items():
+                    await self._present.watch(key, frames[key], owner)
+            stream = await fetch(keys)
             try:
                 rows = [entry async for entry in stream]
             except BaseException:

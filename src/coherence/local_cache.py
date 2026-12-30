@@ -23,7 +23,7 @@ class NearCacheOptions:
         high_units: int = 0,
         high_units_memory: int = 0,
         prune_factor: float = 0.80,
-        mode: Literal["update", "invalidate"] = "update",
+        mode: Literal["update", "invalidate", "present", "auto"] = "update",
         *,
         encoded: bool = False,
     ) -> None:
@@ -45,9 +45,11 @@ class NearCacheOptions:
          cache will be pruned down by the percentage defined by the
          prune_factor parameter
         :param mode: "update" refreshes resident values on full events (v1 JSON).
-         "invalidate" evicts changed entries and requires a positive capacity.
+         "invalidate" evicts on all-entry events. "present" uses per-key
+         invalidation, and "auto" selects "present". All three require a
+         positive entry or byte limit.
         :param encoded: Cache POF frames for encoded() reads instead of typed
-         values. Requires a POF session and invalidate mode.
+         values. Requires a POF session and an invalidation mode.
         :param prune_factor: the prune factor defines the target cache
          size after exceeding the high_units or high_units_memory
          high-water mark
@@ -55,14 +57,14 @@ class NearCacheOptions:
         super().__init__()
         if high_units < 0 or high_units_memory < 0:
             raise ValueError("values for high_units and high_units_memory must be positive")
-        if mode not in ("update", "invalidate"):
-            raise ValueError("mode must be 'update' or 'invalidate'")
+        if mode not in ("update", "invalidate", "present", "auto"):
+            raise ValueError("mode must be 'update', 'invalidate', 'present' or 'auto'")
         if not isinstance(encoded, bool):
             raise TypeError("encoded must be a boolean")
-        if encoded and mode != "invalidate":
-            raise ValueError("Encoded near caching requires mode='invalidate'")
-        if mode == "invalidate" and not (high_units > 0 or high_units_memory > 0):
-            raise ValueError("invalidate mode requires a positive high_units or high_units_memory")
+        if encoded and mode == "update":
+            raise ValueError("Encoded near caching requires mode='invalidate', 'present' or 'auto'")
+        if mode != "update" and not (high_units > 0 or high_units_memory > 0):
+            raise ValueError(f"{mode} mode requires a positive high_units or high_units_memory")
         if ttl is None and high_units == 0 and high_units_memory == 0:
             raise ValueError("at least one option must be specified")
         if ttl is not None and ttl < 0:
@@ -87,7 +89,7 @@ class NearCacheOptions:
         return self._encoded
 
     @property
-    def mode(self) -> Literal["update", "invalidate"]:
+    def mode(self) -> Literal["update", "invalidate", "present", "auto"]:
         """How to handle changes observed by the near cache."""
         return self._mode
 
@@ -101,7 +103,7 @@ class NearCacheOptions:
             f"NearCacheOptions(ttl={self.ttl}ms, high-units={self.high_units}"
             f", high-units-memory={self.high_unit_memory}"
             f", prune-factor={self.prune_factor:.2f}"
-            + (", mode=invalidate" if self.mode == "invalidate" else "")
+            + (f", mode={self.mode}" if self.mode != "update" else "")
             + (", encoded=True)" if self.encoded else ")")
         )
 
@@ -564,7 +566,7 @@ class LocalCache(Generic[K, V]):
             self._expire()
             previous = self._discard(key)
             entry = LocalEntry(
-                key, value, ttl if ttl is not None else self.options.ttl, encoded=self.options.mode == "invalidate"
+                key, value, ttl if ttl is not None else self.options.ttl, encoded=self.options.mode != "update"
             )
             limit = self.options.high_unit_memory
             if limit and entry.bytes > limit:
@@ -752,25 +754,15 @@ class LocalCache(Generic[K, V]):
         if self._next_expiry > 0 and now < self._next_expiry:
             return
 
-        storage: dict[K, Optional[LocalEntry[K, V]]] = self.storage
         stats: CacheStats = self.stats
-
-        expired_count: int = 0
-        exp_buckets_to_remove: list[int] = []
-
-        # A replacement or per-entry TTL can register buckets out of order.
-        for expire_time, keys in expires.items():
-            if expire_time < now:
-                exp_buckets_to_remove.append(expire_time)
-                for key in keys:
-                    entry: Optional[LocalEntry[K, V]] = storage.pop(key, None)
-                    if entry is not None:
-                        expired_count += 1
-                        stats._update_memory(-entry.bytes)
-
-        if len(exp_buckets_to_remove) > 0:
-            for bucket in exp_buckets_to_remove:
-                expires.pop(bucket, None)
+        expired_count = 0
+        # Remove the bucket first so _discard can retire per-key resources
+        # without changing the set being traversed.
+        for bucket in [when for when in expires if when < now]:
+            for key in expires.pop(bucket):
+                if key in self.storage:
+                    self._discard(key)
+                    expired_count += 1
 
         end = cur_time_millis()
         if expired_count > 0:

@@ -303,7 +303,7 @@ class NamedMap(abc.ABC, Generic[K, V]):
         return EncodedCache(self)
 
     async def near(self, options: NearCacheOptions | None = None) -> NearReader[K, V]:
-        """Open an independent invalidating reader after its lite subscription is acknowledged."""
+        """Open an independent invalidating reader. Present mode subscribes on each cold fill."""
         if not isinstance(self, _NearCacheClient):
             raise OperationNotSupportedError("Near readers require a gRPC cache")
         reader = NearReader(self, options, self._serializer, self._get_remote, self._get_all_remote)
@@ -1101,7 +1101,7 @@ class _NearCacheClient(NamedCache[K, V]):
                     COH_LOG.exception("Near cache disabled after an unreadable listener key")
                     return
                 near.revoke(identity)
-                if near.options.mode == "invalidate" or event.type == MapEventType.ENTRY_DELETED:
+                if near.options.mode != "update" or event.type == MapEventType.ENTRY_DELETED:
                     # A public full subscription can share this route. Ignore its values.
                     near.evict(identity)
                 elif await near.contains_key(identity):
@@ -1114,7 +1114,10 @@ class _NearCacheClient(NamedCache[K, V]):
             listener = _InternalListener[K, V](synchronous=True)
             listener.on_any(callback)
             listener._on_lite_gap = self._invalidate_near_cache
-            await self.add_map_listener(listener, lite=near.options.mode == "invalidate")
+            if near.options.mode in ("present", "auto"):
+                near.listen_present(self._events_manager, listener)
+            else:
+                await self.add_map_listener(listener, lite=near.options.mode != "update")
             if not near.disabled:
                 self._near_cache_listener = listener
 
@@ -1179,7 +1182,7 @@ class _NearCacheClient(NamedCache[K, V]):
 
         # Invalidate mode distinguishes a present null from absence. Preserve
         # the legacy update mode's default for either result.
-        missing = cast(V, object()) if near.options.mode == "invalidate" else None
+        missing = cast(V, object()) if near.options.mode != "update" else None
 
         async def fetch() -> Optional[V]:
             if not self.active or self._session.closed:
@@ -2509,11 +2512,11 @@ class Session:
         if near_options is not None:
             if near_options.encoded and self.format != "pof":
                 raise OperationNotSupportedError("Encoded near caching requires a POF session")
-            if near_options.mode == "invalidate":
+            if near_options.mode != "update":
                 if self._protocol_version not in (0, 1) or self.format not in ("json", "pof"):
                     raise OperationNotSupportedError("Invalidating near caches require v0 or v1 with JSON or POF")
             elif self.format == "pof":
-                raise OperationNotSupportedError("POF near caches require mode='invalidate'")
+                raise OperationNotSupportedError("POF near caches require mode='invalidate', 'present' or 'auto'")
 
         async with self._lock:
             if self._closed:

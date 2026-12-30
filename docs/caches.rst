@@ -76,11 +76,11 @@ reader for each consumer or configure the cache handle once for all callers.
 Independent readers
 ~~~~~~~~~~~~~~~~~~~
 
-Open a read-only reader with ``await cache.near()`` on v0 or v1. Each call
-waits for acknowledged all-entry event coverage and starts with an empty
-cache. Without options, a reader invalidates on change, holds up to 1,000
+Open a read-only reader with ``await cache.near()`` on v0 or v1. Each reader
+starts empty. Without options, it waits for an acknowledged all-entry
+subscription, invalidates on change, holds up to 1,000
 entries and expires them locally after 60 seconds. To supply your own
-limits, specify ``mode="invalidate"`` and exactly one positive entry or byte
+limits, specify an invalidation mode and exactly one positive entry or byte
 limit. Set ``ttl`` in milliseconds if you also want local expiry.
 
 .. code-block:: python
@@ -125,6 +125,31 @@ and public listeners active. Compatible subscriptions share a server
 registration. If returning to lite delivery requires a new registration,
 the readers clear their entries and bypass local reads until acknowledgment.
 
+Present-key invalidation
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``mode="present"`` when a reader holds a small fraction of a busy cache.
+The first read of a key waits for an acknowledged lite key subscription
+before fetching a cacheable value. This saves event traffic for unrelated
+keys at the cost of extra requests on cold reads, including bulk reads.
+Use ``mode="invalidate"`` for one subscription covering all entries.
+
+.. code-block:: python
+
+   options = NearCacheOptions(mode="present", high_units=100, ttl=30_000)
+   async with await cache.near(options) as reader:
+       person = await reader.get("ada")
+
+Typed and encoded readers on the same handle share compatible subscriptions
+by serialized key. Each reader releases its interest after a miss, failed fill,
+invalidation, eviction, local expiry or close. The last departure schedules
+unsubscription. An event or a concurrent local write prevents an older fill
+from populating the reader. Reads may bypass admission during recovery or
+when too many registrations are pending.
+
+``mode="auto"`` selects ``"present"`` for the lifetime of the reader.
+It does not switch strategies as the cache grows.
+
 Handle configuration
 ~~~~~~~~~~~~~~~~~~~~
 
@@ -140,6 +165,8 @@ from the server with ``NearCacheOptions.mode``.
   cache. An insert, update, deletion or server expiry evicts the key.
   The next read fetches it again. A shared full listener does not change
   this behavior. Set a positive entry or byte limit, even with a local TTL.
+* ``"present"`` and ``"auto"`` use the per-key strategy above on either
+  protocol with the same limits as ``"invalidate"``.
 
 .. code-block:: python
 
@@ -150,16 +177,16 @@ from the server with ``NearCacheOptions.mode``.
    person = await cache.get("ada")
    print(cache.near_cache_stats.invalidations)
 
-Invalidate mode keeps serialized keys and values. A local hit decodes a
+All invalidation modes keep serialized keys and values. A local hit decodes a
 fresh value, so changing the result cannot change later reads. Use keys
 with a stable serialized identity. A Python set or dictionary can collapse
 equal keys such as ``True`` and ``1`` before the client receives them.
 Use individual calls to distinguish these keys. Missing and null values
-stay out of the typed near cache. In invalidate mode, ``get_or_default`` returns
+stay out of the typed near cache. In these modes, ``get_or_default`` returns
 the default only for a missing mapping.
 
 For encoded POF reads, reserve the front for the original serialized frames
-when creating the cache. Use a POF session with invalidate mode on v0 or v1.
+when creating the cache. Use a POF session with any invalidation mode on v0 or v1.
 
 .. code-block:: python
 
