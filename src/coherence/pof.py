@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass, replace
-from typing import Any, Callable, Iterable, Self, TypeVar, cast
+from typing import Any, Callable, Iterable, Self, Sequence, TypeVar, cast
 
 from . import _pof
 from ._pof import BigDecimal as BigDecimal
@@ -231,6 +231,45 @@ class PofFrame:
 
     def __bytes__(self) -> bytes:
         return self.data
+
+    def property(self, path: int | Sequence[int]) -> PofFrame | None:
+        """Read an indexed application property as an independent frame.
+
+        An omitted leaf returns None. Explicit null and compact constants
+        retain their original encoding. All parent records must exist.
+        """
+        indexes = _pof._property_path(path)
+        _, value, end = _pof._FrameReader(self.data, framed=True).locate(indexes)
+        if value == end:
+            return None
+        return PofFrame(_pof._MARKER + self.data[value:end])
+
+    def with_property(self, path: int | Sequence[int], replacement: PofFrame | None) -> PofFrame:
+        """Insert or replace a property locally, or remove it with None.
+
+        Supply the exact field encoding, including its numeric width. This
+        preserves all other bytes and never changes the original or the cache.
+        """
+        if replacement is not None and not isinstance(replacement, PofFrame):
+            raise TypeError("Expected a PofFrame or None")
+        indexes = _pof._property_path(path)
+        start, value, end = _pof._FrameReader(self.data, framed=True).locate(indexes)
+        data = memoryview(self.data)
+        if replacement is None:
+            if start == end:
+                return self
+            return PofFrame(b"".join((data[:start], data[end:])))
+
+        # Reuse an existing index verbatim. Only insertion needs a new packed index.
+        index = _pof._Writer()
+        if start == end:
+            index.packed(indexes[-1])
+        payload = memoryview(replacement.data)[len(_pof._MARKER) :]
+        total = len(data) - (end - value) + len(index.data) + len(payload)
+        if total > _pof._MAX_BYTES + len(_pof._MARKER):
+            raise _pof.LimitError("POF byte limit exceeded")
+        # Revalidate the combined depth and item count with the normal frame reader.
+        return PofFrame(b"".join((data[:value], index.data, payload, data[end:])))
 
 
 class _Properties:

@@ -21,7 +21,10 @@ from tests.unit.pof_manifest import load_manifest
 
 def account_frames() -> tuple[PofFrame, PofFrame]:
     cases = {v["id"]: v["framedHex"] for v in load_manifest()["vectors"]}
-    return PofFrame(bytes.fromhex(cases["account-v2"])), PofFrame(bytes.fromhex(cases["account-v2-after-v1-edit"]))
+    first = PofFrame(bytes.fromhex(cases["account-v2"]))
+    second = first.with_property(1, PofFrame(bytes.fromhex("15422b")))
+    assert second.data.hex() == cases["account-v2-after-v1-edit"].lower()
+    return first, second
 
 
 async def frame_session(port: str, version: int) -> Session:
