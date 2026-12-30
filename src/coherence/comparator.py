@@ -8,6 +8,7 @@ from abc import ABC
 from collections.abc import Sequence
 from typing import Any
 
+from ._pof import _MAX_DEPTH, _MAX_VALUES
 from .extractor import Extractors, ValueExtractor, _require_materialized
 from .serialization import proxy
 
@@ -75,3 +76,32 @@ class ChainedComparator(Comparator):
     def __getstate__(self) -> dict[str, list[Comparator]]:
         # The JSON proxy expects an array. jsonpickle otherwise tags Python tuples.
         return {"comparators": list(self.comparators)}
+
+
+def _validate_value_comparator(order: Comparator) -> None:
+    """Validate the built-in comparator tree, including mutable delegates, before encoding."""
+    from ._repair import _validate_value_extractor
+
+    remaining = _MAX_VALUES
+
+    def visit(node: Comparator, depth: int) -> None:
+        nonlocal remaining
+        remaining -= 1
+        if depth >= _MAX_DEPTH or remaining < 0:
+            raise ValueError("Comparator nesting or size limit exceeded")
+        if type(node) is ExtractorComparator:
+            _validate_value_extractor(node.extractor, projection=True)
+        elif type(node) is ChainedComparator:
+            if not isinstance(node.comparators, (tuple, list)) or not node.comparators:
+                raise ValueError("Expected a nonempty comparator chain")
+            for child in node.comparators:
+                visit(child, depth + 1)
+        elif type(node) is InverseComparator or type(node) is SafeComparator:
+            if type(node) is SafeComparator and type(node.nullFirst) is not bool:
+                raise TypeError("Expected a boolean null order")
+            if node.comparator is not None:
+                visit(node.comparator, depth + 1)
+        else:
+            raise TypeError("Expected a built-in value comparator")
+
+    visit(order, 0)

@@ -59,6 +59,31 @@ client cannot recover the original keys from that response alone. Some
 servers cannot serialize an empty reducer map in JSON. The client reports
 the server error. POF supports empty reducer maps.
 
+Ordering the minimum and maximum
+---------------------------------
+
+``Aggregators.min`` and ``Aggregators.max`` return the selected
+non-null extracted value, or ``None`` if no value qualifies. Omit the
+comparator to use natural order. In either JSON or POF, an optional
+server comparator orders the extracted values.
+
+For example, choose the longest name, breaking ties by selecting the
+lexicographically smallest one. For names ``a``, ``bb`` and ``cc``, the
+result is ``bb``.
+
+.. code-block:: python
+
+    from coherence import Aggregators
+    from coherence.comparator import ChainedComparator, ExtractorComparator, InverseComparator
+
+    by_length = ChainedComparator([ExtractorComparator("length()"), InverseComparator()])
+    longest = await cache.aggregate(Aggregators.max("name", comparator=by_length))
+
+The comparison runs on each extracted name. Its extractor can use
+identity, properties, no-argument methods or chains. It cannot access a
+cache key or a binary POF path. You can also use ``SafeComparator`` to
+wrap a comparison. A null extraction is skipped before comparison.
+
 Choosing numeric arithmetic
 ---------------------------
 
@@ -121,7 +146,8 @@ the registration in place. Removal affects all clients. Use a new handle
 to access the definition after releasing the original cache.
 
 Supported aggregators are ``count``, ``min``, ``max``, ``sum``, ``average`` and
-``distinct``. The filter follows the continuous query view predicate rules
+``distinct``. Continuous minima and maxima use natural order only.
+The filter follows the continuous query view predicate rules
 and defaults to all entries. Results use the ordinary aggregation codec,
 including null results for an empty selection where applicable.
 

@@ -4,15 +4,17 @@
 
 """Compare aggregate requests and results with Java NumericFixtures."""
 
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from coherence import Aggregators as A
-from coherence import Extractors
+from coherence import Comparator, Extractors
 from coherence.aggregator import EntryAggregator
 from coherence.cache_service_messages_v1_pb2 import ExecuteRequest
+from coherence.comparator import ChainedComparator, ExtractorComparator, InverseComparator, SafeComparator
 from coherence.pof import Float64, Int64, UnsupportedType
 from coherence.serialization import JSONSerializer, PofSerializer
 from tests.unit.test_pof_controls import factories, unpack
@@ -34,7 +36,13 @@ def test_java_numeric_frames() -> None:
     frames = {name: bytes.fromhex(data) for name, data in (line.split() for line in path.read_text().splitlines())}
     codec = PofSerializer()
     v0, v1 = factories(codec)
-    for name, agent in PRIMITIVES.items():
+    controls = {
+        **PRIMITIVES,
+        "comparableMin": A.min(IDENTITY, InverseComparator()),
+        "comparableMax": A.max(IDENTITY, InverseComparator()),
+    }
+    assert frames.keys() == controls.keys() | {"sumResult", "overflowResult", "averageResult"}
+    for name, agent in controls.items():
         assert v0.aggregate_request(agent).aggregator == frames[name]
         assert unpack(v1.aggregate_request(agent), ExecuteRequest()).agent == frames[name]
     assert codec.deserialize_result(frames["sumResult"]) == Int64(2**61 + 1)
@@ -58,3 +66,45 @@ def test_numeric_extractor() -> None:
     assert encode(A.long_sum("account.balance")) == encode(A.long_sum(Extractors.extract("account.balance")))
     with pytest.raises(TypeError, match="extractor"):
         A.double_min(None)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("factory", "alias"), [(A.min, "ComparableMin"), (A.max, "ComparableMax")])
+def test_json_extrema(factory: Any, alias: str) -> None:
+    codec = JSONSerializer()
+    natural = factory("name")
+    original = json.loads(codec.serialize_control(natural)[1:])
+    assert original["@class"] == "aggregator." + alias
+    assert "comparator" not in original
+    agent = factory("name", comparator=InverseComparator())
+    expected = dict(original, comparator={"@class": "comparator.InverseComparator", "comparator": None})
+    v0, v1 = factories(codec)
+    assert json.loads(v0.aggregate_request(agent).aggregator[1:]) == expected
+    assert json.loads(unpack(v1.aggregate_request(agent), ExecuteRequest()).agent[1:]) == expected
+
+
+def test_extrema_comparator_requires_an_extraction() -> None:
+    with pytest.raises(TypeError, match="extractor"):
+        A.max(None, InverseComparator())  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("bad", [Comparator(), InverseComparator(Comparator()), "order", False])
+def test_unsupported_extrema_comparator(bad: Any) -> None:
+    with pytest.raises(TypeError, match="comparator"):
+        A.min(IDENTITY, bad)
+
+
+@pytest.mark.parametrize("codec", [JSONSerializer(), PofSerializer()])
+def test_revalidate_nested_extrema(codec: Any) -> None:
+    child = ExtractorComparator("length()")
+    order = SafeComparator(ChainedComparator([child, InverseComparator()]))
+    agent = A.priority(A.count().and_then(A.max(IDENTITY, order)))
+    codec.serialize_control(agent)
+    child.extractor = Extractors.key()
+    with pytest.raises(ValueError, match="extractor"):
+        codec.serialize_control(agent)
+    order.comparator = order
+    with pytest.raises(ValueError, match="nesting"):
+        codec.serialize_control(agent)
+    order.comparator = Comparator()
+    with pytest.raises(TypeError, match="comparator"):
+        codec.serialize_control(agent)

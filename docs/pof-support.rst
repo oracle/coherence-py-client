@@ -264,7 +264,8 @@ Result and control limits
   scalar, collection, portable record and key constraints. Unknown codecs,
   reserved control IDs supplied as application objects and unsupported nested
   controls fail locally.
-* ``min`` and ``max`` preserve the extracted scalar type. ``sum`` and
+* ``min`` and ``max`` preserve the extracted scalar type with natural order
+  or an explicit value comparator. ``sum`` and
   ``average`` return Python ``Decimal``, preserving the scale and all digits
   sent by Java. These four return ``None`` when there are no non-null values.
   Java converts primitive numbers through ``doubleValue()`` before decimal

@@ -16,6 +16,7 @@ import pytest
 
 from coherence import Aggregators as A
 from coherence import Extractors, Filters, Session
+from coherence.comparator import ChainedComparator, ExtractorComparator, InverseComparator, SafeComparator
 from coherence.pof import Float32, Float64, Int32, Int64
 
 
@@ -100,3 +101,36 @@ async def numeric_aggregates(session: Session, service: str, historical: bool) -
         await _numbers(cache, historical)
     await cache.destroy()
     print(f"verified numeric aggregates v{session._protocol_version} {session.format} to {service} old={historical}")
+
+
+async def comparator_extrema(session: Session, service: str) -> None:
+    cache = await session.get_cache(f"{service}-extrema-{uuid4().hex}")
+    value = Extractors.identity()
+    reverse = InverseComparator()
+    least = A.min(value, comparator=reverse)
+    greatest = A.max(value, comparator=reverse)
+    run = cache.aggregate
+    assert await run(least) is None
+    await cache.put("null", None)
+    assert await run(greatest) is None
+    await cache.put_all({"a": "apple", "b": "pear"})
+    assert await run(least) == "pear"
+    assert await run(greatest) == "apple"
+    assert await run(least, keys={"a"}) == "apple"
+    assert await run(greatest, filter=Filters.never()) is None
+    assert await run(A.priority(greatest)) == "apple"
+    number = Int32 if session.format == "pof" else int
+    assert await run(A.max("length()", reverse)) == number(4)
+    assert await run(least.and_then(greatest)) == ["pear", "apple"]
+
+    await cache.clear()
+    await cache.put_all({"a": "a", "b": "bb", "c": "cc"})
+    # The comparator sees the extracted strings. Resolve equal lengths in reverse lexical order.
+    length = ExtractorComparator("length()")
+    order = SafeComparator(ChainedComparator([length, reverse]), null_first=False)
+    assert await run(A.max(value, order)) == "bb"
+    assert await run(A.min(value, order)) == "a"
+    assert await run(A.group_by("length()", greatest)) == {number(1): "a", number(2): "bb"}
+    assert await run(A.max(value)) == "cc"
+    await cache.destroy()
+    print(f"verified comparator extrema v{session._protocol_version} {session.format} to {service}")

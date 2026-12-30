@@ -43,7 +43,9 @@ class ContinuousAggregation(Generic[R]):
     """
 
     def __init__(self, cache: NamedCacheClientV1[Any, Any], aggregator: a.EntryAggregator[R], predicate: Filter | None):
-        if type(aggregator) not in _SUPPORTED:
+        if type(aggregator) not in _SUPPORTED or (
+            isinstance(aggregator, a.AbstractComparableAggregator) and aggregator.comparator is not None
+        ):
             raise ValueError("Unsupported continuous aggregator")
         if predicate is None:
             predicate = Filters.always()
