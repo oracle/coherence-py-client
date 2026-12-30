@@ -84,8 +84,8 @@ Check the result inside groups and composite results as well.
 * Comparison of two extracted values is available in `C++`_ and `.NET`_.
   Natural numeric comparison can return a promoted difference. An explicit
   comparator returns an integer whose sign carries the ordering. Keep ties
-  when ranking extracted values. A comparator on an extremum should return
-  the selected value or null.
+  when ranking extracted values. Python already accepts value comparators
+  on ``min`` and ``max``. These return the selected value or null.
 * Python's POF group result uses hashable keys and rejects a list-valued
   multi-extractor. A compound result needs ordered components, including
   nulls, and distinct numeric widths. A sequence of key/result pairs avoids

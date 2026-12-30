@@ -16,7 +16,14 @@ from . import ai
 from . import filter as f
 from . import processor as p
 from .aggregator import CountAggregator, EntryAggregator
-from .comparator import ChainedComparator, Comparator, ExtractorComparator, InverseComparator, SafeComparator
+from .comparator import (
+    ChainedComparator,
+    Comparator,
+    ExtractorComparator,
+    InverseComparator,
+    SafeComparator,
+    _validate_value_comparator,
+)
 from .extractor import (
     _POF_RESULT_TYPES,
     ChainedExtractor,
@@ -141,7 +148,9 @@ def _aggregate(value: Any) -> wire.UserType:
     if cls in _EXTRACTING_AGGREGATORS:
         return _record(_EXTRACTING_AGGREGATORS[cls], False, value.extractor)
     if cls in (a.MaxAggregator, a.MinAggregator):
-        return _record(24 if cls is a.MaxAggregator else 25, False, value.extractor, None)
+        if value.comparator is not None:
+            _validate_value_comparator(value.comparator)
+        return _record(24 if cls is a.MaxAggregator else 25, False, value.extractor, value.comparator)
     if cls is a.TopAggregator:
         n = value.results
         if type(n) is not int or not 1 <= n < 2**31:

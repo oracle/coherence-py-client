@@ -15,7 +15,7 @@ from typing_extensions import TypeAlias
 from ._pof import Float64, Int64, UnsupportedType
 from ._priority import Schedule as Schedule
 from ._priority import Timeout as Timeout
-from .comparator import Comparator, InverseComparator, SafeComparator
+from .comparator import Comparator, InverseComparator, SafeComparator, _validate_value_comparator
 from .extractor import ExtractorExpression, Extractors, ValueExtractor
 from .filter import Filter
 from .serialization import proxy
@@ -64,28 +64,22 @@ class EntryAggregator(ABC, Generic[R]):
 
 
 class AbstractComparableAggregator(EntryAggregator[R]):
-    """Abstract aggregator that processes values extracted from a set of entries in a Map, with knowledge of how to
-    compare those values. There are two-way to use the AbstractComparableAggregator:
+    """Compare non-null extracted values in natural order or with a server comparator."""
 
-    * All the extracted objects must implement the Java Comparable interface, or
+    comparator: Comparator | None = None
 
-    * The AbstractComparableAggregator has to be provided with a :class:`coherence.comparator.Comparator` object.
-      This :class:`coherence.comparator.Comparator` must exist on the server in order to be usable.
-
-    If there are no entries to aggregate, the returned result will be `None`."""
-
-    def __init__(self, extractor_or_property: ExtractorExpression[T, E]):
+    def __init__(self, extractor_or_property: ExtractorExpression[T, E], comparator: Comparator | None = None) -> None:
         """
-        Construct an AbstractComparableAggregator that will aggregate Java-Comparable values extracted from the cache
-        entries.
-
-        :param extractor_or_property: the extractor that provides values to aggregate or the name of the method that
-            could be invoked via Java reflection and that returns values to aggregate; this parameter can also be a
-            dot-delimited sequence of method names which would result in an aggregator based on the
-            :class:`coherence.extractor.ChainedExtractor` that is based on an array of corresponding
-            :class:`coherence.extractor.UniversalExtractor` objects; must not be `None`
+        :param extractor_or_property: extractor or property that supplies the values to compare
+        :param comparator: optional ordering of the extracted values
         """
+        if comparator is not None and not isinstance(extractor_or_property, (str, ValueExtractor)):
+            raise TypeError("Expected an extractor or property name")
         super().__init__(extractor_or_property)
+        if comparator is not None:
+            _validate_value_comparator(comparator)
+            # Keep the original natural-order JSON shape with no comparator field.
+            self.comparator = comparator
 
 
 class AbstractDoubleAggregator(EntryAggregator[Decimal]):
@@ -164,40 +158,12 @@ class CompositeAggregator(EntryAggregator[List[R]]):
 
 @proxy("aggregator.ComparableMax")
 class MaxAggregator(AbstractComparableAggregator[R]):
-    """Calculates a maximum of numeric values extracted from a set of entries in a Map in a form of a numerical
-    value. All the extracted objects will be treated as numerical values. If the set of entries is empty,
-    a `None` result is returned."""
-
-    def __init__(self, extractor_or_property: ExtractorExpression[T, E]):
-        """
-        Constructs a new `MaxAggregator`.
-
-        :param extractor_or_property: the extractor that provides values to aggregate or the name of the method that
-            could be invoked via Java reflection and that returns values to aggregate; this parameter can also be a
-            dot-delimited sequence of method names which would result in an aggregator based on the
-            :class:`coherence.extractor.ChainedExtractor` that is based on an array of corresponding
-            :class:`coherence.extractor.UniversalExtractor` objects; must not be `None`
-        """
-        super().__init__(extractor_or_property)
+    """Return the greatest non-null extracted value under the supplied ordering, or None."""
 
 
 @proxy("aggregator.ComparableMin")
 class MinAggregator(AbstractComparableAggregator[R]):
-    """Calculates a minimum of numeric values extracted from a set of entries in a Map in a form of a numerical
-    value. All the extracted objects will be treated as numerical values. If the set of entries is empty,
-    a `None` result is returned."""
-
-    def __init__(self, extractor_or_property: ExtractorExpression[T, E]):
-        """
-        Constructs a new `MinAggregator`.
-
-        :param extractor_or_property: the extractor that provides values to aggregate or the name of the method that
-            could be invoked via Java reflection and that returns values to aggregate; this parameter can also be a
-            dot-delimited sequence of method names which would result in an aggregator based on the
-            :class:`coherence.extractor.ChainedExtractor` that is based on an array of corresponding
-            :class:`coherence.extractor.UniversalExtractor` objects; must not be `None`
-        """
-        super().__init__(extractor_or_property)
+    """Return the least non-null extracted value under the supplied ordering, or None."""
 
 
 @proxy("aggregator.BigDecimalSum")
@@ -632,24 +598,28 @@ class Aggregators:
     in lieu of direct construction of :class:`coherence.aggregator.EntryAggregator`  classes."""
 
     @staticmethod
-    def max(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[R]:
+    def max(
+        extractor_or_property: ExtractorExpression[T, E], comparator: Comparator | None = None
+    ) -> EntryAggregator[R]:
         """
-        Return an aggregator that calculates a maximum of the numeric values extracted from a set of entries in a Map.
+        Return the greatest non-null extracted value, or None when no value qualifies.
 
-        :param extractor_or_property: the extractor or method/property name to provide values for aggregation
-        :return: an aggregator that calculates a maximum of the numeric values extracted from a set of entries in a Map
+        :param extractor_or_property: extractor or property name
+        :param comparator: server comparator applied to extracted values, defaulting to natural order
         """
-        return MaxAggregator(extractor_or_property)
+        return MaxAggregator(extractor_or_property, comparator)
 
     @staticmethod
-    def min(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[R]:
+    def min(
+        extractor_or_property: ExtractorExpression[T, E], comparator: Comparator | None = None
+    ) -> EntryAggregator[R]:
         """
-        Return an aggregator that calculates a minimum of the numeric values extracted from a set of entries in a Map.
+        Return the least non-null extracted value, or None when no value qualifies.
 
-        :param extractor_or_property: the extractor or method/property name to provide values for aggregation
-        :return: an aggregator that calculates a minimum of the numeric values extracted from a set of entries in a Map.
+        :param extractor_or_property: extractor or property name
+        :param comparator: server comparator applied to extracted values, defaulting to natural order
         """
-        return MinAggregator(extractor_or_property)
+        return MinAggregator(extractor_or_property, comparator)
 
     @staticmethod
     def long_sum(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Int64]:

@@ -16,6 +16,7 @@ from coherence import request_timeout
 from coherence._messaging import RemoteError, pack, unpack
 from coherence.client import NamedCacheClientV1, OperationNotSupportedError
 from coherence.common_messages_v1_pb2 import Complete, ErrorMessage
+from coherence.comparator import InverseComparator
 from coherence.proxy_service_messages_v1_pb2 import InitResponse
 from coherence.serialization import JSONSerializer
 from tests.unit.test_messaging import Wire
@@ -154,7 +155,13 @@ async def test_interrupted_stream(source: Any, end: str) -> None:
 
 async def test_unsupported_definition(source: Any) -> None:
     with patch("coherence.continuous.ProxyServiceStub") as stub:
-        for unsupported in (Aggregators.top(5), Aggregators.long_sum("weight"), Aggregators.double_max("weight")):
+        for unsupported in (
+            Aggregators.top(5),
+            Aggregators.long_sum("weight"),
+            Aggregators.double_max("weight"),
+            Aggregators.min("weight", InverseComparator()),
+            Aggregators.max("weight", InverseComparator()),
+        ):
             with pytest.raises(ValueError, match="Unsupported continuous"):
                 source.continuous_aggregation(unsupported)
         restricted = Filters.for_keys(Filters.always(), ["a"])
