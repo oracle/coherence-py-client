@@ -31,7 +31,7 @@ from .common_messages_v1_pb2 import BinaryKeyAndValue, CollectionOfBytesValues, 
 from .comparator import Comparator
 from .entry import MapEntry
 from .extractor import ValueExtractor
-from .filter import Filter, MapEventFilter, _EncodedProjection
+from .filter import _EVENT_SELECTORS, Filter, MapEventFilter, _EncodedEventFilter
 from .messages_pb2 import (
     AddIndexRequest,
     AggregateRequest,
@@ -514,12 +514,18 @@ class PagingDispatcher(StreamingDispatcher[T]):
         return request
 
 
-def _listener_filter(serializer: Serializer, target: Filter | _EncodedProjection) -> bytes:
-    if isinstance(target, _EncodedProjection):
+def _listener_filter(serializer: Serializer, target: Filter | _EncodedEventFilter) -> bytes:
+    if isinstance(target, _EncodedEventFilter):
         return target.data
-    if not isinstance(target, MapEventFilter):
+    if not isinstance(target, (MapEventFilter, *_EVENT_SELECTORS)):
         target = MapEventFilter.from_filter(target)
     return serializer.serialize_control(target)
+
+
+def _execution_filter(serializer: Serializer, predicate: Filter) -> bytes:
+    if isinstance(predicate, _EVENT_SELECTORS):
+        raise ValueError("Event selector requires a standalone listener")
+    return serializer.serialize_control(predicate)
 
 
 class RequestFactory:
@@ -706,7 +712,7 @@ class RequestFactory:
         if keys is not None:
             r.keys.extend(self._serializer.serialize_keys(keys))
         elif filter is not None:
-            r.filter = self._serializer.serialize_control(filter)
+            r.filter = _execution_filter(self._serializer, filter)
 
         return r
 
@@ -727,7 +733,7 @@ class RequestFactory:
         if keys is not None:
             r.keys.extend(self._serializer.serialize_keys(keys))
         if filter is not None:
-            r.filter = self._serializer.serialize_control(filter)
+            r.filter = _execution_filter(self._serializer, filter)
 
         return r
 
@@ -801,7 +807,7 @@ class RequestFactory:
         lite: bool = False,
         *,
         key: Optional[K] = None,
-        filter: Filter | _EncodedProjection | None = None,
+        filter: Filter | _EncodedEventFilter | None = None,
         key_frame: bytes | None = None,
     ) -> MapListenerRequest:
         """Creates a gRPC generated MapListenerRequest"""
@@ -1195,7 +1201,7 @@ class RequestFactoryV1:
             cache_request = ExecuteRequest(
                 agent=self._serializer.serialize_control(processor),
                 keys=KeysOrFilter(
-                    filter=self._serializer.serialize_control(filter),
+                    filter=_execution_filter(self._serializer, filter),
                 ),
             )
         else:
@@ -1233,7 +1239,7 @@ class RequestFactoryV1:
             cache_request = ExecuteRequest(
                 agent=self._serializer.serialize_control(aggregator),
                 keys=KeysOrFilter(
-                    filter=self._serializer.serialize_control(filter),
+                    filter=_execution_filter(self._serializer, filter),
                 ),
             )
         else:
@@ -1360,7 +1366,7 @@ class RequestFactoryV1:
         priming: bool = False,
         *,
         key: Optional[K] = None,
-        filter: Filter | _EncodedProjection | None = None,
+        filter: Filter | _EncodedEventFilter | None = None,
         filter_id: int = -1,
         key_frame: bytes | None = None,
     ) -> Tuple[UnaryDispatcher[Any], ProxyRequest, int]:

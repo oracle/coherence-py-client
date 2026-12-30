@@ -34,6 +34,39 @@ The following example demonstrates using lifecycle and map events.
   section, only updated and deleted events will be printed once the loop progresses
   enough to insert values larger than "9"
 
+Selecting changes and event origins
+------------------------------------
+
+Use ``Filters.value_change("length()")`` to receive updates when a string
+changes length. Changing ``"aa"`` to ``"bb"`` produces no callback for this
+listener. Changing ``"bb"`` to ``"ccc"`` delivers both original values.
+The extractor can also select a property or a chain on a materialized value.
+
+.. code-block:: python
+
+   from coherence import EventOrigin, Filters
+   from coherence.event import MapListener
+   from coherence.filter import MapEventFilter
+
+   listener = MapListener().on_any(lambda e: print(e.key, e.old, e.new))
+   changes = Filters.value_change("length()")
+   deletes = Filters.cache_event(MapEventFilter.DELETED, origin=EventOrigin.NATURAL)
+   await cache.add_map_listener(listener, changes)
+   await cache.add_map_listener(listener, deletes)
+   # Keep the selectors unchanged for removal.
+   await cache.remove_map_listener(listener, changes)
+   await cache.remove_map_listener(listener, deletes)
+
+``Filters.cache_event`` accepts an optional value predicate and defaults to
+``EventOrigin.BOTH``. A synthetic delete can indicate eviction or expiry.
+Use the event metadata below to distinguish these where supported.
+
+With a POF session, register ``Filters.semi_lite(MapEventFilter.UPDATED)``
+as a full listener (the default). The server sends the new value and
+omits the old value. Key listeners sharing this cache still receive their
+ordinary events. JSON sessions reject this transformer locally. Use all
+three selectors only as the outer filter of a listener.
+
 Projected events
 ----------------
 

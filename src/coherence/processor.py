@@ -11,6 +11,7 @@ from typing import Any, Generic, List, Optional, TypeVar, Union, cast
 from typing_extensions import TypeAlias
 
 from ._pof import Float32, Float64, Int16, Int32, Int64
+from ._priority import Schedule, Timeout, _PriorityTask
 from .extractor import (
     CompositeUpdater,
     ExtractorExpression,
@@ -550,6 +551,23 @@ class VersionedPutAll(EntryProcessor[V]):
         self.return_current = return_current
 
 
+@proxy("util.processor.PriorityProcessor")
+class PriorityProcessor(EntryProcessor[R], _PriorityTask):
+    """Apply server-side scheduling and timeout settings to a processor."""
+
+    def __init__(
+        self,
+        processor: EntryProcessor[R],
+        execution_timeout: int = Timeout.DEFAULT,
+        request_timeout: int = Timeout.DEFAULT,
+        scheduling_priority: Schedule = Schedule.STANDARD,
+    ):
+        if not isinstance(processor, EntryProcessor):
+            raise TypeError("Expected an EntryProcessor")
+        _PriorityTask.__init__(self, execution_timeout, request_timeout, scheduling_priority)
+        self.processor = processor
+
+
 class Processors:
     """
     The `Processors` class provides a set of static methods for creating standard Coherence
@@ -561,6 +579,16 @@ class Processors:
         Raises `NotImplementedError` if called.
         """
         raise NotImplementedError()
+
+    @staticmethod
+    def priority(
+        processor: EntryProcessor[R],
+        execution_timeout: int = Timeout.DEFAULT,
+        request_timeout: int = Timeout.DEFAULT,
+        scheduling_priority: Schedule = Schedule.STANDARD,
+    ) -> PriorityProcessor[R]:
+        """Set server priority and timeouts in milliseconds independently of the client deadline."""
+        return PriorityProcessor(processor, execution_timeout, request_timeout, scheduling_priority)
 
     @staticmethod
     def conditional_put(filter: Filter, value: V, return_value: bool = False) -> EntryProcessor[V]:
