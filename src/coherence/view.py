@@ -179,10 +179,18 @@ class _ViewBase(Generic[K, V]):
             raise RuntimeError(f"View is {self._status}")
 
     async def _select(
-        self, snapshot: Callable[[], Awaitable[tuple[_Row, ...]]], match: Callable[..., _Match] | None
+        self,
+        snapshot: Callable[[], Awaitable[tuple[_Row, ...]]],
+        match: Callable[..., _Match] | None,
+        order_by: Callable[..., Any] | None,
+        reverse: bool,
     ) -> tuple[_Row, ...]:
         if match is not None and not callable(match):
             raise TypeError("Expected a local selection predicate")
+        if order_by is not None and not callable(order_by):
+            raise TypeError("Expected a local ordering function")
+        if type(reverse) is not bool or (reverse and order_by is None):
+            raise ValueError("reverse must be a bool and requires order_by when true")
         generation = self._generation
 
         def check() -> None:
@@ -190,27 +198,44 @@ class _ViewBase(Generic[K, V]):
             if self._generation != generation:
                 raise ConnectionError("View generation retired during selection")
 
-        # Detach the entire image before running caller code. A same-generation
-        # repair can proceed while an async predicate is suspended.
-        rows = await snapshot()
-        check()
-        if match is None:
-            return rows
-        selected = []
-        for row in rows:
+        async def evaluate(callback: Callable[..., Any], row: _Row) -> Any:
             if self._keys_only:
-                keep = match(row)
+                result = callback(row)
             else:
                 assert isinstance(row, MapEntry)
-                keep = match(row.key, row.value)
-            if isawaitable(keep):
-                keep = await keep
+                result = callback(row.key, row.value)
+            if isawaitable(result):
+                result = await result
             check()
-            if type(keep) is not bool:
-                raise TypeError("Local selection predicate must return a bool")
-            if keep:
+            return result
+
+        # Detach the entire image before running caller code. A same-generation
+        # repair can proceed while an async predicate is suspended.
+        identities = tuple(self._image) if order_by is not None else ()
+        rows = await snapshot()
+        check()
+        if match is None and order_by is None:
+            return rows
+        selected = []
+        ordered: list[tuple[bytes, Any, _Row]] = []
+        for index, row in enumerate(rows):
+            if match is not None:
+                keep = await evaluate(match, row)
+                if type(keep) is not bool:
+                    raise TypeError("Local selection predicate must return a bool")
+                if not keep:
+                    continue
+            if order_by is None:
                 selected.append(row)
-        return tuple(selected)
+            else:
+                ordered.append((identities[index], await evaluate(order_by, row), row))
+        if order_by is None:
+            return tuple(selected)
+        # Keep ascending wire-key ties in both directions. Comparisons can run caller code.
+        ordered.sort(key=lambda item: item[0])
+        ordered.sort(key=lambda item: item[1], reverse=reverse)
+        check()
+        return tuple(item[2] for item in ordered)
 
     async def wait_ready(self) -> None:
         """Wait for a complete result after startup or recovery, or raise a terminal failure."""
@@ -348,14 +373,8 @@ class _ViewBase(Generic[K, V]):
         if self.ready:
             subscription._replay()
 
-    def _notify(self, size: int, matches: dict[bytes, _ViewRow[K, V]]) -> None:
-        # Check each index against the final size, independent of the order of
-        # insertions and deletions. No application code runs during publication.
-        for index in tuple(self._indexes):
-            if size > index._limit:
-                index._retire(ViewCapacityError("View index byte limit exceeded"))
-        indexes = tuple(self._indexes)
-        subscribers = tuple(self._subscriptions)
+    def _notices(self, matches: dict[bytes, _ViewRow[K, V]]) -> list[_Notice]:
+        changes = []
         for key in self._checking:
             before, after = key in self._image, key in matches
             old = _value_frame(self._image.get(key))
@@ -367,11 +386,20 @@ class _ViewBase(Generic[K, V]):
                 kind = ViewChangeKind.INSERT
             elif not after:
                 kind = ViewChangeKind.DELETE
-            notice = _Notice(kind, self._generation, key, old, new)
-            for index in indexes:
-                index._apply(notice)
-            for subscription in subscribers:
-                subscription._push(notice)
+            changes.append(_Notice(kind, self._generation, key, old, new))
+        return changes
+
+    def _notify(self, changes: list[_Notice]) -> None:
+        for index in tuple(self._indexes):
+            if self._resident_bytes > index._limit:
+                index._retire(ViewCapacityError("View index byte limit exceeded"))
+            else:
+                for notice in changes:
+                    index._apply(notice)
+        # Predicates may reenter. The entire image and all indexes must agree first.
+        for subscription in tuple(self._subscriptions):
+            for notice in changes:
+                subscription._offer(notice)
 
     def _apply_batch(self, image: dict[bytes, _ViewRow[K, V]], size: int, matches: dict[bytes, _ViewRow[K, V]]) -> int:
         # _mark removed keys changed during any chunk. Count only the clean answers,
@@ -390,15 +418,18 @@ class _ViewBase(Generic[K, V]):
             raise ViewCapacityError("View byte limit exceeded")
 
         # No await between validation and publication. During a reload this image is private.
-        if self.ready and (self._subscriptions or self._indexes):
-            self._notify(size, matches)
+        changes = self._notices(matches) if self.ready and (self._subscriptions or self._indexes) else []
         for identity in self._checking:
             if identity in matches:
                 image[identity] = matches[identity]
             else:
                 image.pop(identity, None)
+        self._checking.clear()
+        self._pending_bytes = sum(map(len, self._dirty))
         if self.ready:
             self._resident_bytes = size
+            if changes:
+                self._notify(changes)
         return size
 
     async def _reconcile(self, image: dict[bytes, _ViewRow[K, V]], size: int, generation: int, deadline: float) -> int:
@@ -413,9 +444,8 @@ class _ViewBase(Generic[K, V]):
                 matches.update(await self._query.read(batch))
                 self._check_generation(generation, deadline)
             size = self._apply_batch(image, size, matches)
-            self._checking.clear()
             matches.clear()
-            self._pending_bytes = sum(map(len, self._dirty))
+            self._check_generation(generation, deadline)
         self._changed.clear()
         return size
 
@@ -441,11 +471,13 @@ class _ViewBase(Generic[K, V]):
         self._check_generation(generation, deadline)
         self._image, self._resident_bytes = updated, size
         if full:
-            if self._status == ViewStatus.RECOVERING:
-                self._resyncs += 1
+            recovering = self._status == ViewStatus.RECOVERING
             self._status = ViewStatus.READY
             for subscription in tuple(self._subscriptions):
                 subscription._replay()
+                self._check_generation(generation, deadline)
+            if recovering:
+                self._resyncs += 1
             self._verify_at = asyncio.get_running_loop().time() + self._interval if self._interval else None
             self._started.set()
 
@@ -545,12 +577,20 @@ class CacheView(_ViewBase[K, V]):
     result is available. Capacity or exhausted recovery failures are terminal.
     """
 
-    def changes(self, *, max_pending: int | None = None, max_bytes: int | None = None) -> ViewSubscription[K, V]:
+    def changes(
+        self,
+        *,
+        key: K | None = None,
+        match: Callable[[K, V | None], bool] | None = None,
+        max_pending: int | None = None,
+        max_bytes: int | None = None,
+    ) -> ViewSubscription[K, V]:
         """Emit replay inserts and synchronization, followed by committed value and membership changes.
 
+        Select one key or use a synchronous match predicate before charging the queue.
         The queue defaults to the entry limit plus two markers and the view byte limit.
         """
-        return ViewSubscription(self, max_pending, max_bytes)
+        return ViewSubscription(self, max_pending, max_bytes, key=key, match=match)
 
     async def get(self, key: K) -> V | None:
         """Return a copy of the local value, or None if the key is absent."""
@@ -558,9 +598,15 @@ class CacheView(_ViewBase[K, V]):
         entry = self._image.get(self._query._identity(key))
         return deepcopy(entry.value) if isinstance(entry, MapEntry) else None
 
-    async def select(self, match: Callable[[K, V | None], _Match] | None = None) -> tuple[MapEntry[K, V], ...]:
+    async def select(
+        self,
+        match: Callable[[K, V | None], _Match] | None = None,
+        *,
+        order_by: Callable[[K, V | None], Any] | None = None,
+        reverse: bool = False,
+    ) -> tuple[MapEntry[K, V], ...]:
         """Filter a detached local snapshot by key and value. Omit match to return all rows."""
-        return await self._select(self.snapshot, match)
+        return await self._select(self.snapshot, match, order_by, reverse)
 
     async def snapshot(self) -> tuple[MapEntry[K, V], ...]:
         """Copy the entries, preserving distinct wire keys even when Python considers them equal."""
@@ -618,16 +664,30 @@ class KeyView(_ViewBase[K, V]):
 
     _keys_only = True
 
-    def changes(self, *, max_pending: int | None = None, max_bytes: int | None = None) -> ViewSubscription[K, None]:
+    def changes(
+        self,
+        *,
+        key: K | None = None,
+        match: Callable[[K], bool] | None = None,
+        max_pending: int | None = None,
+        max_bytes: int | None = None,
+    ) -> ViewSubscription[K, None]:
         """Follow membership only. Inserts and deletes carry a key and omit both values.
 
+        Select one key or use a synchronous match predicate before charging the queue.
         The queue defaults to the entry limit plus two markers and the view byte limit.
         """
-        return ViewSubscription(self, max_pending, max_bytes)
+        return ViewSubscription(self, max_pending, max_bytes, key=key, match=match)
 
-    async def select(self, match: Callable[[K], _Match] | None = None) -> tuple[K, ...]:
+    async def select(
+        self,
+        match: Callable[[K], _Match] | None = None,
+        *,
+        order_by: Callable[[K], Any] | None = None,
+        reverse: bool = False,
+    ) -> tuple[K, ...]:
         """Filter a detached local snapshot by key without fetching values."""
-        return await self._select(self.snapshot, match)
+        return await self._select(self.snapshot, match, order_by, reverse)
 
     async def snapshot(self) -> tuple[K, ...]:
         """Decode a detached tuple, preserving keys that compare equal in Python."""
@@ -671,21 +731,35 @@ class ProjectedView(_ViewBase[K, V], Generic[K, V, E]):
         """
         return ViewIndex(self, max_bytes=max_bytes)
 
-    def changes(self, *, max_pending: int | None = None, max_bytes: int | None = None) -> ViewSubscription[K, E]:
+    def changes(
+        self,
+        *,
+        key: K | None = None,
+        match: Callable[[K, E | None], bool] | None = None,
+        max_pending: int | None = None,
+        max_bytes: int | None = None,
+    ) -> ViewSubscription[K, E]:
         """Follow the projected results. Unchanged projections produce no update.
 
+        Select one key or use a synchronous match predicate before charging the queue.
         The queue defaults to the entry limit plus two markers and the view byte limit.
         """
-        return ViewSubscription(self, max_pending, max_bytes)
+        return ViewSubscription(self, max_pending, max_bytes, key=key, match=match)
 
     async def get(self, key: K) -> E | None:
         """Decode a local projection. Use contains_key to distinguish absence from None."""
         self._require_ready()
         return self._decode(self._image.get(self._query._identity(key)))
 
-    async def select(self, match: Callable[[K, E | None], _Match] | None = None) -> tuple[MapEntry[K, E | None], ...]:
+    async def select(
+        self,
+        match: Callable[[K, E | None], _Match] | None = None,
+        *,
+        order_by: Callable[[K, E | None], Any] | None = None,
+        reverse: bool = False,
+    ) -> tuple[MapEntry[K, E | None], ...]:
         """Filter detached local entries by key and projected result, including null."""
-        return await self._select(self.snapshot, match)
+        return await self._select(self.snapshot, match, order_by, reverse)
 
     async def snapshot(self) -> tuple[MapEntry[K, E | None], ...]:
         """Decode detached keys and results, preserving distinct wire identities."""

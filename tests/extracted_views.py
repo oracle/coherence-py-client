@@ -9,7 +9,7 @@ from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
 
-from coherence import Extractors, Filters, Session, ViewStatus, pof
+from coherence import Extractors, Filters, Session, ViewChangeKind, ViewStatus, pof
 from tests.pof_types import NewAccount
 
 
@@ -55,7 +55,13 @@ async def extracted_views(session: Session, writer: Session, service: str) -> No
                 assert await view.contains_key("n") and await view.get("n") is None
                 async with await view.index() as index:
                     assert await index.keys(None) == ("n",)
-                    await put("a", "Anna", 2)
+                    selected = await view.select(order_by=lambda k, v: v or "")
+                    assert [entry.key for entry in selected] == ["n", "a"]
+                    async with view.changes(match=lambda k, v: v == "Anna", max_pending=1) as changes:
+                        assert (await anext(changes)).kind == ViewChangeKind.SYNCHRONIZED
+                        await put("a", "Anna", 2)
+                        entered = await anext(changes)
+                        assert entered.kind == ViewChangeKind.INSERT and entered.new == "Anna"
                     await check(a="Anna", n=None)
                     await put("n", "Eve", 3)
                     await check(a="Anna", n="Eve")

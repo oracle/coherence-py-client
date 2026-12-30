@@ -7,8 +7,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar
@@ -68,7 +69,21 @@ class ViewSubscription(AsyncIterator[ViewChange[K, E]]):
     a pending read also detaches this subscription.
     """
 
-    def __init__(self, view: _ViewBase[K, Any], max_pending: int | None, max_bytes: int | None) -> None:
+    def __init__(
+        self,
+        view: _ViewBase[K, Any],
+        max_pending: int | None,
+        max_bytes: int | None,
+        *,
+        key: K | None = None,
+        match: Callable[..., bool] | None = None,
+    ) -> None:
+        if key is not None and match is not None:
+            raise ValueError("Specify either key or match")
+        if match is not None and not callable(match):
+            raise TypeError("Expected a local change predicate")
+        self._key = view._query._identity(key) if key is not None else None
+        self._match = match
         self._view = view
         self._limit = view._max_entries + 2 if max_pending is None else max_pending
         self._budget = view._max_bytes if max_bytes is None else max_bytes
@@ -80,7 +95,7 @@ class ViewSubscription(AsyncIterator[ViewChange[K, E]]):
         self._started = False
         self._closed = False
         self._reading = False
-        self._error: Exception | None = None
+        self._error: BaseException | None = None
 
     @property
     def closed(self) -> bool:
@@ -97,13 +112,61 @@ class ViewSubscription(AsyncIterator[ViewChange[K, E]]):
         self._queue.clear()
         self._bytes = 0
 
-    def _finish(self, error: Exception | None = None) -> None:
+    def _finish(self, error: BaseException | None = None) -> None:
         if not self._closed:
             self._closed = True
             self._error = error
             self._view._subscriptions.discard(self)
             self._clear()
             self._wake.set()
+
+    def _matches(self, key: bytes, value: bytes | None) -> bool:
+        # Decode again for each side and for delivery. Callbacks can mutate their arguments.
+        assert self._match is not None
+        query = self._view._query
+        decoded = query.event_key(key)[0]
+        if self._view._keys_only:
+            result = self._match(decoded)
+        else:
+            result = self._match(decoded, query._serializer.deserialize(value) if value is not None else None)
+        if type(result) is not bool:
+            if inspect.iscoroutine(result):
+                result.close()
+            raise TypeError("Local change predicate must return a synchronous bool")
+        return result
+
+    def _current(self, generation: int) -> bool:
+        return not self._closed and self._view.ready and self._view._generation == generation
+
+    def _filter(self, item: _Notice, key: bytes) -> _Notice | None:
+        before = item.kind != ViewChangeKind.INSERT and self._matches(key, item.old)
+        if not self._current(item.generation):
+            return None
+        after = item.kind != ViewChangeKind.DELETE and self._matches(key, item.new)
+        if before and after:
+            return item
+        if before:
+            return _Notice(ViewChangeKind.DELETE, item.generation, key, old=item.old)
+        if after:
+            return _Notice(ViewChangeKind.INSERT, item.generation, key, new=item.new)
+        return None
+
+    def _offer(self, item: _Notice) -> None:
+        key = item.key
+        assert key is not None
+        if not self._current(item.generation) or (self._key is not None and key != self._key):
+            return
+        if self._match is None:
+            self._push(item)
+            return
+        try:
+            selected = self._filter(item, key)
+        except (Exception, asyncio.CancelledError) as error:
+            if self._current(item.generation):
+                self._finish(error)
+            return
+        if selected is not None and self._current(item.generation):
+            self._push(selected)
 
     def _push(self, item: _Notice) -> None:
         if self._closed:
@@ -122,8 +185,8 @@ class ViewSubscription(AsyncIterator[ViewChange[K, E]]):
     def _replay(self) -> None:
         generation = self._view._generation
         for key, row in self._view._image.items():
-            self._push(_Notice(ViewChangeKind.INSERT, generation, key, new=_value_frame(row)))
-            if self._closed:
+            self._offer(_Notice(ViewChangeKind.INSERT, generation, key, new=_value_frame(row)))
+            if not self._current(generation):
                 return
         self._push(_Notice(ViewChangeKind.SYNCHRONIZED, generation))
 

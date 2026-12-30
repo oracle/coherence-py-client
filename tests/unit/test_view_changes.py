@@ -270,3 +270,125 @@ async def test_suppressed_late_chunk_never_emits_superseded_value(source: Source
         source.rows.finish()
         assert await asyncio.wait_for(anext(stream), 1) == ViewChange(Kind.UPDATE, 1, "a", "old", "latest")
     await source.close_view(view)
+
+
+async def test_filter_before_count_and_byte_limits(source: Source) -> None:
+    codec = source.rows.serializer
+    huge = "x" * 1024
+    task = source.open()
+    await source.subscribe()
+    for key in ("a", "b", "c"):
+        source.row(key, huge)
+    source.rows.finish()
+    view = await task
+    size = len(codec.serialize_key("a")) + len(codec.serialize("yes"))
+    with pytest.raises(ValueError, match="either"):
+        view.changes(key="a", match=lambda k, v: True)
+    async with view.changes(match=lambda k, v: v == "yes", max_pending=1, max_bytes=size) as stream:
+        assert await anext(stream) == ViewChange(Kind.SYNCHRONIZED, 1)
+        await commit(source, view, huge + "b")
+        await commit(source, view, "yes")
+        assert await anext(stream) == ViewChange(Kind.INSERT, 1, "a", new="yes")
+        await commit(source, view, huge)
+        assert await anext(stream) == ViewChange(Kind.DELETE, 1, "a", old="yes")
+        await commit(source, view, "yes")
+        await commit(source, view, huge)
+        with pytest.raises(ViewCapacityError):
+            await anext(stream)
+    assert view.ready and await view.get("a") == huge
+    await source.close_view(view)
+
+
+async def test_exact_subscription_and_null_transition(source: Source) -> None:
+    codec = source.rows.serializer
+    a, b = (pof.Int32(1), pof.Int64(1)) if codec.format == "pof" else (True, 1)
+    task = source.open()
+    await source.subscribe()
+    source.row(a, "outside")
+    source.row(b, None)
+    source.rows.finish()
+    view = await task
+    async with (
+        view.changes(key=b, max_pending=2) as one,
+        view.changes(match=lambda k, v: v != "outside") as selected,
+    ):
+        for stream in (one, selected):
+            item = await anext(stream)
+            assert item.kind == Kind.INSERT and type(item.key) is type(b) and item.new is None
+            assert (await anext(stream)).kind == Kind.SYNCHRONIZED
+        for key, value, expected in (
+            (a, None, ViewChange(Kind.INSERT, 1, a)),
+            (a, "inside", ViewChange(Kind.UPDATE, 1, a, None, "inside")),
+            (a, "outside", ViewChange(Kind.DELETE, 1, a, "inside")),
+            (b, "outside", ViewChange(Kind.DELETE, 1, b)),
+        ):
+            await source.events.event(source.ids[1], key_value=key)
+            await source.query()
+            source.row(key, value)
+            source.rows.finish()
+            change = await anext(selected)
+            assert change == expected and type(change.key) is type(key)
+        update = await anext(one)
+        assert type(update.key) is type(b) and update.kind == Kind.UPDATE and update.new == "outside"
+    await source.close_view(view)
+
+
+async def test_predicate_failure_discards_pending_and_is_detached(source: Source) -> None:
+    view = await ready(source, ["old"])
+
+    def mutate(key: Any, value: Any) -> bool:
+        if value.pop() == "bad":
+            raise LookupError("bad value")
+        return True
+
+    async def invalid(key: Any, value: Any) -> bool:
+        return True
+
+    for match in (invalid, lambda k, v: 1):
+        stream = view.changes(match=match)
+        with pytest.raises(TypeError, match="synchronous bool"):
+            await anext(stream)
+        assert stream.closed
+    async with view.changes(match=mutate) as selected, view.changes(key="a") as other:
+        assert (await anext(selected)).new == ["old"]
+        await commit(source, view, ["bad"])
+        with pytest.raises(LookupError, match="bad value"):
+            await anext(selected)
+        assert selected.closed and not other.closed
+        assert (await anext(other)).new == ["old"]
+        assert (await anext(other)).kind == Kind.SYNCHRONIZED
+        assert (await anext(other)).new == ["bad"]
+        assert await view.get("a") == ["bad"]
+    await source.close_view(view)
+
+
+async def test_reentrant_gap_during_selection(source: Source) -> None:
+    view = await ready(source, "before")
+
+    def truncate(key: Any, value: Any) -> bool:
+        if value == "withdraw":
+            assert view.metrics.resident_entries == 2
+            source.manager._emitter.emit(MapLifecycleEvent.TRUNCATED.value, "events")
+        return value != "hidden"
+
+    async with view.changes(match=truncate) as sub, view.changes(key="a") as exact:
+        await source.events.event(source.ids[1])
+        await source.query()
+        await source.events.event(source.ids[1], key_value="b")
+        while "b" not in view._dirty.values():
+            await asyncio.sleep(0)
+        source.row("a", "updated")
+        source.rows.finish()
+        await source.query()
+        source.row("b", "withdraw")
+        source.rows.finish()
+        await source.query()
+        for stream in (sub, exact):
+            assert await anext(stream) == ViewChange(Kind.RESET, 1)
+        source.row("b", "hidden")
+        source.row("a", "fresh")
+        source.rows.finish()
+        for stream in (sub, exact):
+            assert await anext(stream) == ViewChange(Kind.INSERT, 2, "a", new="fresh")
+            assert await anext(stream) == ViewChange(Kind.SYNCHRONIZED, 2)
+    await source.close_view(view)

@@ -10,7 +10,7 @@ from typing import Any
 from unittest.mock import patch
 from uuid import uuid4
 
-from coherence import Extractors, Filters, Session, ViewIndex, pof
+from coherence import Extractors, Filters, Session, ViewChangeKind, ViewIndex, pof
 
 
 async def view_selection(session: Session, writer: Session, service: str) -> None:
@@ -54,6 +54,13 @@ async def view_selection(session: Session, writer: Session, service: str) -> Non
             assert {frame(e.key) for e in await projected.select(lambda k, v: v is None)} == set(
                 map(frame, await index.keys(None))
             )
+            by_value = await full.select(order_by=lambda k, v: scalar(v), reverse=True)
+            assert [frame(e.key) for e in by_value] == sorted(remote, key=lambda k: (-scalar(remote[k]), k))
+            by_key = await keys.select(order_by=frame)
+            assert list(map(frame, by_key)) == sorted(remote)
+            by_rank = await projected.select(lambda k, v: v is not None, order_by=lambda k, v: scalar(v))
+            ranked = [k for k, value in expected.items() if value is not None]
+            assert [frame(e.key) for e in by_rank] == sorted(ranked, key=lambda k: (scalar(expected[k]), k))
             ordered = [frame(k) for k in await index.range_keys()]
             assert set(ordered) == {k for k, v in expected.items() if v is not None}
             assert [scalar(expected[k]) for k in ordered] == sorted(
@@ -83,9 +90,29 @@ async def view_selection(session: Session, writer: Session, service: str) -> Non
             if portable:
                 assert await index.keys(pof.Int32(2)) == (first,)
                 assert await index.keys(pof.Int64(2)) == (second,)
-            await peer.put(first, number(30))
-            await peer.remove("low")
-            await compare(index)
+            kind = ViewChangeKind
+            async with (
+                full.changes(key=second, max_pending=2) as exact,
+                keys.changes(match=lambda k: k == "low", max_pending=2) as membership,
+                projected.changes(match=lambda k, v: v is None, max_pending=2) as nulls,
+            ):
+                assert frame((await anext(exact)).key) == frame(second)
+                assert (await anext(membership)).key == "low"
+                assert (await anext(nulls)).key == "null"
+                for stream in (exact, membership, nulls):
+                    assert (await anext(stream)).kind == kind.SYNCHRONIZED
+                await peer.put(first, number(40))
+                entered = await anext(nulls)
+                assert entered.kind == kind.INSERT and frame(entered.key) == frame(first) and entered.new is None
+                await peer.put(first, number(30))
+                left = await anext(nulls)
+                assert left.kind == kind.DELETE and frame(left.key) == frame(first) and left.old is None
+                await peer.remove("low")
+                assert (await anext(membership)).kind == kind.DELETE
+                await peer.put(second, number(22))
+                update = await anext(exact)
+                assert frame(update.key) == frame(second) and update.new == number(22)
+                await compare(index)
             cache._events_manager._disconnect()
             assert index.closed
             await peer.put("out", number(20))
@@ -98,4 +125,5 @@ async def view_selection(session: Session, writer: Session, service: str) -> Non
     finally:
         await cache.release()
         await peer.release()
+    print(f"verified selected changes on v{session._protocol_version} {session.format} to {service}")
     print(f"verified view selection on v{session._protocol_version} {session.format} to {service}")

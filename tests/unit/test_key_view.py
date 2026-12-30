@@ -202,3 +202,17 @@ def _notification(source: Keys, key: str) -> Any:
     return MapEventResponse(
         id=1, key=source.rows.serializer.serialize_key(key), newValue=b"never decoded", filterIds=[source.ids[1]]
     )
+
+
+async def test_local_key_selection(source: Keys) -> None:
+    opening = await source.begin()
+    codec = source.rows.serializer
+    for key in ("zebra", "llama", "ant"):
+        source.rows.key(codec.serialize_key(key))
+    source.rows.finish()
+    view = await opening
+    assert await view.select(order_by=len) == ("ant", "llama", "zebra")
+    async with view.changes(match=lambda k: len(k) < 4, max_pending=2) as selected:
+        assert (await anext(selected)).key == "ant"
+        assert (await anext(selected)).kind == "synchronized"
+    await source.stop(view)
