@@ -75,7 +75,15 @@ def edits() -> list[str]:
     reread: OldEmployee = old.deserialize(second)
     third = old.serialize(reread.with_changes(balance=7))
     assert [first, second, third] == [java[k] for k in ("oldEdit", "upgrade", "secondEdit")]
-    return [data.hex() for data in (first, second, third)]
+    # Navigate by level ID, even with an unknown intermediate level.
+    opaque = pof.PofFrame(java["new"])
+    renamed = opaque.with_property([PERSON, 0], pof.PofFrame(bytes.fromhex("154e054772616365")))
+    raised = renamed.with_property([EMPLOYEE, 0], pof.PofFrame(bytes.fromhex("15422b")))
+    assert raised.data == first
+    assert raised.property(REGION) == opaque.property(REGION)
+    changed = pof.PofFrame(second).with_property([EMPLOYEE, 0], pof.PofFrame(bytes.fromhex("154207")))
+    assert changed.data == third
+    return [data.hex() for data in (raised.data, second, changed.data)]
 
 
 async def exchange_hierarchy(port: str, version: int) -> None:

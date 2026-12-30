@@ -17,7 +17,7 @@ import math
 import struct
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import ClassVar, Iterator, Literal, Self
+from typing import ClassVar, Iterator, Literal, Self, Sequence
 
 _MARKER = b"\x15"
 _MAX_INDEX = 0x7FFFFFFE  # Java reserves Integer.MAX_VALUE for the end of a record.
@@ -1044,8 +1044,54 @@ class _Reader(_Budget):
         return SparseArray(length, tuple(entries), kind)
 
 
+def _property_path(path: int | Sequence[int]) -> tuple[int, ...]:
+    """Local frame edits and remote SimplePofPath controls use the same index range."""
+    indexes = (path,) if isinstance(path, int) else path
+    if (
+        not isinstance(indexes, Sequence)
+        or isinstance(indexes, (str, bytes, bytearray, memoryview))
+        or not 1 <= len(indexes) <= _MAX_DEPTH
+    ):
+        raise ValueError("A POF path requires one to 64 property indexes")
+    owned = tuple(indexes)
+    if any(type(i) is not int or not 0 <= i <= _MAX_INDEX for i in owned):
+        raise ValueError(f"POF property indexes must be integers from 0 to {_MAX_INDEX}")
+    return owned
+
+
 class _FrameReader(_Reader):
     """Structural reads never resolve classes or retain application objects."""
+
+    def locate(self, indexes: tuple[int, ...]) -> tuple[int, int, int]:
+        """Return index, value and end offsets in an already validated frame.
+
+        An omitted leaf has three equal offsets at the insertion point.
+        Stop at the selected parent header instead of reading its children twice.
+        """
+        if not indexes:
+            raise PofError("Empty property path")
+        for depth, wanted in enumerate(indexes):
+            self.consume(depth)
+            if self.packed() < 1000:
+                raise UnsupportedType(f"Expected an application record at depth {depth}")
+            self.packed()  # record version
+            start, found = self._seek_property(wanted, depth)
+            if not found:
+                if depth < len(indexes) - 1:
+                    raise PofError(f"Missing parent property {wanted} at depth {depth}")
+                return start, start, start
+        value = self.pos
+        self.read(len(indexes))
+        return start, value, self.pos
+
+    def _seek_property(self, wanted: int, depth: int) -> tuple[int, bool]:
+        """Skip earlier siblings. The frame already has strictly increasing indexes."""
+        while True:
+            start = self.pos
+            index = self.packed()
+            if index == -1 or index >= wanted:
+                return start, index == wanted
+            self.read(depth + 1)
 
     def _sparse_array(self, depth: int, kind: type | None) -> object:
         # Opaque sparse keys may contain unhashable values.

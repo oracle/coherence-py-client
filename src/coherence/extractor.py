@@ -198,17 +198,7 @@ class _SimplePofPath:
     indexes: tuple[int, ...]
 
     def __init__(self, path: int | Sequence[int]) -> None:
-        indexes = (path,) if isinstance(path, int) else path
-        if (
-            not isinstance(indexes, Sequence)
-            or isinstance(indexes, (str, bytes, bytearray, memoryview))
-            or not 1 <= len(indexes) <= wire._MAX_DEPTH
-        ):
-            raise ValueError("A POF path requires one to 64 property indexes")
-        owned = tuple(indexes)
-        if any(type(i) is not int or not 0 <= i <= wire._MAX_INDEX for i in owned):
-            raise ValueError(f"POF property indexes must be integers from 0 to {wire._MAX_INDEX}")
-        object.__setattr__(self, "indexes", owned)
+        object.__setattr__(self, "indexes", wire._property_path(path))
 
 
 @dataclass(frozen=True, init=False)

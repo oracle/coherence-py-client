@@ -248,6 +248,43 @@ An unread trailing property in an evolvable record is validated using
 the same limits and preserved byte-for-byte. Its nested application types
 do not need to be registered.
 
+Local record edits
+~~~~~~~~~~~~~~~~~~
+
+Use ``property(path)`` on a validated frame to inspect one field without
+a registry. Pass a single index or a sequence of indexes as for
+``PofExtractor``. Each step selects a property of an application record
+(type ID 1000 or higher). Every parent must exist. A missing leaf returns
+``None``. An explicit null returns a frame with bytes ``15 64``.
+
+.. code-block:: python
+
+    from coherence import PofFrame
+
+    account = PofFrame(bytes.fromhex("15929c0102004e0341646101422a024e0345555240"))
+    assert account.property(1) == PofFrame(bytes.fromhex("15422a"))
+    updated = account.with_property(1, PofFrame(bytes.fromhex("15422b")))  # Long 43
+    assert updated.property(2) == account.property(2)  # currency
+    cleared = updated.with_property(0, PofFrame(bytes.fromhex("1564")))
+    omitted = cleared.with_property(0, None)
+    assert omitted.property(0) is None
+
+``with_property(path, replacement)`` inserts, replaces or removes the leaf.
+Removing a missing leaf has no effect. Supply a complete frame with the
+width required by the schema. A nested path such as ``[3, 0]`` edits
+property zero inside the record at index three. Collection elements,
+array positions and graph references are unsupported. The result preserves
+all other bytes, including versions and unknown fields, and must fit the
+combined byte, item and nesting limits.
+
+These operations are local and leave the original frame unchanged. Writing
+the result with ``encoded().put`` replaces the whole value and can overwrite
+concurrent changes. Use a server-side ``PofUpdater`` for atomic field updates
+on POF storage.
+
+Encoded cache operations
+~~~~~~~~~~~~~~~~~~~~~~~~
+
 Encoded reads and writes have the following behavior.
 
 * ``get`` returns ``None`` on a miss. A stored null is a frame with bytes

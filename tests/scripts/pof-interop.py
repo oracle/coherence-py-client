@@ -600,6 +600,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
         subprocess.run(
             ["java", "-cp", cp, "grpc.client.interop.UniformFixtures", *edited_accounts()], check=True, timeout=60
         )
+        print("verified local POF property edits with Java for evolution, future fields, uniform values and hierarchy")
         verify_controls(
             subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ControlFixtures"], text=True, timeout=60)
         )
