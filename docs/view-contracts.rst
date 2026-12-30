@@ -9,13 +9,13 @@ Local views and independent readers
 What to use today
 -----------------
 
-Choose a :doc:`read-only view <querying>` when membership in a filtered
+Choose a :doc:`continuous view <querying>` when membership in a filtered
 result matters. Choose ``cache.key_view(predicate)`` for membership alone,
 ``cache.view(predicate)`` for keys and values,
 ``cache.projected_view(predicate, project)`` for a locally computed result,
 or ``cache.extracted_view(predicate, extractor)`` for a property extracted
-on the server. Each waits
-for both subscriptions, a complete query and reconciliation before
+on the server. For atomic single-key writes with a key-only predicate,
+use ``cache.writable_view(predicate)``. Each waits for both subscriptions, a complete query and reconciliation before
 publishing the initial result. Reads are local. Losing event coverage
 withdraws the result until recovery succeeds. Use ``view.changes()`` to
 observe committed local transitions, including a reset and fresh replay
@@ -37,9 +37,10 @@ offer key and value modes and a mapping extractor. Their continuous query
 caches can fetch values for keys on demand. Maintaining values enables
 local filtering and indexing. In Java, an index requested through a
 value-caching continuous query cache can also affect the backing cache.
-Some configurations allow writes through an untransformed view. Python's
-views are read-only. A ``ProjectedView`` keeps the matching keys and results.
-Only a locally computed projection needs the original source values. Its ``index()`` method
+Some configurations allow writes through an untransformed view. Python
+requires explicit opt-in through ``writable_view()`` for this case.
+A ``ProjectedView`` keeps the matching keys and results. Only a locally
+computed projection needs the original source values. Its ``index()`` method
 creates an index for one generation of the local image. Equality uses
 encoded bytes. Ordered ranges compare numeric values or strings and keep
 all tied keys. All view modes support local selection over a detached
@@ -78,29 +79,16 @@ on independent readers. Existing handle-level v1 JSON refresh remains
 available. Both v0 and v1 already support the event coverage required
 for independent invalidation.
 
-Contracts for future review
----------------------------
+Write-through limits
+--------------------
 
-The following options are design proposals. They introduce no public
-methods in this release. Each must retain typed key identity, explicit
-resource limits and the existing recovery rules. Each can be reviewed
-and tested separately.
+A ``WritableView`` uses one composite entry processor to record the key
+predicate decision and apply a conditional put or remove. Removal also
+checks that the entry exists. Both checks use the same guard and run
+under the same entry lock. The processor result distinguishes a confirmed
+rejection from a missing reply.
 
-Optional write-through
-~~~~~~~~~~~~~~~~~~~~~~
-
-Require explicit opt-in and an untransformed view. Reject proposed
-entries outside the predicate. For removal and conditional changes,
-verify current membership and apply the mutation atomically on the
-server. A client-side precheck alone races with concurrent writers.
-Wait for a confirmed outcome and reconcile through the normal event
-path. After a timeout, recheck the affected keys without replaying the
-write. Test a competing update, predicate exit, partial bulk failure
-and loss of the reply.
-
-Ordinary backing writes are available today. A constrained view write
-requires a server-side conditional operation or entry processor that
-can enforce membership and report the result on both protocols.
-Where existing processors cannot express that operation, additional
-server support is required. Projected views have no general inverse
-and would remain read-only.
+Value-dependent membership, inverse projections and bulk updates are
+outside this API. Use the backing cache for those writes. If an invocation
+fails, the client reloads the affected view without repeating the
+operation. A failure from an older generation cannot withdraw a newer one.

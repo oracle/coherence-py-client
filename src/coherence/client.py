@@ -85,7 +85,7 @@ from .util import (
     StreamingDispatcher,
     UnaryDispatcher,
 )
-from .view import CacheView, KeyView, ProjectedView
+from .view import CacheView, KeyView, ProjectedView, WritableView
 
 _SPECIFY_EXTRACTOR: Final[str] = "A ValueExtractor must be specified"
 _SPECIFY_MAP_LISTENER: Final[str] = "A MapListener must be specified"
@@ -367,6 +367,35 @@ class NamedMap(abc.ABC, Generic[K, V]):
         The source cache stays open.
         """
         view = CacheView(
+            self,
+            predicate,
+            max_entries=max_entries,
+            max_dirty_keys=max_dirty_keys,
+            max_bytes=max_bytes,
+            max_pending_bytes=max_pending_bytes,
+            recovery_timeout_seconds=recovery_timeout_seconds,
+            verify_interval_seconds=verify_interval_seconds,
+        )
+        return await view._start()
+
+    async def writable_view(
+        self,
+        predicate: Filter,
+        *,
+        max_entries: int = 10_000,
+        max_dirty_keys: int = 1_000,
+        max_bytes: int = 64 * 1024 * 1024,
+        max_pending_bytes: int = 8 * 1024 * 1024,
+        recovery_timeout_seconds: float = 30.0,
+        verify_interval_seconds: float = 0,
+    ) -> WritableView[K, V]:
+        """Open a full view with atomic key-guarded put and remove.
+
+        Use key comparisons, constant predicates or logical combinations of them.
+        Writes execute on the server. The local view catches up asynchronously.
+        The limits, verification and recovery options follow ``view()``.
+        """
+        view = WritableView(
             self,
             predicate,
             max_entries=max_entries,
