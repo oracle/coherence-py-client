@@ -27,6 +27,7 @@ from .entry import MapEntry as MapEntry
 from .event import ProjectedEvent as ProjectedEvent
 from .event import ProjectionSubscription as ProjectionSubscription
 from .extractor import Extractors as Extractors
+from .filter import EventOrigin as EventOrigin
 from .filter import Filters as Filters
 from .local_cache import CacheStats as CacheStats
 from .local_cache import NearCacheOptions as NearCacheOptions

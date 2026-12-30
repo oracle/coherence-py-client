@@ -6,12 +6,15 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from typing import Any, Generic, Literal, Optional, Sequence, TypeVar, Union, cast
+from typing import TYPE_CHECKING, Any, Generic, Literal, Optional, Sequence, TypeVar, Union, cast
 
 from typing_extensions import TypeAlias
 
 from . import _pof as wire
 from .serialization import proxy
+
+if TYPE_CHECKING:
+    from .filter import Filter
 
 E = TypeVar("E")
 K = TypeVar("K")
@@ -365,6 +368,23 @@ class UniversalUpdater(ValueUpdater[V, R]):
         self.name = method
 
 
+@proxy("util.extractor.ConditionalExtractor")
+class ConditionalExtractor(ValueExtractor[T, E]):
+    """Index only entries matching a predicate. Remove with the same wrapper."""
+
+    def __init__(self, filter: Filter, extractor: ExtractorExpression[T, E], forward_index: bool = False):
+        from ._repair import _validate_predicate, _validate_value_extractor
+
+        _validate_predicate(filter)
+        if type(forward_index) is not bool:
+            raise TypeError("forward_index must be a bool")
+        self.filter = filter
+        self.extractor = Extractors.extract(extractor) if isinstance(extractor, str) else extractor
+        _validate_value_extractor(self.extractor, projection=True)
+        self.forwardIndex = forward_index
+        self.optimizeMV = True
+
+
 class Extractors:
     """
     A Utility class for creating extractors.
@@ -411,6 +431,13 @@ class Extractors:
             expr = expr + "()"
 
         return UniversalExtractor(expr, params)
+
+    @staticmethod
+    def conditional(
+        filter: Filter, extractor: ExtractorExpression[T, E], forward_index: bool = False
+    ) -> ConditionalExtractor[T, E]:
+        """Create a conditional index definition for add_index and remove_index."""
+        return ConditionalExtractor(filter, extractor, forward_index)
 
     @classmethod
     def pof(cls, path: int | Sequence[int], result_type: type[E] | None = None) -> PofExtractor[E]:

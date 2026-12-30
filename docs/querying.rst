@@ -29,6 +29,41 @@ against a `NamedMap`:
 * Line 50 - find all Hobbits, including their associated key, between the age of 17 and 30 that live in Hobbiton
 * Line 55 - find all Hobbits, including their associated key, between the age of 17 and 25 that live in Hobbiton or Frogmorton
 
+Conditional indexes and task priority
+-------------------------------------
+
+A conditional index covers entries matching a predicate. Keep the wrapper
+for removal, including the forward-index option. An ordered partial index
+can still require a scan. Use QueryRecorder TRACE to check the candidates.
+
+.. code-block:: python
+
+   from coherence import Extractors, Filters, Processors
+   from coherence.aggregator import Schedule, Timeout
+
+   identity = Extractors.identity()
+   # Use pof.Int32(10) for a POF cache of Java Integers.
+   predicate = Filters.greater(identity, 10)
+   index = Extractors.conditional(predicate, identity, forward_index=True)
+   await cache.add_index(index, ordered=True)
+   try:
+       query = Filters.priority(predicate, request_timeout=2000,
+                                scheduling_priority=Schedule.FIRST)
+       keys = [key async for key in await cache.keys(query)]
+   finally:
+       await cache.remove_index(index)
+
+   task = Processors.priority(Processors.extract(identity),
+                              execution_timeout=Timeout.NONE)
+   value = await cache.invoke("a", task)
+
+``Filters.priority`` and ``Processors.priority`` configure server scheduling
+and execution and request timeouts in milliseconds. Zero uses the server
+default. ``Timeout.NONE`` (-1) disables the corresponding server timeout.
+The client's RPC deadline still applies. The scheduling options are
+``Schedule.STANDARD``, ``Schedule.FIRST`` and ``Schedule.IMMEDIATE``.
+
+
 Stopping a query early
 ----------------------
 

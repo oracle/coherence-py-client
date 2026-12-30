@@ -36,6 +36,7 @@ from tests.continuous import continuous
 from tests.encoded_near import encoded_near
 from tests.event_metadata import event_metadata
 from tests.event_projection import event_projection
+from tests.extend_controls import extend_controls
 from tests.index_transfer import run_transfers
 from tests.json_keys import check_json_keys
 from tests.key_views import key_views
@@ -646,6 +647,17 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                     runner.run(framed.close())
                 runner.run(pof_hierarchy.exchange_hierarchy(port, version))
                 runner.run(check_json_keys(port, version))
+                observer = runner.run(connect(port, version, "json"))
+                try:
+                    for wire in ("pof", "json"):
+                        session = runner.run(connect(port, version, wire))
+                        try:
+                            for service in ("pof", "java"):
+                                runner.run(extend_controls(session, observer, service))
+                        finally:
+                            runner.run(session.close())
+                finally:
+                    runner.run(observer.close())
                 for wire in ["pof", "json"]:
                     session = runner.run(connect(port, version, wire))
                     try:

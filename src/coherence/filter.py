@@ -6,8 +6,10 @@ from __future__ import annotations
 
 from abc import ABC
 from dataclasses import dataclass
+from enum import IntEnum
 from typing import Any, Generic, Iterable, Set, TypeVar
 
+from ._priority import Schedule, Timeout, _PriorityTask
 from .extractor import ExtractorExpression, Extractors, ValueExtractor
 from .pof import UnsupportedType
 from .serialization import mappings, proxy
@@ -623,6 +625,72 @@ class MapEventFilter(Filter, Generic[K, V]):
         return cls(cls.ALL, filter)
 
 
+class EventOrigin(IntEnum):
+    """Origin mask for CacheEventFilter. A synthetic event can represent expiry or eviction."""
+
+    SYNTHETIC = 1
+    NATURAL = 2
+    BOTH = 3
+
+
+@proxy("util.filter.ValueChangeEventFilter")
+class ValueChangeEventFilter(Filter):
+    """Select updates where the extracted values differ."""
+
+    def __init__(self, extractor: ExtractorExpression[Any, Any]):
+        from ._repair import _validate_value_extractor
+
+        self.extractor = Extractors.extract(extractor) if isinstance(extractor, str) else extractor
+        _validate_value_extractor(self.extractor, projection=True)
+
+
+class _MaskedEventFilter(MapEventFilter[Any, Any]):
+    def __init__(self, mask: int, predicate: Filter | None):
+        from ._repair import _validate_predicate
+
+        if type(mask) is not int or not 0 < mask <= 0x3F:
+            raise ValueError("Invalid event mask")
+        predicate = AlwaysFilter() if predicate is None else predicate
+        _validate_predicate(predicate)
+        super().__init__(mask, predicate)
+
+
+@proxy("util.filter.CacheEventFilter")
+class CacheEventFilter(_MaskedEventFilter):
+    """Select events by kind, source predicate and natural or synthetic origin."""
+
+    def __init__(self, mask: int, filter: Filter | None = None, origin: EventOrigin = EventOrigin.BOTH):
+        super().__init__(mask, filter)
+        if not isinstance(origin, EventOrigin):
+            raise TypeError("Expected an EventOrigin")
+        self.syntheticMask = origin.value
+
+
+class SemiLiteEventFilter(_MaskedEventFilter):
+    """POF-only event transformation retaining the new value and omitting the old value."""
+
+
+@proxy("util.filter.PriorityFilter")
+class PriorityFilter(Filter, _PriorityTask):
+    """Wrap a query predicate in server-side scheduling and timeout settings."""
+
+    def __init__(
+        self,
+        filter: Filter,
+        execution_timeout: int = Timeout.DEFAULT,
+        request_timeout: int = Timeout.DEFAULT,
+        scheduling_priority: Schedule = Schedule.STANDARD,
+    ):
+        from ._repair import _validate_predicate
+
+        _validate_predicate(filter)
+        _PriorityTask.__init__(self, execution_timeout, request_timeout, scheduling_priority)
+        self.filter = filter
+
+
+_EVENT_SELECTORS = (ValueChangeEventFilter, CacheEventFilter, SemiLiteEventFilter)
+
+
 @proxy("util.transformer.ExtractorEventTransformer")
 class _ExtractorEventTransformer:
     def __init__(self, extractor: ValueExtractor[Any, Any]) -> None:
@@ -638,10 +706,11 @@ class _EventProjection(Filter):
 
 
 @dataclass(frozen=True, slots=True)
-class _EncodedProjection:
+class _EncodedEventFilter:
     """Listener-only selector. Sharing, restoration and removal use the original bytes."""
 
     data: bytes
+    transformed: bool = True
 
 
 class Filters:
@@ -789,6 +858,33 @@ class Filters:
         :return: a filter that tests for equality
         """
         return EqualsFilter(extractor_or_method, value)
+
+    @staticmethod
+    def value_change(extractor: ExtractorExpression[Any, Any]) -> ValueChangeEventFilter:
+        """Listen for updates that change the extracted property or method result."""
+        return ValueChangeEventFilter(extractor)
+
+    @staticmethod
+    def cache_event(
+        mask: int = MapEventFilter.ALL, filter: Filter | None = None, origin: EventOrigin = EventOrigin.BOTH
+    ) -> CacheEventFilter:
+        """Select events by mask, value predicate and origin."""
+        return CacheEventFilter(mask, filter, origin)
+
+    @staticmethod
+    def semi_lite(mask: int = MapEventFilter.ALL, filter: Filter | None = None) -> SemiLiteEventFilter:
+        """Request only the new value in a full POF filter listener."""
+        return SemiLiteEventFilter(mask, filter)
+
+    @staticmethod
+    def priority(
+        filter: Filter,
+        execution_timeout: int = Timeout.DEFAULT,
+        request_timeout: int = Timeout.DEFAULT,
+        scheduling_priority: Schedule = Schedule.STANDARD,
+    ) -> PriorityFilter:
+        """Set the server priority and timeouts in milliseconds for a query."""
+        return PriorityFilter(filter, execution_timeout, request_timeout, scheduling_priority)
 
     @staticmethod
     def event(filter: Filter, mask: int = MapEventFilter.KEY_SET) -> Filter:

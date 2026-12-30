@@ -78,7 +78,15 @@ class Serializer(ABC):
     def serialize_control(self, control: object, *, query: bool = False) -> bytes:
         """Serialize a server operation separately from application values."""
         from .aggregator import EntryAggregator
-        from .filter import ArrayFilter, InKeySetFilter, KeyAssociatedFilter, MapEventFilter, NotFilter
+        from .filter import (
+            _EVENT_SELECTORS,
+            ArrayFilter,
+            InKeySetFilter,
+            KeyAssociatedFilter,
+            MapEventFilter,
+            NotFilter,
+            PriorityFilter,
+        )
         from .processor import EntryProcessor
 
         # Key restrictions are valid only at the root of a backing-map query.
@@ -89,6 +97,8 @@ class Serializer(ABC):
             if id(item) in seen:
                 continue
             seen.add(id(item))
+            if isinstance(item, _EVENT_SELECTORS) and (query or item is not control):
+                raise ValueError("Event selector requires a standalone listener")
             if isinstance(item, (InKeySetFilter, KeyAssociatedFilter)):
                 if not query or item is not control:
                     raise ValueError(f"{type(item).__name__} is query-only and must be outermost")
@@ -100,7 +110,7 @@ class Serializer(ABC):
                     pending.append(getattr(item, name, None))
                 for name in ("processors", "aggregators"):
                     pending.extend(getattr(item, name, ()) or ())
-            elif isinstance(item, (MapEventFilter, NotFilter)):
+            elif isinstance(item, (MapEventFilter, NotFilter, PriorityFilter)):
                 pending.append(item.filter)
             elif isinstance(item, ArrayFilter):
                 pending.extend(item.filters)
@@ -398,7 +408,10 @@ class JavaProxyPickler(jsonpickle.Pickler):
 
     def _flatten_obj(self, obj: Any) -> dict[str, str | dict[str, list[dict[str, Any]]]] | None:
         from .extractor import PofExtractor, PofUpdater
-        from .filter import KeyAssociatedFilter
+        from .filter import KeyAssociatedFilter, SemiLiteEventFilter
+
+        if isinstance(obj, SemiLiteEventFilter):
+            raise TypeError("Semi-lite events require a POF session")
 
         if isinstance(obj, KeyAssociatedFilter):
             kind = type(obj.host_key)

@@ -7,12 +7,14 @@ from __future__ import annotations
 from abc import ABC
 from dataclasses import dataclass
 from decimal import Decimal
-from enum import Enum, IntEnum
+from enum import Enum
 from typing import Any, Dict, Generic, List, Optional, TypeVar, Union
 
 from typing_extensions import TypeAlias
 
 from ._pof import UnsupportedType
+from ._priority import Schedule as Schedule
+from ._priority import Timeout as Timeout
 from .comparator import Comparator, InverseComparator, SafeComparator
 from .extractor import ExtractorExpression, Extractors, ValueExtractor
 from .filter import Filter
@@ -358,28 +360,6 @@ class GroupAggregator(EntryAggregator[R]):
         else:
             raise ValueError("no aggregator provided")
         self.filter = filter
-
-
-class Timeout(IntEnum):
-    NONE = -1
-    """A special timeout value to indicate that this task or request can run indefinitely."""
-
-    DEFAULT = 0
-    """A special timeout value to indicate that the corresponding service's default timeout value should be used."""
-
-
-class Schedule(Enum):
-    STANDARD = 0
-    """Scheduling value indicating that this task is to be queued and execute in a natural (based on the request
-    arrival time) order."""
-
-    FIRST = 1
-    """Scheduling value indicating that this task is to be queued in front of any equal or lower scheduling priority
-    tasks and executed as soon as any of the worker threads become available."""
-
-    IMMEDIATE = 2
-    """Scheduling value indicating that this task is to be immediately executed by any idle worker thread; if all
-    of them are active, a new thread will be created to execute this task."""
 
 
 @proxy("aggregator.PriorityAggregator")

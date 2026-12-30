@@ -32,6 +32,10 @@ Filters,is_none is_not_none is_in between all any negate,Wire,Wire,Also Filter.A
 Filters,associated_with,Yes,Yes,Outermost entries/keys/values query on the anchor partition. See v0 streaming costs below.
 Filters,for_keys,Wire,Wire,Outermost entries/keys/values query only
 Filters,event,Wire,Wire,MapEventFilter on listeners
+Filters,value_change cache_event semi_lite,Yes,Yes,Listener selectors. Semi-lite requires a full POF listener
+Filters,priority,Yes,Yes,Server-side scheduling and timeouts on queries
+Extractors,conditional,Yes,Yes,Add and remove the same conditional index definition
+Processors,priority,Yes,Yes,Server-side scheduling and timeouts on entry processors
 Filters,contains contains_all contains_any array_contains array_contains_all array_contains_any like regex,Wire,Wire,Typed containment and Java text patterns
 Extractors,identity extract,Wire,Wire,Identity plus parameterless universal and chained or multi-extractors
 Extractors,key,Yes,Yes,Whole key or property of a materialized key

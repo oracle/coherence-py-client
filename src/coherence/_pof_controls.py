@@ -21,6 +21,7 @@ from .extractor import (
     _POF_RESULT_TYPES,
     ChainedExtractor,
     CompositeUpdater,
+    ConditionalExtractor,
     IdentityExtractor,
     KeyExtractor,
     MultiExtractor,
@@ -112,6 +113,18 @@ def _timeout(value: int) -> object:
     return wire.Compact(wire.Int32(int(value))) if value <= 22 else wire.Int64(int(value))
 
 
+def _priority(type_id: int, delegate: object, priority: int, execution: int, request: int) -> wire.UserType:
+    if type(priority) is not int or priority not in (0, 1, 2):
+        raise wire.UnsupportedType("Invalid POF scheduling priority")
+    fields: list[tuple[int, object]] = [(0, wire.Int32(priority))]
+    for index, timeout in enumerate((execution, request), 1):
+        encoded = _timeout(timeout)
+        if timeout:
+            fields.append((index, encoded))
+    fields.append((10, delegate))
+    return wire.UserType(type_id, 0, tuple(fields))
+
+
 def _aggregate(value: Any) -> wire.UserType:
     cls = type(value)
     if cls in (*_EXTRACTING_AGGREGATORS, a.MaxAggregator, a.MinAggregator, a.GroupAggregator, a.TopAggregator):
@@ -149,13 +162,13 @@ def _aggregate(value: Any) -> wire.UserType:
     if cls is a.PriorityAggregator and isinstance(value.aggregator, EntryAggregator):
         if type(value.scheduling_priority) is not a.Schedule:
             raise wire.UnsupportedType("Invalid POF scheduling priority")
-        fields: list[tuple[int, object]] = [(0, wire.Int32(value.scheduling_priority.value))]
-        for index, timeout in enumerate((value.execution_timeout_in_millis, value.request_timeout_in_millis), 1):
-            encoded = _timeout(timeout)
-            if timeout:
-                fields.append((index, encoded))
-        fields.append((10, value.aggregator))
-        return wire.UserType(39, 0, tuple(fields))
+        return _priority(
+            39,
+            value.aggregator,
+            value.scheduling_priority.value,
+            value.execution_timeout_in_millis,
+            value.request_timeout_in_millis,
+        )
     raise wire.UnsupportedType(f"No POF control mapping for {cls.__name__}")
 
 
@@ -245,6 +258,10 @@ def _manipulator(value: Any) -> wire.UserType:
     raise wire.UnsupportedType(f"Unsupported POF manipulator {type(value).__name__}")
 
 
+class _SemiLiteEventTransformer:
+    pass
+
+
 def _control(value: Any, query: bool) -> wire.UserType:
     # Match exact builders. An unsupported subclass can carry additional state.
     cls = type(value)
@@ -288,6 +305,21 @@ def _control(value: Any, query: bool) -> wire.UserType:
         if not query:
             raise ValueError("InKeySetFilter is query-only")
         return _record(72, value.filter, _Set(value.keys, keys=True))
+    if cls is f.ValueChangeEventFilter:
+        return _record(85, value.extractor)
+    if cls is f.CacheEventFilter:
+        # After an empty nested user type the next primitive has an explicit type.
+        origin = wire.Int32(value.syntheticMask)
+        mask = origin if type(value.filter) in _EMPTY else wire.Compact(origin)
+        return wire.UserType(203, 0, ((0, wire.Int32(value.mask)), (1, value.filter), (10, mask)))
+    if cls is f.SemiLiteEventFilter:
+        return _record(88, f.MapEventFilter(value.mask, value.filter), _SemiLiteEventTransformer())
+    if cls is ConditionalExtractor:
+        return _record(190, value.filter, value.extractor, _flag(value.forwardIndex), wire.Compact(True))
+    if cls in (f.PriorityFilter, p.PriorityProcessor):
+        kind, delegate = (87, value.filter) if cls is f.PriorityFilter else (103, value.processor)
+        return _priority(kind, delegate, value.schedulingPriority, value.executionTimeout, value.requestTimeout)
+
     if cls is f._EventProjection:
         return _record(88, value.filter, value.transformer)
     if cls is f.MapEventFilter:
@@ -399,10 +431,15 @@ class _ControlWriter(_ObjectWriter):
             wire._Writer.write(self, _manipulator(value), depth)
         elif type(value) in _pof_ai._DISTANCES:
             wire._Writer.write(self, _record(_pof_ai._DISTANCES[type(value)]), depth)
+        elif type(value) is _SemiLiteEventTransformer:
+            wire._Writer.write(self, _record(120), depth)
         elif type(value) is f._ExtractorEventTransformer:
             # Java writes an explicit Boolean at index zero for a shared old/new extractor.
             wire._Writer.write(self, _record(121, True, value.extractorNew), depth)
         elif isinstance(value, _CONTROLS):
+            if isinstance(value, f._EVENT_SELECTORS) and (self.query or depth):
+                raise ValueError("Event selector requires a standalone listener")
+
             # Only records constructed by the mappings above may use reserved IDs.
             wire._Writer.write(self, _control(value, self.query and depth == 0), depth)
         elif isinstance(value, _Char):
