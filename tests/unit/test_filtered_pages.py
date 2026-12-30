@@ -4,7 +4,7 @@
 
 import asyncio
 import json
-from typing import Any, cast
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -31,10 +31,13 @@ async def test_invalid_size_before_query(size: Any) -> None:
 
 
 def test_pager_requires_a_backing_predicate() -> None:
+    cache = MagicMock()
+    associated = Filters.always().associated_with("x")
+    bad_order: Any = "bad"
     with pytest.raises(ValueError):
-        NamedMap.key_pager(MagicMock(), 1, Filters.always().associated_with("x"))
+        NamedMap.key_pager(cache, 1, associated)
     with pytest.raises(TypeError):
-        NamedMap.value_pager(MagicMock(), 1, comparator=cast(Any, "bad"))
+        NamedMap.value_pager(cache, 1, comparator=bad_order)
 
 
 @pytest.mark.parametrize(
@@ -51,11 +54,12 @@ def test_java_limit_filter(page: int, ordered: bool, expected: str) -> None:
     limit = _PageFilter(predicate, 2, page, SafeComparator() if ordered else None)
     serializer = PofSerializer()
     assert serializer.serialize_control(limit, query=True).hex() == expected
+    nested = limit.And(Filters.always())
     for fmt in (codec, serializer):
         with pytest.raises(ValueError):
             fmt.serialize_control(limit)
         with pytest.raises(ValueError):
-            fmt.serialize_control(limit.And(Filters.always()), query=True)
+            fmt.serialize_control(nested, query=True)
 
 
 def value(x: Any) -> BytesValue:
