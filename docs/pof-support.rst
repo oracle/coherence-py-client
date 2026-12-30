@@ -308,11 +308,12 @@ Result and control limits
   any format. Default bulk writes remain available. See
   `Java #234 <https://github.com/oracle/coherence/issues/234>`_.
   The v0 tests verified the stored values as well as expiry.
-* Treat expiry on ``put_if_absent`` separately. On CE 26.10 and build 66,
-  the v1 server accepted a 1,300 ms TTL and the entry was still present
-  after 2,300 ms. The same entry expired on v0. Do not rely on conditional
-  write expiry on affected v1 proxies. See
+* On v1, ``put_if_absent`` rejects a nonzero TTL before serialization,
+  including ``-1`` and nonzero defaults inherited from the cache handle.
+  Explicit ``ttl=0`` selects the server default. Affected proxies accepted
+  a conditional insert without applying its TTL. See
   `Java #235 <https://github.com/oracle/coherence/issues/235>`_.
+  On v0 the requested conditional expiry is sent to the server.
 * A comparator requires a filter. Use ``Filters.always()`` for all rows.
   **Blocked on older proxies** — v0 may compare binary bytes or reject
   property extraction, and v1 may return unsorted rows on matching POF

@@ -1016,6 +1016,10 @@ class RequestFactoryV1:
         )
 
     def put_if_absent_request(self, key: K, value: V, ttl: int = 0) -> UnaryDispatcher[Optional[V]]:
+        # oracle/coherence#235: affected v1 proxies acknowledge the write but
+        # ignore its expiry. Negotiation does not identify a patched server.
+        if ttl is not None and ttl != 0:
+            raise ValueError("gRPC v1 put_if_absent cannot safely apply a nonzero TTL")
         request: NamedCacheRequest = self._create_named_cache_request(
             V1PutRequest(
                 key=self._serializer.serialize_key(key),  # Serialized key
