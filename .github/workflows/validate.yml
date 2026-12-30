@@ -119,12 +119,13 @@ jobs:
           sparse-checkout: prj/test/functional/grpc-client-tck
           persist-credentials: false
 
-      - name: Run S2 conversion, S3 recovery, independent Python S4 and messaging checks
+      - name: Run S2 conversion, S3 recovery, independent Python S4, messaging and installed wheel checks
         if: env.RUN_LIVE_FIXTURES == 'true'
         timeout-minutes: 10
         run: |
+          poetry build --format wheel --output "$RUNNER_TEMP/candidate"
           poetry run tests/scripts/run-pof-fixtures.sh "$COHERENCE_VERSION" \
-            java-interop/prj/test/functional/grpc-client-tck/fixtures
+            java-interop/prj/test/functional/grpc-client-tck/fixtures "$RUNNER_TEMP/candidate/"*.whl
 
       - name: Get Docker Images
         env:

@@ -245,3 +245,27 @@ module builds and pushes them using the `docker` and `docker-push` Maven
 profiles. The official images are published to
 `phx.ocir.io/odx-stateservice/coherence-ce` by the upstream workflow.
 See the [upstream build instructions](https://github.com/oracle/coherence/tree/main/prj/coherence-docker).
+
+### Verify an installed wheel
+
+The Python 3.13 split-member jobs build a wheel and test it in a fresh virtual
+environment outside the checkout. To run only that check, supply the exact
+wheel, the pinned TCK fixtures directory and the CE classpath file described
+above. The script installs dependencies, checks the installed package against
+the archive and starts its own temporary storage and proxy JVMs.
+
+```sh
+bash tests/scripts/qualify-wheel.sh "$wheel" "$fixtures" "$classpath_file"
+```
+
+Require all eight combinations of v0/v1, JSON/POF and Java/POF storage.
+The checks exercise populated disposable caches, empty, singleton and
+unrestricted operations, reducer keys and nulls, bulk targets and reuse
+after rejection. Empty JSON reducer maps depend on the server and are
+tracked separately in [#482](https://github.com/oracle/coherence-py-client/issues/482).
+
+For release sign-off, download the published wheel with
+`python -m pip download --no-deps --only-binary=:all: --no-cache-dir "coherence-client==$version"`
+into a new directory. Rerun the same command against that file. Match the
+logged digest with the PyPI file digest and record the version, SHA-256,
+tested CE builds and results in [#481](https://github.com/oracle/coherence-py-client/issues/481).
