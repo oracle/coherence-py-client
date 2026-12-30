@@ -392,6 +392,7 @@ class _ListenerGroup(Generic[K, V]):
 
     target: K | MapEventFilter[K, V] | _EncodedProjection
     filter_id: int
+    key_frame: bytes | None = None
     listeners: dict[MapListener[K, V], bool] = field(default_factory=dict)
 
     @property
@@ -559,11 +560,13 @@ class _MapEventsManager(Generic[K, V], ABC):
     def _has_full_listener(self) -> bool:
         return any(not group.options[0] for groups in (self._key_map, self._filter_map) for group in groups.values())
 
-    def _key_identity(self, key: K) -> object:
-        return self._serializer.serialize_key(key) if self._serializer.format == "pof" else key
-
     def _group_for_event(self, event: MapEvent[K, V]) -> Optional[_ListenerGroup[K, V]]:
-        identity = event._key_bytes if self._serializer.format == "pof" else event.key
+        try:
+            identity = self._serializer._key_identity(event._key_bytes)
+        except ValueError:
+            # Still deliver by filter ID so internal readers can retire unsafe fills.
+            _LOG.warning("Cannot route an invalid listener key for %s", self._map_name)
+            return None
         return self._key_map.get(identity)
 
     async def _deliver(self, message: MapEventResponse | MapEventMessage) -> None:
@@ -708,18 +711,20 @@ class _MapEventsManager(Generic[K, V], ABC):
             if self._closed or not self._ready.is_set():
                 raise ConnectionError("Listener stream closed")
             is_filter = isinstance(target, (MapEventFilter, _EncodedProjection))
+            key_frame = None
             if isinstance(target, _EncodedProjection):
                 identity: object = target.data
             elif isinstance(target, MapEventFilter):
                 identity = self._serializer.serialize_control(target)
             else:
-                identity = self._key_identity(target)
+                key_frame = self._serializer.serialize_key(target)
+                identity = self._serializer._key_identity(key_frame)
             groups = self._filter_map if is_filter else self._key_map
             group = groups.get(identity)
             if group is None:
                 if lite is None:
                     return
-                group = _ListenerGroup(target, RequestIdGenerator.next() if is_filter else 0)
+                group = _ListenerGroup(target, RequestIdGenerator.next() if is_filter else 0, key_frame)
                 # Events, especially priming events, may arrive before the subscribe ACK.
                 groups[identity] = group
                 if is_filter:
@@ -813,7 +818,7 @@ class _MapEventsManagerV1(_MapEventsManager[K, V]):
             lite,
             sync,
             priming,
-            key=None if group.filter_id else cast(K, group.target),
+            key_frame=group.key_frame,
             filter=cast(Filter | _EncodedProjection, group.target) if group.filter_id else None,
             filter_id=group.filter_id,
         )
@@ -904,7 +909,7 @@ class _MapEventsManagerV0(_MapEventsManager[K, V]):
         request = self._request_factory.map_listener_request(
             subscribe,
             group.options[0],
-            key=None if group.filter_id else cast(K, group.target),
+            key_frame=group.key_frame,
             filter=cast(Filter | _EncodedProjection, group.target) if group.filter_id else None,
         )
         request.filterId = group.filter_id

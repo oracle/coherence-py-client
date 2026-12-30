@@ -118,7 +118,9 @@ async def overlap(session: Session, writer: Session, service: str, near: bool, c
         await change(oversized, 3)
         assert await cache.get(oversized) == number(3)
         if near:
-            assert stats.bytes <= 128 and not await cache._near_cache.contains_key(oversized)
+            misses = stats.misses
+            assert await cache.get(oversized) == number(3)
+            assert stats.bytes <= 128 and stats.misses == misses + 1
         await compare()
         assert seen.empty()
     finally:

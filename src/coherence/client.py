@@ -1075,31 +1075,23 @@ class _NearCacheClient(NamedCache[K, V]):
         if near is not None:
             # setup event listener
             async def callback(event: MapEvent[K, V]) -> None:
-                if near.options.mode == "invalidate":
-                    # A public full subscription can share this route. Ignore its values.
-                    try:
-                        if not event._key_bytes:
-                            raise ValueError("Missing near-cache event key")
-                        identity = near.identity(event.key)
-                    except Exception:
-                        near.disabled = True
-                        self._invalidate_near_cache()
-                        COH_LOG.exception("Near cache disabled after an unreadable listener key")
-                        return
-                    near.revoke(identity)
-                    near.evict(identity)
+                try:
+                    identity = near.event_identity(event._key_bytes)
+                except Exception:
+                    near.disabled = True
+                    self._invalidate_near_cache()
+                    COH_LOG.exception("Near cache disabled after an unreadable listener key")
                     return
-                near.revoke(event.key)
-                if event.type == MapEventType.ENTRY_INSERTED or event.type == MapEventType.ENTRY_UPDATED:
-                    if await near.contains_key(event.key):
-                        val: Optional[V] = event.new
-                        if val is not None:
-                            await near.put(event.key, val)
-                        else:
-                            near.evict(event.key)
-                elif event.type == MapEventType.ENTRY_DELETED:
-                    # processing a remove
-                    near.evict(event.key)
+                near.revoke(identity)
+                if near.options.mode == "invalidate" or event.type == MapEventType.ENTRY_DELETED:
+                    # A public full subscription can share this route. Ignore its values.
+                    near.evict(identity)
+                elif await near.contains_key(identity):
+                    value = event.new
+                    if value is None:
+                        near.evict(identity)
+                    else:
+                        await near.put(identity, value)
 
             listener = _InternalListener[K, V](synchronous=True)
             listener.on_any(callback)

@@ -30,6 +30,27 @@ Here are some examples:
   options: CacheOptions = CacheOptions(2000)
   cache: NamedCache[int, Person] = await session.get_cache("person", cache_options)
 
+Choosing keys
+=============
+
+Key listeners and near caches use the serialized key. In JSON, boolean
+``True``, integer ``1`` and floating-point ``1.0`` are distinct even though
+Python considers them equal. Register each key separately. A Python
+``set`` or ``dict`` can merge equal keys before the client sees them.
+
+Keep one key schema across writers and readers. Use the same JSON aliases,
+field order and numeric representations. Whitespace and equivalent JSON
+string escapes do not affect matching. Key routing preserves tagged
+numbers and every serialized field, including fields ignored by a Python
+class's equality method. A decoded key can lose that information, so
+do not reuse a decoded key for a write unless its encoding is reproducible.
+A near-cache bulk read rejects a row whose decoded key no longer matches
+its wire identity.
+
+Use POF throughout when the same cache can contain both Java Integer and
+Long keys of equal value. A proxy can present both as the same JSON token.
+No listener or local cache can recover the original width from that token.
+
 Near Caches
 ===========
 

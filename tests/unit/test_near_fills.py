@@ -83,7 +83,7 @@ async def test_unrelated_read_and_newer_same_key_fill_win(front: Any) -> None:
 
 @pytest.mark.parametrize("outcome", ["error", "cancel", "success"])
 async def test_partial_bulk_waits_for_terminal_and_checks_each_key(front: Any, outcome: str) -> None:
-    await front._near_cache.put("hot", 1)
+    await front._near_cache.put(front._near_cache.identity("hot"), 1)
     started, resume = asyncio.Event(), asyncio.Event()
 
     async def rows() -> AsyncIterator[MapEntry[str, int]]:
@@ -120,8 +120,8 @@ async def test_partial_bulk_waits_for_terminal_and_checks_each_key(front: Any, o
         stream.aclose.assert_awaited_once()
     front._request_factory.get_all_request.assert_called_once_with({"a", "b", "c"})
     assert front.near_cache_stats.size == (2 if outcome == "success" else 1)
-    assert not await front._near_cache.contains_key("a")
-    assert not await front._near_cache.contains_key("c")
+    assert not await front._near_cache.contains_key(front._near_cache.identity("a"))
+    assert not await front._near_cache.contains_key(front._near_cache.identity("c"))
 
 
 @pytest.mark.parametrize("cancel_owner", [False, True])
@@ -171,7 +171,7 @@ async def test_overlapping_writes_fence_before_and_after_timeout(front: Any) -> 
     factory.put_request = MagicMock(side_effect=[one, two])
     factory.contains_key_request = MagicMock(return_value=reply(False))
     near = front._near_cache
-    await near.put("b", 20)
+    await near.put(near.identity("b"), 20)
     incoming = asyncio.create_task(front.get("a"))
     await sent.wait()
     put1 = asyncio.create_task(front.put("a", 11))
@@ -181,8 +181,8 @@ async def test_overlapping_writes_fence_before_and_after_timeout(front: Any) -> 
     complete.set()
     await put1
     assert await front.get("a") == 11
-    assert not await near.contains_key("a")
-    await near.put("a", 11)
+    assert not await near.contains_key(near.identity("a"))
+    await near.put(near.identity("a"), 11)
     assert not await front.contains_key("a")
     assert await front.get("b") == 20
     fail.set()
@@ -199,15 +199,15 @@ async def test_overlapping_writes_fence_before_and_after_timeout(front: Any) -> 
 @pytest.mark.parametrize("scoped", [True, False])
 async def test_processor_fence_until_stream_terminal(front: Any, outcome: str, scoped: bool) -> None:
     near = front._near_cache
-    await near.put("a", 1)
-    await near.put("b", 2)
+    await near.put(near.identity("a"), 1)
+    await near.put(near.identity("b"), 2)
     front._stream_handler.send_proxy_request = AsyncMock()
     keys = {"a"} if scoped else set()
     async with request_timeout(0.05 if outcome == "timeout" else 2):
         stream = await front.invoke_all(Processors.nop(), keys=keys)
     keys.clear()
-    assert near.blocked("a")
-    assert near.blocked("b") is not scoped
+    assert near.blocked(near.identity("a"))
+    assert near.blocked(near.identity("b")) is not scoped
     if outcome == "success":
         stream._done()
     elif outcome == "error":
@@ -217,5 +217,5 @@ async def test_processor_fence_until_stream_terminal(front: Any, outcome: str, s
     else:
         await stream.aclose()
     assert not near._writes and not near._global_writes
-    assert not await near.contains_key("a")
-    assert await near.contains_key("b") == scoped
+    assert not await near.contains_key(near.identity("a"))
+    assert await near.contains_key(near.identity("b")) == scoped

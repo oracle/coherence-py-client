@@ -89,9 +89,7 @@ class NearReader(Generic[K, V]):
         if self._closed:
             return
         try:
-            if not event._key_bytes:
-                raise ValueError("Missing event key")
-            key = self._front.identity(event.key)
+            key = self._front.event_identity(event._key_bytes)
         except Exception:
             # An unreadable key cannot safely be matched to an outstanding fill.
             self._front.disabled = True

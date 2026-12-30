@@ -35,6 +35,7 @@ from tests.encoded_near import encoded_near
 from tests.event_metadata import event_metadata
 from tests.event_projection import event_projection
 from tests.index_transfer import run_transfers
+from tests.json_keys import check_json_keys
 from tests.key_views import key_views
 from tests.near_fills import near_fills
 from tests.near_invalidation import java_writer, near_invalidation
@@ -641,6 +642,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                 finally:
                     runner.run(framed.close())
                 runner.run(pof_hierarchy.exchange_hierarchy(port, version))
+                runner.run(check_json_keys(port, version))
                 for wire in ["pof", "json"]:
                     session = runner.run(connect(port, version, wire))
                     try:

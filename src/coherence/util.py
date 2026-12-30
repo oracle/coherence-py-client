@@ -802,10 +802,13 @@ class RequestFactory:
         *,
         key: Optional[K] = None,
         filter: Filter | _EncodedProjection | None = None,
+        key_frame: bytes | None = None,
     ) -> MapListenerRequest:
         """Creates a gRPC generated MapListenerRequest"""
 
-        if key is None and filter is None:
+        if key is not None:
+            key_frame = self._serializer.serialize_key(key)
+        if key_frame is None and filter is None:
             raise AssertionError("Must specify a key or a filter")
 
         request: MapListenerRequest = MapListenerRequest(
@@ -818,10 +821,10 @@ class RequestFactory:
         request.trigger = bytes()
         request.priming = False
 
-        if key is not None:  # registering a key listener
+        if key_frame is not None:  # registering a key listener
             # noinspection PyUnresolvedReferences
             request.type = MapListenerRequest.RequestType.KEY
-            request.key = self._serializer.serialize_key(key)
+            request.key = key_frame
         else:  # registering a Filter listener
             # noinspection PyUnresolvedReferences
             request.type = MapListenerRequest.RequestType.FILTER
@@ -1355,13 +1358,16 @@ class RequestFactoryV1:
         key: Optional[K] = None,
         filter: Filter | _EncodedProjection | None = None,
         filter_id: int = -1,
+        key_frame: bytes | None = None,
     ) -> Tuple[UnaryDispatcher[Any], ProxyRequest, int]:
         """Creates a gRPC generated MapListenerRequest"""
 
-        if key is None and filter is None:
+        if key is not None:
+            key_frame = self._serializer.serialize_key(key)
+        if key_frame is None and filter is None:
             raise AssertionError("Must specify a key or a filter")
 
-        if key is None:  # registering a Filter listener
+        if key_frame is None:  # registering a Filter listener
             assert filter is not None
             listener_request: V1MapListenerRequest = V1MapListenerRequest(
                 subscribe=subscribe,
@@ -1377,7 +1383,7 @@ class RequestFactoryV1:
                 lite=lite,
                 synchronous=sync,
                 priming=priming,
-                keyOrFilter=KeyOrFilter(key=self._serializer.serialize_key(key)),
+                keyOrFilter=KeyOrFilter(key=key_frame),
             )
 
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
