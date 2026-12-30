@@ -24,6 +24,7 @@ from coherence.event import MapEvent, MapListener
 from coherence.filter import LikeFilter, MapEventFilter
 from coherence.serialization import proxy
 from tests import pof_evolution, pof_frames, pof_hierarchy, pof_opaque
+from tests.aggregate_results import aggregate_results
 from tests.aggregation_controls import aggregation_controls
 from tests.association import associated_queries, register_routes, routed_keys
 from tests.balanced_indexes import balanced_indexes, ownership, wait_for_balance
@@ -610,7 +611,8 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
         verify_controls(
             subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ControlFixtures"], text=True, timeout=60)
         )
-        for vectors in sorted(Path("tests/fixtures/pof").glob("*Fixtures.hex")):
+        vectors_dir = Path("tests/fixtures/pof")
+        for vectors in [*sorted(vectors_dir.glob("*Fixtures.hex")), vectors_dir / "AggregateResultFixtures.tsv"]:
             if not vectors_available and vectors.stem == "VectorFixtures":
                 continue
             output = subprocess.check_output(
@@ -667,6 +669,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                         try:
                             for service in ("pof", "java"):
                                 runner.run(empty_selection(session, service))
+                                runner.run(aggregate_results(session, service))
                                 runner.run(extend_controls(session, observer, service))
                         finally:
                             runner.run(session.close())

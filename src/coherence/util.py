@@ -17,6 +17,7 @@ from typing import Any, AsyncIterator, Callable, Final, Generic, Optional, Tuple
 from google.protobuf.any_pb2 import Any as GrpcAny
 from google.protobuf.wrappers_pb2 import BoolValue, BytesValue, Int32Value
 
+from ._aggregate_result import aggregate_decoder
 from ._pof_query import decode_record, record_mode
 from .aggregator import EntryAggregator, RecordType
 from .cache_service_messages_v1_pb2 import EnsureCacheRequest, ExecuteRequest, IndexRequest, KeyOrFilter, KeysOrFilter
@@ -194,15 +195,25 @@ class BoolValueTransformer(ResponseTransformer[bool]):
 
 
 class BytesValueTransformer(ResponseTransformer[Optional[T]]):
-    def __init__(self, serializer: Serializer, *, control_result: bool = False, record_type: RecordType | None = None):
+    def __init__(
+        self,
+        serializer: Serializer,
+        *,
+        control_result: bool = False,
+        record_type: RecordType | None = None,
+        aggregate: Callable[[bytes], Any] | None = None,
+    ):
         super().__init__(serializer)
         self._control_result = control_result
         self._record_type = record_type
+        self._aggregate = aggregate
 
     def transform(self, response: NamedCacheResponse) -> Optional[T]:
         bytes_value = BytesValue()
         if not response.message.Unpack(bytes_value):
             raise ValueError("Expected BytesValue for binary result")
+        if self._aggregate is not None:
+            return cast(T, self._aggregate(bytes_value.value))
         if self._record_type is not None:
             return cast(T, decode_record(bytes_value.value, self._record_type))
         if not bytes_value.value:
@@ -1270,7 +1281,14 @@ class RequestFactoryV1:
         )
         return self._unary(
             named_cache_request,
-            BytesValueTransformer(self._serializer, control_result=True, record_type=mode),
+            BytesValueTransformer(
+                self._serializer,
+                control_result=True,
+                record_type=mode,
+                aggregate=aggregate_decoder(
+                    aggregator, self._serializer, cache_request.keys.keys.values if keys is not None else None
+                ),
+            ),
         )
 
     def _query_request(self, filter: Filter | None, comparator: Comparator | None = None) -> QueryRequest:

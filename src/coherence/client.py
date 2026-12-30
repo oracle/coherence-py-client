@@ -41,6 +41,7 @@ from grpc.aio import Channel, StreamStreamMultiCallable
 from pymitter import EventEmitter
 
 from . import queue_service_messages_v1_pb2 as queue_pb
+from ._aggregate_result import aggregate_decoder
 from ._messaging import Messaging
 from ._near import NearCache
 from ._pof_query import decode_record, record_mode
@@ -1542,7 +1543,10 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     ) -> Optional[R]:
         r = self._request_factory.aggregate_request(aggregator, keys, filter)
         mode = record_mode(aggregator, self._serializer.format)
+        decode = aggregate_decoder(aggregator, self._request_factory.serializer, r.keys if keys is not None else None)
         results = await self._client_stub.aggregate(r)
+        if decode is not None:
+            return cast(R, decode(results.value))
         if mode is not None:
             return cast(R, decode_record(results.value, mode))
         value: Any = self._request_factory.serializer.deserialize_result(results.value)
