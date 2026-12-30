@@ -477,8 +477,32 @@ ascending serialized key bytes, so distinct keys survive equal sort ranks.
             reverse=True,
         )
 
-Local projection indexes
-~~~~~~~~~~~~~~~~~~~~~~~~
+.. _local-projection-indexes:
+
+Local view indexes
+~~~~~~~~~~~~~~~~~~
+
+A full-value view can index its stored values and several properties of
+the same committed image. For example, look up orders by status or by
+amount without maintaining separate views.
+
+.. code-block:: python
+
+    async with await cache.view(Filters.always()) as orders:
+        async with (
+            await orders.index() as by_value,
+            await orders.index_by(lambda row: row.get("status") if row is not None else None) as by_status,
+            await orders.index_by(lambda row: row.get("amount") if row is not None else None) as by_amount,
+        ):
+            exact = await by_value.keys({"status": "pending", "amount": 150})
+            pending = await by_status.keys("pending")
+            large_orders = await by_amount.range_keys(lower=100)
+
+Use a fast, deterministic, synchronous extractor. It receives a detached
+value, including ``None`` for a mapped null. The result must round-trip
+through the session serializer. Extraction runs during construction and
+repair. A lookup never calls the extractor. Avoid blocking the view worker
+or waiting for work on the same view.
 
 For frequent equality lookups on a projected view, build an index over
 the current result. For example, this JSON cache stores orders with
@@ -499,11 +523,11 @@ groups their keys by status.
 
 ``keys(value)`` returns a tuple of detached matching keys in unspecified
 order. An empty tuple means no matches. Equality compares the complete
-session-encoded projection. For POF, ``pof.Int32(1)`` and ``pof.Int64(1)``
+session-encoded indexed value. For POF, ``pof.Int32(1)`` and ``pof.Int64(1)``
 select separate buckets. Use a stable encoding. Even logically equivalent
 mappings can encode differently if their field order differs.
 
-For ordered lookups, project strings or numbers. For example, these
+For ordered lookups, index strings or numbers. For example, these
 queries use a JSON cache of orders with an optional numeric amount.
 
 .. code-block:: python
@@ -515,11 +539,11 @@ queries use a JSON cache of orders with an optional numeric amount.
             above = await amounts.range_keys(lower=200, include_lower=False)
             unknown = await amounts.keys(None)
 
-``range_keys`` returns detached keys in ascending projected order.
+``range_keys`` returns detached keys in ascending value order.
 Bounds default to inclusive. Set ``include_lower`` and ``include_upper``
 independently. Omit either bound or pass ``None`` to leave that end open.
-All tied keys are included in unspecified order. Null projections stay
-outside ranges. Reversed bounds return an empty tuple.
+Ties use ascending serialized key bytes, even across different numeric
+widths. Nulls stay outside ranges. Reversed bounds return an empty tuple.
 
 String order follows Python string comparison. Numeric order supports
 integers and floats, including POF Octet, Int16, Int32, Int64, BigInteger,
@@ -534,28 +558,31 @@ Further lookups use binary search until a bucket appears or disappears.
 The index retains references to existing frames and discards the ordering
 when the index closes.
 
-Choose the indexed field in the projection function. To index the full
-value, use ``lambda value: value`` as the projection. A key view already
-supports local membership via ``contains_key()``. Building, querying and
-closing an index make no server calls. Use ``cache.add_index()`` for a
-server index.
+Projected and server-extracted views index their stored results with
+``index()``. A key view already supports local membership via
+``contains_key()``. Building, querying and closing an index make no server
+calls. Use ``cache.add_index()`` for a server index.
 
 Build an index while the view is ready. Its buckets change atomically with
 the committed image, including when a repair was in progress during the
-build. The separate byte limit defaults to the view's ``max_bytes``. Each
-row counts its encoded key and projected result, even when several keys
-share a result. A null result counts only the key. Python container
-overhead is excluded. See ``index.resident_bytes`` for the current charge.
+build. Each index has a separate ``max_bytes`` limit that defaults to the
+view's limit. The final batch size counts each encoded key and indexed
+value, even when several keys share a value. A full-value index counts
+the stored null frame. A null property or projection counts only the key.
+A property index can stage up to one additional budget of encoded changes
+during repair. Python container overhead is excluded. See
+``index.resident_bytes`` for the current charge.
 
-A build that exceeds the limit raises ``ViewCapacityError``. If a later
-repair outgrows that limit, the index closes and subsequent lookups raise
-the same error. Other indexes, the view and its change subscriptions stay
-active. Closing the index explicitly is idempotent.
+A build that exceeds the limit raises ``ViewCapacityError``. An extractor
+error also fails the build. If either occurs during a later repair, only
+that index closes and subsequent lookups raise the error. Other indexes,
+the view and its change subscriptions stay active. Closing the index
+explicitly is idempotent.
 
 An index belongs to one ``generation``. A stream gap, truncate or verification
 reload retires it. Lookups on the retired index raise ``ConnectionError``
 even after the view recovers. Call ``await view.wait_ready()``, then
-``await view.index()`` to build a replacement. Closing the view closes all
+call ``index()`` or ``index_by()`` again to build a replacement. Closing the view closes all
 its indexes.
 
 Following local changes

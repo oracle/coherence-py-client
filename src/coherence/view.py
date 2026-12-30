@@ -14,7 +14,8 @@ from contextvars import Context
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
-from inspect import isawaitable
+from inspect import isawaitable, iscoroutine
+from itertools import groupby
 from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar
 from weakref import WeakSet
 
@@ -37,6 +38,7 @@ E = TypeVar("E")
 
 _Row = TypeVar("_Row")
 _Match = bool | Awaitable[bool]
+_IndexUpdates = dict[bytes, bytes | None | Exception]
 
 
 class ViewStatus(StrEnum):
@@ -389,19 +391,36 @@ class _ViewBase(Generic[K, V]):
             changes.append(_Notice(kind, self._generation, key, old, new))
         return changes
 
-    def _notify(self, changes: list[_Notice]) -> None:
+    def _prepare_indexes(
+        self, matches: dict[bytes, _ViewRow[K, V]], generation: int, deadline: float
+    ) -> dict[ViewIndex[K, Any], _IndexUpdates]:
+        # Keep the old image and every index readable while calling extractors.
+        # A callback can retire this generation or attach another index.
+        staged: dict[ViewIndex[K, Any], _IndexUpdates] = {}
+        if self.ready and any(i._extract is not None for i in self._indexes):
+            changes = self._notices(matches)
+            while pending := [i for i in self._indexes if i._extract is not None and i not in staged]:
+                for index in pending:
+                    if not index.closed:
+                        staged[index] = index._prepare(changes)
+                        self._check_generation(generation, deadline)
+        return staged
+
+    def _notify(self, changes: list[_Notice], staged: dict[ViewIndex[K, Any], _IndexUpdates]) -> None:
         for index in tuple(self._indexes):
-            if self._resident_bytes > index._limit:
-                index._retire(ViewCapacityError("View index byte limit exceeded"))
-            else:
-                for notice in changes:
-                    index._apply(notice)
+            index._commit(changes, staged.get(index))
         # Predicates may reenter. The entire image and all indexes must agree first.
         for subscription in tuple(self._subscriptions):
             for notice in changes:
                 subscription._offer(notice)
 
-    def _apply_batch(self, image: dict[bytes, _ViewRow[K, V]], size: int, matches: dict[bytes, _ViewRow[K, V]]) -> int:
+    def _apply_batch(
+        self,
+        image: dict[bytes, _ViewRow[K, V]],
+        size: int,
+        matches: dict[bytes, _ViewRow[K, V]],
+        staged: dict[ViewIndex[K, Any], _IndexUpdates],
+    ) -> int:
         # _mark removed keys changed during any chunk. Count only the clean answers,
         # including removals, before publishing anything. Never copy the full live image.
         count = len(image)
@@ -429,7 +448,7 @@ class _ViewBase(Generic[K, V]):
         if self.ready:
             self._resident_bytes = size
             if changes:
-                self._notify(changes)
+                self._notify(changes, staged)
         return size
 
     async def _reconcile(self, image: dict[bytes, _ViewRow[K, V]], size: int, generation: int, deadline: float) -> int:
@@ -443,7 +462,9 @@ class _ViewBase(Generic[K, V]):
             for batch in self._query.batches(self._checking.values()):
                 matches.update(await self._query.read(batch))
                 self._check_generation(generation, deadline)
-            size = self._apply_batch(image, size, matches)
+            staged = self._prepare_indexes(matches, generation, deadline)
+            size = self._apply_batch(image, size, matches, staged)
+            staged.clear()
             matches.clear()
             self._check_generation(generation, deadline)
         self._changed.clear()
@@ -576,6 +597,20 @@ class CacheView(_ViewBase[K, V]):
     Detected gaps, truncation and pending work overflow suspend reads until a fresh
     result is available. Capacity or exhausted recovery failures are terminal.
     """
+
+    async def index(self, *, max_bytes: int | None = None) -> ViewIndex[K, V]:
+        """Index the exact stored values of this generation locally."""
+        return ViewIndex(self, max_bytes=max_bytes)
+
+    async def index_by(self, extract: Callable[[V | None], E], *, max_bytes: int | None = None) -> ViewIndex[K, E]:
+        """Index a synchronous extraction from each detached local value, including None.
+
+        Each call creates an independent index. An extractor failure or overflow
+        retires only that index. Rebuild explicitly after a generation change.
+        """
+        if not callable(extract):
+            raise TypeError("Expected a local index extractor")
+        return ViewIndex(self, max_bytes=max_bytes, extract=extract)
 
     def changes(
         self,
@@ -784,29 +819,46 @@ def _rank(value: Any) -> _Rank:
 
 
 class ViewIndex(Generic[K, E]):
-    """One local index created by :meth:`ProjectedView.index`.
+    """A local index over source values, projections or an extracted property.
 
-    Each row counts the serialized key and projected result against this
+    Each row counts its serialized key and indexed result against this
     index's budget. Overflow or withdrawal of its generation retires it.
     """
 
-    def __init__(self, view: ProjectedView[K, Any, E], *, max_bytes: int | None = None) -> None:
-        if not isinstance(view, ProjectedView):
-            raise TypeError("A local index requires a projected view")
+    def __init__(
+        self,
+        view: CacheView[K, Any] | ProjectedView[K, Any, E],
+        *,
+        max_bytes: int | None = None,
+        extract: Callable[[Any], E] | None = None,
+    ) -> None:
+        if not isinstance(view, (CacheView, ProjectedView)):
+            raise TypeError("A local index requires a value view")
+        if extract is not None and (not isinstance(view, CacheView) or not callable(extract)):
+            raise TypeError("A local extractor requires a full value view and a callable")
         self._limit = view._max_bytes if max_bytes is None else max_bytes
         if type(self._limit) is not int or self._limit < 1:
             raise ValueError("View index byte limit must be a positive integer")
         view._require_ready()
-        if view._resident_bytes > self._limit:
-            raise ViewCapacityError("View index byte limit exceeded")
         self._generation = view._generation
-        self._view: ProjectedView[K, Any, E] | None = view
+        self._view: _ViewBase[K, Any] | None = view
         self._error: Exception | None = None
         self._buckets: dict[bytes | None, set[bytes]] = {}
-        self._order: tuple[bytes, ...] | None = None
-        # No await, decoding or callbacks between reading the image and attaching.
+        self._order: tuple[tuple[bytes, ...], ...] | None = None
+        self._size = 0
+        self._extract = extract
+        # Only extracted properties need their own reverse mapping. Full
+        # values and projected results already have old frames in the image.
+        self._values: dict[bytes, bytes | None] = {}
+        self._null = (
+            view._query._serializer.serialize(None) if isinstance(view, CacheView) and extract is None else None
+        )
         for key, row in view._image.items():
-            self._insert(key, _value_frame(row))
+            frame = _value_frame(row)
+            self._insert(key, self._property(frame) if extract is not None else frame)
+            if self._size > self._limit:
+                raise ViewCapacityError("View index byte limit exceeded")
+        view._require_ready()
         view._indexes.add(self)
 
     @property
@@ -822,25 +874,84 @@ class ViewIndex(Generic[K, E]):
     @property
     def resident_bytes(self) -> int:
         """Bytes charged to this index, or zero after retirement."""
-        return self._view._resident_bytes if self._view is not None else 0
+        return self._size
+
+    def _property(self, frame: bytes | None) -> bytes | None:
+        view = self._active()
+        query = view._query
+        extract = self._extract
+        assert extract is not None and frame is not None
+        value: Any = query._serializer.deserialize(frame)
+        result = extract(value)
+        if isawaitable(result):
+            if iscoroutine(result):
+                result.close()
+            raise TypeError("Local index extractor must be synchronous")
+        encoded = query.projection_frame(result)
+        view._require_ready()
+        return encoded
+
+    def _prepare(self, changes: list[_Notice]) -> _IndexUpdates:
+        # Bound the staged results independently. Delay failures too, since
+        # re-dirtied keys must not affect the committed image or an index.
+        staged: _IndexUpdates = {}
+        remaining = self._limit
+        for notice in changes:
+            if self.closed:
+                break
+            key = notice.key
+            assert key is not None
+            if notice.kind == ViewChangeKind.DELETE or key not in self._active()._checking:
+                continue
+            try:
+                value = self._property(notice.new)
+                if self.closed or key not in self._active()._checking:
+                    continue
+                size = len(key) + len(value or b"")
+                if size > remaining:
+                    raise ViewCapacityError("View index byte limit exceeded")
+                staged[key] = value
+                remaining -= size
+            except asyncio.CancelledError:
+                staged[key] = RuntimeError("View index extraction cancelled")
+            except Exception as error:
+                staged[key] = error.with_traceback(None)
+        return staged
 
     def _insert(self, key: bytes, value: bytes | None) -> None:
         if value not in self._buckets:
             self._buckets[value] = set()
             self._order = None
         self._buckets[value].add(key)
+        self._size += len(key) + len(value or b"")
+        if self._extract is not None:
+            self._values[key] = value
 
-    def _apply(self, notice: _Notice) -> None:
-        key = notice.key
-        assert key is not None
-        if notice.kind != ViewChangeKind.INSERT:
-            bucket = self._buckets[notice.old]
-            bucket.remove(key)
-            if not bucket:
-                del self._buckets[notice.old]
-                self._order = None
-        if notice.kind != ViewChangeKind.DELETE:
-            self._insert(key, notice.new)
+    def _remove(self, key: bytes, old: bytes | None) -> None:
+        value = self._values.pop(key) if self._extract is not None else old
+        bucket = self._buckets[value]
+        bucket.remove(key)
+        self._size -= len(key) + len(value or b"")
+        if not bucket:
+            del self._buckets[value]
+            self._order = None
+
+    def _commit(self, changes: list[_Notice], staged: _IndexUpdates | None) -> None:
+        # No user code here. Charge the final image, even if a new row
+        # precedes the deletion that makes room for it.
+        for notice in changes:
+            key = notice.key
+            assert key is not None
+            if notice.kind != ViewChangeKind.INSERT:
+                self._remove(key, notice.old)
+            if notice.kind != ViewChangeKind.DELETE:
+                value = notice.new if staged is None else staged[key]
+                if isinstance(value, Exception):
+                    self._retire(value)
+                    return
+                self._insert(key, value)
+        if self._size > self._limit:
+            self._retire(ViewCapacityError("View index byte limit exceeded"))
 
     def _retire(self, error: Exception) -> None:
         if self._view is not None:
@@ -849,8 +960,11 @@ class ViewIndex(Generic[K, E]):
             self._error = error
             self._buckets.clear()
             self._order = None
+            self._size = 0
+            self._extract = None
+            self._values.clear()
 
-    def _active(self) -> ProjectedView[K, Any, E]:
+    def _active(self) -> _ViewBase[K, Any]:
         if self._view is None:
             assert self._error is not None
             raise self._error.with_traceback(None)
@@ -859,11 +973,11 @@ class ViewIndex(Generic[K, E]):
     async def keys(self, value: E | None) -> tuple[K, ...]:
         """Decode detached matching keys in unspecified order. None selects null results.
 
-        Equality uses the session-encoded projection, including numeric widths.
-        Use a deterministic projection with a canonical representation.
+        Equality uses the session-encoded value, including numeric widths.
+        Use deterministic extraction with a canonical representation.
         """
         query = self._active()._query
-        frame = query.projection_frame(value)
+        frame = self._null if value is None else query.projection_frame(value)
         # A custom serializer can synchronously invalidate the generation.
         self._active()
         return self._decode_keys(tuple(self._buckets.get(frame, ())))
@@ -882,7 +996,7 @@ class ViewIndex(Generic[K, E]):
         include_lower: bool = True,
         include_upper: bool = True,
     ) -> tuple[K, ...]:
-        """Return detached keys in ascending projected order, retaining all ties.
+        """Return keys in ascending indexed order, breaking ties by serialized key bytes.
 
         Use string or numeric projections. A missing bound leaves that end open.
         Null projections are excluded. Use keys(None) for that bucket.
@@ -908,20 +1022,30 @@ class ViewIndex(Generic[K, E]):
         # Cache only references to non-null frames. Sorting decodes each
         # distinct value once. A warm lookup decodes only binary search probes.
         if self._order is None:
-            frames = [frame for frame in self._buckets if frame is not None]
-            frames.sort(key=rank)
-            self._order = tuple(frames)
+            # Numeric ties can span exact frames such as POF Integer and Long.
+            frames = [frame for frame in self._buckets if frame is not None and frame != self._null]
+            ranked = sorted((rank(frame), frame) for frame in frames)
+            self._order = tuple(
+                tuple(frame for _, frame in tied) for _, tied in groupby(ranked, key=lambda pair: pair[0])
+            )
         order = self._order
+
+        def bucket_rank(tied: tuple[bytes, ...]) -> _Rank:
+            return rank(tied[0])
+
         limits = [item for item in (low, high) if item is not None]
         if order:
-            limits.extend((rank(order[0]), rank(order[-1])))
+            limits.extend((bucket_rank(order[0]), bucket_rank(order[-1])))
         if len({isinstance(value, str) for _, value in limits}) > 1:
             raise TypeError("Cannot mix string and numeric projections or bounds")
         left = bisect_left if include_lower else bisect_right
         right = bisect_right if include_upper else bisect_left
-        start = 0 if low is None else left(order, low, key=rank)
-        end = len(order) if high is None else right(order, high, key=rank)
-        return self._decode_keys(tuple(key for frame in order[start:end] for key in self._buckets[frame]))
+        start = 0 if low is None else left(order, low, key=bucket_rank)
+        end = len(order) if high is None else right(order, high, key=bucket_rank)
+        keys = []
+        for tied in order[start:end]:
+            keys.extend(sorted(key for frame in tied for key in self._buckets[frame]))
+        return self._decode_keys(tuple(keys))
 
     async def close(self) -> None:
         """Drop only this index. Repeated closes are safe."""
