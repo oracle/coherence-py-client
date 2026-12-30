@@ -411,6 +411,17 @@ class ContainsAllFilter(ComparisonFilter):
         super().__init__(extractor_or_method, values)
 
 
+@proxy("util.filter.LimitFilter")
+class _PageFilter(Filter):
+    """Fresh server offset query. No cross-request anchors."""
+
+    def __init__(self, predicate: Filter, size: int, number: int, order: object):
+        self.filter = predicate
+        self.pageSize = size
+        self.page = number
+        self.comparator = order
+
+
 @proxy("filter.KeyAssociatedFilter")
 @mappings({"host_key": "hostKey"})
 class KeyAssociatedFilter(Filter, Generic[K]):

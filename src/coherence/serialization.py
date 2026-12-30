@@ -86,6 +86,7 @@ class Serializer(ABC):
             MapEventFilter,
             NotFilter,
             PriorityFilter,
+            _PageFilter,
         )
         from .processor import EntryProcessor
 
@@ -99,7 +100,7 @@ class Serializer(ABC):
             seen.add(id(item))
             if isinstance(item, _EVENT_SELECTORS) and (query or item is not control):
                 raise ValueError("Event selector requires a standalone listener")
-            if isinstance(item, (InKeySetFilter, KeyAssociatedFilter)):
+            if isinstance(item, (InKeySetFilter, KeyAssociatedFilter, _PageFilter)):
                 if not query or item is not control:
                     raise ValueError(f"{type(item).__name__} is query-only and must be outermost")
                 if isinstance(item, KeyAssociatedFilter):

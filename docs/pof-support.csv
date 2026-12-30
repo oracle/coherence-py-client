@@ -7,6 +7,8 @@ NamedMap,put put_if_absent put_all replace remove,Yes,Yes,Previous value or None
 NamedMap,remove_mapping replace_mapping,Yes,Yes,Boolean condition result
 NamedMap,contains_entry,Yes,Yes,Single server-side key and value comparison. Bypasses near caching.
 NamedMap,contains_key contains_value is_empty is_ready size,Yes,Yes,Boolean or integer metadata. is_ready requires proxy support.
+NamedMap,entry_pages key_pages value_pages,Yes,Yes,Bounded batches on one query stream.
+NamedMap,entry_pager key_pager value_pager,Yes,Yes,Numbered LimitFilter pages require server fixes #228 and #248.
 NamedMap,entries keys values,Yes,Yes,Unfiltered paging or query stream. See sorting restrictions below.
 NamedMap,invoke invoke_all,Yes,Yes,Only mapped processors with decodable results
 NamedMap,aggregate,Yes,Yes,Count returns Int32

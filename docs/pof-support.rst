@@ -222,9 +222,10 @@ another aggregator are unsupported.
 Related Java controls
 ~~~~~~~~~~~~~~~~~~~~~
 
-* Java ``LimitFilter`` (type 78) carries page state and anchors. Python's
-  ``by_page=True`` uses the proxy's unfiltered paging protocol. There is
-  no binding for page-number or anchor-based filtered queries.
+* Numbered pagers use Java ``LimitFilter`` (type 78) with offsets only.
+  They require server fixes #228 and #248. Anchor-based navigation is
+  unsupported. Single-stream batches and unfiltered ``by_page=True`` use
+  separate query paths.
 * Java ``PartitionedFilter`` (type 202) selects an explicit partition set.
   Python reads partition masks in diagnostics only. Use ``associated_with``
   for the partition of one anchor key or ``for_keys`` for explicit keys
