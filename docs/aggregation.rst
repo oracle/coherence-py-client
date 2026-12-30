@@ -1,5 +1,5 @@
 ..
-   Copyright (c) 2022, 2023, Oracle and/or its affiliates.
+   Copyright (c) 2022, 2026, Oracle and/or its affiliates.
    Licensed under the Universal Permissive License v 1.0 as shown at
    https://oss.oracle.com/licenses/upl.
 
@@ -28,3 +28,46 @@ a `NamedMap`:
 * Line 53 - Returns a count of all Hobbits over age 40
 * Line 56 - Returns an average of all Hobbits under the age of 40
 * Line 60 - For each hobby, list the oldest Hobbit for that interest
+
+Continuous aggregation
+----------------------
+
+Use a continuous aggregation when several clients need to read a result
+that the storage members maintain as entries change. Creating a definition
+freezes the aggregator and optional filter locally. The first call to
+``register()`` installs it on the service.
+
+.. code-block:: python
+
+    from coherence import Aggregators, Filters
+
+    open_orders = cache.continuous_aggregation(
+        Aggregators.count(), filter=Filters.equals("status", "open")
+    )
+    await open_orders.register()
+    try:
+        print(await open_orders.query())
+    finally:
+        # Only the owner of the shared definition should remove it.
+        await open_orders.remove()
+
+Another client can construct the same definition on the same cache and
+call ``query()`` directly. Closing a session or releasing a cache leaves
+the registration in place. Removal affects all clients. Use a new handle
+to access the definition after releasing the original cache.
+
+Supported aggregators are ``count``, ``min``, ``max``, ``sum``, ``average`` and
+``distinct``. The filter follows the continuous query view predicate rules
+and defaults to all entries. Results use the ordinary aggregation codec,
+including null results for an empty selection where applicable.
+
+This feature needs a gRPC v1 session and CacheService protocol 2. Each
+operation negotiates a separate stream with one request deadline. A v0
+session or a proxy that negotiates only protocol 1 raises
+``OperationNotSupportedError``. All storage members must also support the
+operation. The service can reject registration in a mixed cluster even
+after successful negotiation. Ordinary cache operations remain available.
+
+A timeout or cancellation can occur after the service applied a change.
+The client never retries automatically. Check the shared definition before
+deciding whether to repeat a registration or removal.

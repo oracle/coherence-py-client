@@ -32,6 +32,7 @@ from tests.comparator_controls import comparator_controls, has_sorted_results
 from tests.conditional_expiry import conditional_expiry
 from tests.conformance import matrix
 from tests.conformance.overlap import overlap
+from tests.continuous import continuous
 from tests.encoded_near import encoded_near
 from tests.event_metadata import event_metadata
 from tests.event_projection import event_projection
@@ -687,6 +688,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(between_controls(session, service))
                                 runner.run(like_controls(session, service))
                                 runner.run(membership(session, service))
+                                runner.run(continuous(session, writer, service, core))
                                 runner.run(conditional_expiry(session, writer, service, storage))
                                 runner.run(path_controls(session, service, storage))
                                 runner.run(near_invalidation(session, writer, service))

@@ -22,6 +22,7 @@ from .client import Session as Session
 from .client import TlsOptions as TlsOptions
 from .client import request_timeout as request_timeout
 from .comparator import Comparator as Comparator
+from .continuous import ContinuousAggregation as ContinuousAggregation
 from .entry import MapEntry as MapEntry
 from .event import ProjectedEvent as ProjectedEvent
 from .event import ProjectionSubscription as ProjectionSubscription

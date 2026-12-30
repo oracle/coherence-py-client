@@ -16,6 +16,7 @@ NamedMap,listen_projected,Yes,Yes,Full listener with server extraction on old an
 NamedMap,view,Yes,Yes,Read-only CacheView with supported predicates
 NamedMap,key_view,Yes,Yes,Membership and key snapshots from filtered key queries and lite listeners.
 NamedMap,projected_view,Yes,Yes,Local projection of full source entries with session-encoded results.
+NamedMap,continuous_aggregation,Excluded,Yes,Requires CacheService 2 and compatible storage owners
 NamedMap,near,Yes,Yes,Independent invalidating typed readers
 EncodedCache,near,Yes,Yes,Independent invalidating POF frame readers
 NamedMap,near_cache_stats,Yes,Yes,POF invalidate mode only

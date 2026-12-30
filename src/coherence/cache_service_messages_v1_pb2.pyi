@@ -1,4 +1,4 @@
-import common_messages_v1_pb2 as _common_messages_v1_pb2
+import coherence.common_messages_v1_pb2 as _common_messages_v1_pb2
 from google.protobuf import any_pb2 as _any_pb2
 from google.protobuf import empty_pb2 as _empty_pb2
 from google.protobuf import timestamp_pb2 as _timestamp_pb2
@@ -7,7 +7,8 @@ from google.protobuf.internal import containers as _containers
 from google.protobuf.internal import enum_type_wrapper as _enum_type_wrapper
 from google.protobuf import descriptor as _descriptor
 from google.protobuf import message as _message
-from typing import ClassVar as _ClassVar, Iterable as _Iterable, Mapping as _Mapping, Optional as _Optional, Union as _Union
+from collections.abc import Iterable as _Iterable, Mapping as _Mapping
+from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
@@ -42,6 +43,7 @@ class NamedCacheRequestType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     ReplaceMapping: _ClassVar[NamedCacheRequestType]
     Size: _ClassVar[NamedCacheRequestType]
     Truncate: _ClassVar[NamedCacheRequestType]
+    ContinuousAggregation: _ClassVar[NamedCacheRequestType]
 
 class ResponseType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -78,10 +80,31 @@ Replace: NamedCacheRequestType
 ReplaceMapping: NamedCacheRequestType
 Size: NamedCacheRequestType
 Truncate: NamedCacheRequestType
+ContinuousAggregation: NamedCacheRequestType
 Message: ResponseType
 MapEvent: ResponseType
 Destroyed: ResponseType
 Truncated: ResponseType
+
+class ContinuousAggregationRequest(_message.Message):
+    __slots__ = ("operation", "filter", "aggregator")
+    class Operation(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        Unknown: _ClassVar[ContinuousAggregationRequest.Operation]
+        Register: _ClassVar[ContinuousAggregationRequest.Operation]
+        Remove: _ClassVar[ContinuousAggregationRequest.Operation]
+        Query: _ClassVar[ContinuousAggregationRequest.Operation]
+    Unknown: ContinuousAggregationRequest.Operation
+    Register: ContinuousAggregationRequest.Operation
+    Remove: ContinuousAggregationRequest.Operation
+    Query: ContinuousAggregationRequest.Operation
+    OPERATION_FIELD_NUMBER: _ClassVar[int]
+    FILTER_FIELD_NUMBER: _ClassVar[int]
+    AGGREGATOR_FIELD_NUMBER: _ClassVar[int]
+    operation: ContinuousAggregationRequest.Operation
+    filter: bytes
+    aggregator: bytes
+    def __init__(self, operation: _Optional[_Union[ContinuousAggregationRequest.Operation, str]] = ..., filter: _Optional[bytes] = ..., aggregator: _Optional[bytes] = ...) -> None: ...
 
 class NamedCacheRequest(_message.Message):
     __slots__ = ("type", "cacheId", "message")
@@ -147,7 +170,7 @@ class IndexRequest(_message.Message):
     extractor: bytes
     sorted: bool
     comparator: bytes
-    def __init__(self, add: bool = ..., extractor: _Optional[bytes] = ..., sorted: bool = ..., comparator: _Optional[bytes] = ...) -> None: ...
+    def __init__(self, add: _Optional[bool] = ..., extractor: _Optional[bytes] = ..., sorted: _Optional[bool] = ..., comparator: _Optional[bytes] = ...) -> None: ...
 
 class KeysOrFilter(_message.Message):
     __slots__ = ("key", "keys", "filter")
@@ -199,7 +222,7 @@ class MapListenerRequest(_message.Message):
     synchronous: bool
     priming: bool
     trigger: bytes
-    def __init__(self, subscribe: bool = ..., keyOrFilter: _Optional[_Union[KeyOrFilter, _Mapping]] = ..., filterId: _Optional[int] = ..., lite: bool = ..., synchronous: bool = ..., priming: bool = ..., trigger: _Optional[bytes] = ...) -> None: ...
+    def __init__(self, subscribe: _Optional[bool] = ..., keyOrFilter: _Optional[_Union[KeyOrFilter, _Mapping]] = ..., filterId: _Optional[int] = ..., lite: _Optional[bool] = ..., synchronous: _Optional[bool] = ..., priming: _Optional[bool] = ..., trigger: _Optional[bytes] = ...) -> None: ...
 
 class MapEventMessage(_message.Message):
     __slots__ = ("id", "key", "newValue", "oldValue", "transformationState", "filterIds", "synthetic", "priming", "expired", "versionUpdate")
@@ -231,4 +254,4 @@ class MapEventMessage(_message.Message):
     priming: bool
     expired: bool
     versionUpdate: bool
-    def __init__(self, id: _Optional[int] = ..., key: _Optional[bytes] = ..., newValue: _Optional[bytes] = ..., oldValue: _Optional[bytes] = ..., transformationState: _Optional[_Union[MapEventMessage.TransformationState, str]] = ..., filterIds: _Optional[_Iterable[int]] = ..., synthetic: bool = ..., priming: bool = ..., expired: bool = ..., versionUpdate: bool = ...) -> None: ...
+    def __init__(self, id: _Optional[int] = ..., key: _Optional[bytes] = ..., newValue: _Optional[bytes] = ..., oldValue: _Optional[bytes] = ..., transformationState: _Optional[_Union[MapEventMessage.TransformationState, str]] = ..., filterIds: _Optional[_Iterable[int]] = ..., synthetic: _Optional[bool] = ..., priming: _Optional[bool] = ..., expired: _Optional[bool] = ..., versionUpdate: _Optional[bool] = ...) -> None: ...
