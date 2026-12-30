@@ -11,9 +11,10 @@ What to use today
 
 Choose a :doc:`read-only view <querying>` when membership in a filtered
 result matters. Choose ``cache.key_view(predicate)`` for membership alone,
-``cache.view(predicate)`` for keys and values, or
-``cache.projected_view(predicate, project)`` for a locally computed result
-per matching key. Each waits
+``cache.view(predicate)`` for keys and values,
+``cache.projected_view(predicate, project)`` for a locally computed result,
+or ``cache.extracted_view(predicate, extractor)`` for a property extracted
+on the server. Each waits
 for both subscriptions, a complete query and reconciliation before
 publishing the initial result. Reads are local. Losing event coverage
 withdraws the result until recovery succeeds. Use ``view.changes()`` to
@@ -37,11 +38,11 @@ caches can fetch values for keys on demand. Maintaining values enables
 local filtering and indexing. In Java, an index requested through a
 value-caching continuous query cache can also affect the backing cache.
 Some configurations allow writes through an untransformed view. Python's
-views are read-only. A ``ProjectedView`` receives full matching source
-values and keeps only the local results and keys. Its ``index()`` method
+views are read-only. A ``ProjectedView`` keeps the matching keys and results.
+Only a locally computed projection needs the original source values. Its ``index()`` method
 creates an index for one generation of the local image. Equality uses
 encoded bytes. Ordered ranges compare numeric values or strings and keep
-all tied keys. All three view modes support local selection over a detached
+all tied keys. All view modes support local selection over a detached
 snapshot. Python predicates run outside publication and a key view loads
 no values.
 A Python ``cache.add_index()`` request targets the server. Fetch values

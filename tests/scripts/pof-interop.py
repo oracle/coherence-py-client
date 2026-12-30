@@ -37,6 +37,7 @@ from tests.encoded_near import encoded_near
 from tests.event_metadata import event_metadata
 from tests.event_projection import event_projection
 from tests.extend_controls import extend_controls
+from tests.extracted_views import extracted_views
 from tests.index_transfer import run_transfers
 from tests.json_keys import check_json_keys
 from tests.key_views import key_views
@@ -716,6 +717,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(cache_views(session, writer, service))
                                 runner.run(key_views(session, writer, service))
                                 runner.run(projected_views(session, writer, service))
+                                runner.run(extracted_views(session, writer, service))
                                 runner.run(view_changes(session, writer, service))
                                 runner.run(view_indexes(session, writer, service))
                                 runner.run(view_selection(session, writer, service))

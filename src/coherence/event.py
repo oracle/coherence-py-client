@@ -604,16 +604,16 @@ class _MapEventsManager(Generic[K, V], ABC):
         users: list[MapListener[K, V]] = []
         for group in groups:
             if group is not None:
-                if (
+                missing_transform = (
                     isinstance(group.target, _EncodedEventFilter)
                     and group.target.transformed
                     and message.transformationState != message.TRANSFORMED
-                ):
-                    continue  # Never expose an original cache value as an extraction result.
+                )
                 for listener in tuple(group.listeners):
                     if isinstance(listener, _InternalListener):
+                        # Views use only the key and re-query even if the event was not transformed.
                         await listener._emitter.emit_async(event.type.value, event)
-                    else:
+                    elif not missing_transform:
                         users.append(listener)
         if not users or generation != self._generation:
             return
@@ -708,8 +708,11 @@ class _MapEventsManager(Generic[K, V], ABC):
         return self._normalize(predicate)
 
     async def _register_filter_listener(
-        self, listener: MapListener[K, V], filter: Optional[Filter], lite: bool = False
+        self, listener: MapListener[K, V], filter: Filter | _EncodedEventFilter | None, lite: bool = False
     ) -> None:
+        if isinstance(filter, _EncodedEventFilter):
+            await self._change(listener, filter, lite)
+            return
         if isinstance(filter, SemiLiteEventFilter) and lite:
             raise ValueError("Semi-lite events require a full listener")
         await self._change(listener, self._event_target(filter), lite)
@@ -717,7 +720,9 @@ class _MapEventsManager(Generic[K, V], ABC):
     async def _remove_filter_listener(self, listener: MapListener[K, V], filter: Optional[Filter]) -> None:
         await self._change(listener, self._event_target(filter), None)
 
-    async def _discard_listener(self, listener: MapListener[K, V], target: MapEventFilter[K, V] | _EncodedKey) -> None:
+    async def _discard_listener(
+        self, listener: MapListener[K, V], target: MapEventFilter[K, V] | _EncodedKey | _EncodedEventFilter
+    ) -> None:
         """Permanently detach a private listener, even on a failed unsubscribe or during a gap."""
         if self._closed:
             return
@@ -732,7 +737,11 @@ class _MapEventsManager(Generic[K, V], ABC):
                 identity = self._serializer._key_identity(target.frame)
                 groups = self._key_map
             else:
-                identity = self._serializer.serialize_control(target)
+                identity = (
+                    target.data
+                    if isinstance(target, _EncodedEventFilter)
+                    else self._serializer.serialize_control(target)
+                )
                 groups = self._filter_map
             group = groups.get(identity)
             if group is None or listener not in group.listeners:

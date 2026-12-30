@@ -700,8 +700,8 @@ class _ExtractorEventTransformer:
 
 @proxy("util.filter.MapEventTransformerFilter")
 class _EventProjection(Filter):
-    def __init__(self, predicate: Filter, extractor: ValueExtractor[Any, Any]) -> None:
-        self.filter: MapEventFilter[Any, Any] = MapEventFilter.from_filter(predicate)
+    def __init__(self, predicate: Filter, extractor: ValueExtractor[Any, Any], mask: int = MapEventFilter.ALL) -> None:
+        self.filter: MapEventFilter[Any, Any] = MapEventFilter(mask, predicate)
         self.transformer = _ExtractorEventTransformer(extractor)
 
 

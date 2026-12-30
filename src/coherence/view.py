@@ -22,6 +22,7 @@ from . import _pof
 from ._repair import RepairQuery, ViewCapacityError, _row_size, _value_frame, _ViewRow
 from .entry import MapEntry
 from .event import MapEvent, MapLifecycleEvent, _InternalListener, _MapEventsManager
+from .extractor import ValueExtractor
 from .filter import Filter
 from .view_changes import ViewChangeKind, ViewSubscription, _Notice
 
@@ -66,6 +67,7 @@ class _ViewBase(Generic[K, V]):
     """Shared subscription, recovery and atomic publication for read-only views."""
 
     _keys_only = False
+    _extractor: ValueExtractor[V, Any] | None = None
     _project: Callable[[V | None], object] | None = None
     _MAX_ATTEMPTS = 5
     _MAX_ROUNDS = 64
@@ -99,6 +101,7 @@ class _ViewBase(Generic[K, V]):
             reserve_pending=self._reserve,
             keys_only=self._keys_only,
             project=self._project,
+            extractor=self._extractor,
         )
         self._max_bytes = max_bytes
         self._max_pending_bytes = max_pending_bytes
@@ -583,9 +586,9 @@ class KeyView(_ViewBase[K, V]):
 
 
 class ProjectedView(_ViewBase[K, V], Generic[K, V, E]):
-    """A read-only result created by :meth:`NamedMap.projected_view`.
+    """A read-only result of :meth:`NamedMap.projected_view` or :meth:`NamedMap.extracted_view`.
 
-    The source predicate determines membership. Only the key and the local
+    The source predicate determines membership. Only the key and the
     projection are retained for each match, even when the projection is None.
     """
 
@@ -593,10 +596,13 @@ class ProjectedView(_ViewBase[K, V], Generic[K, V, E]):
         self,
         cache: NamedMap[K, V],
         predicate: Filter,
-        project: Callable[[V | None], E | Awaitable[E]],
+        project: Callable[[V | None], E | Awaitable[E]] | None,
+        *,
+        _extractor: ValueExtractor[V, E] | None = None,
         **options: Any,
     ) -> None:
-        if not callable(project):
+        self._extractor = _extractor
+        if _extractor is None and not callable(project):
             raise TypeError("A projected view requires a callable")
         self._project = project
         super().__init__(cache, predicate, **options)

@@ -313,6 +313,42 @@ adds no bytes. The pending limit covers dirty keys and staged projected
 rows. For server-side extraction of individual event values, see
 ``cache.listen_projected()``.
 
+Extracting on the server
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``cache.extracted_view(predicate, extractor)`` when the server can
+extract the required field. The predicate selects the original entries.
+The server sends the extracted result for each match. A null result
+still has a key. Use ``contains_key()`` to check membership.
+
+.. code-block:: python
+
+    active = Filters.equals("active", True)
+    async with await cache.extracted_view(active, "customer.name") as names:
+        if await names.contains_key("order-42"):
+            print(await names.get("order-42"))
+        async with await names.index() as index:
+            unnamed = await index.keys(None)
+
+Pass a property, property chain or identity extractor. Method calls,
+key extractors, binary POF paths and multi-extractors are unsupported
+as the projection. Use ``projected_view()`` for a Python callable.
+Both APIs return a read-only ``ProjectedView`` with the same local
+selection, change subscription, index and recovery behavior.
+
+Initial loads, verification and repairs use the same frozen extractor
+and source predicate. The view subscribes to lite departures and
+transformed arrivals and updates. A notification marks the key for
+a fresh extraction, even if the proxy sends an untransformed event.
+A delayed event cannot overwrite a newer result.
+
+Some v0 proxies can omit processor results without reporting a failure.
+On v0 each extraction first queries the matching keys, bounded by the
+entry and byte limits. The two queries share a deadline. If their keys
+disagree, including during a concurrent membership change, the view
+discards the staged result. Construction fails during initial loading.
+A live view withdraws the affected generation and attempts a fresh load.
+
 Selecting local rows
 ~~~~~~~~~~~~~~~~~~~~
 
