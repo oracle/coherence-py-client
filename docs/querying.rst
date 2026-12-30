@@ -180,8 +180,8 @@ The server orders the results. Older proxies without the
 can misorder rows, lose duplicate values or reject property comparisons.
 The client streams the rows as received.
 
-Read-only local views
----------------------
+Local continuous query views
+----------------------------
 
 For repeated reads of a complete filtered result, open a view on an existing
 cache. In this example the cache contains integer values serialized as JSON.
@@ -199,7 +199,7 @@ cache. In this example the cache contains integer values serialized as JSON.
             print(entry.key, entry.value)
 
 See :doc:`view-contracts` for the differences from Java and Extend and
-the boundaries of future view options.
+the limits of guarded writes.
 
 The view copies its predicate when it opens. The initial query, both event
 subscriptions and subsequent repairs use that same predicate. You can
@@ -244,6 +244,44 @@ query when you need the current backing result. ``contains_key`` distinguishes
 an absent entry from a stored ``None``. Values and snapshots are copied.
 A snapshot is a tuple of ``MapEntry`` objects so keys such as ``True`` and
 ``1`` can remain distinct.
+
+Guarded single-key writes
+~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``cache.writable_view(predicate)`` to opt into writes through a full
+view. The server checks the key and changes the entry in one atomic
+operation. An absent matching key can be inserted. Reads, snapshots and
+change subscriptions use the same eventually consistent image as
+``cache.view()``.
+
+.. code-block:: python
+
+    west = Filters.like(Extractors.key(), "west-%")
+    async with await cache.writable_view(west) as orders:
+        inserted_or_replaced = await orders.put("west-42", {"paid": False})
+        rejected = not await orders.put("east-42", {"paid": False})
+        removed = await orders.remove("west-42")
+
+The view freezes the predicate at creation. Use comparisons on
+``Extractors.key()``, key properties or key property chains, constant
+``always()`` or ``never()`` filters and logical combinations of these.
+Key-targeted POF paths require POF sessions and POF storage. Value
+predicates and ``present()`` are rejected before the view subscribes.
+A value change must preserve the key's eligibility. Ordinary views,
+keys-only views and both kinds of projection remain read-only.
+
+``put()`` returns ``True`` for an accepted insert or replacement, including
+a mapped ``None``. It returns ``False`` for a rejected key. ``remove()`` returns
+``True`` only for a matching, present entry. Neither operation consults the
+local snapshot to decide the outcome. A successful response can precede
+the corresponding local change.
+
+A lost or malformed reply raises an exception. Cancellation propagates to
+the caller. In either case a dispatched mutation may already have committed.
+The view withdraws the affected generation and reloads without replaying
+the write. Use ``await orders.wait_ready()`` before reading again. A reload
+shows current state, which may include later changes by another writer.
+Closing the view prevents new writes and leaves the backing cache open.
 
 Keys-only views
 ~~~~~~~~~~~~~~~

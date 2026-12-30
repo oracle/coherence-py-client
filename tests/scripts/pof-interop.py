@@ -66,6 +66,7 @@ from tests.view_indexes import view_indexes
 from tests.view_predicates import view_predicates
 from tests.view_recovery import periodic_and_session_close, view_recovery
 from tests.view_selection import view_selection
+from tests.writable_views import writable_views
 
 
 def account(balance: int) -> NewAccount:
@@ -721,6 +722,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(view_changes(session, writer, service))
                                 runner.run(view_indexes(session, writer, service))
                                 runner.run(view_selection(session, writer, service))
+                                runner.run(writable_views(session, writer, service))
                                 runner.run(view_predicates(session, writer, service))
                                 for near in (False, True):
                                     runner.run(overlap(session, writer, service, near, core))

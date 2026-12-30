@@ -14,6 +14,7 @@ NamedMap,add_index remove_index,Yes,Yes,Mapped extractor and optional comparator
 NamedMap,add_map_listener remove_map_listener on,Yes,Yes,Typed events or lifecycle callbacks. Lite values may be omitted.
 NamedMap,listen_projected,Yes,Yes,Full listener with server extraction on old and new values. Projection requires a materialized value extractor.
 NamedMap,view,Yes,Yes,Read-only CacheView with supported predicates
+NamedMap,writable_view,Yes,Yes,Full view with atomic put and remove for key-only predicates.
 NamedMap,key_view,Yes,Yes,Membership and key snapshots from filtered key queries and lite listeners.
 NamedMap,projected_view,Yes,Yes,Local projection of full source entries with session-encoded results.
 NamedMap,extracted_view,Yes,Yes,Server extraction of identity or properties. On v0 verify matching keys before publication.

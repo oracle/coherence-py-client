@@ -52,6 +52,7 @@ from .view import ProjectedView as ProjectedView
 from .view import ViewIndex as ViewIndex
 from .view import ViewMetrics as ViewMetrics
 from .view import ViewStatus as ViewStatus
+from .view import WritableView as WritableView
 from .view_changes import ViewChange as ViewChange
 from .view_changes import ViewChangeKind as ViewChangeKind
 from .view_changes import ViewSubscription as ViewSubscription

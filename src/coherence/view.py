@@ -2,7 +2,7 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Read-only, locally materialized results of a backing cache query."""
+"""Locally materialized results of a backing cache query."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from .entry import MapEntry
 from .event import MapEvent, MapLifecycleEvent, _InternalListener, _MapEventsManager
 from .extractor import ValueExtractor
 from .filter import Filter
+from .processor import Processors
 from .view_changes import ViewChangeKind, ViewSubscription, _Notice
 
 if TYPE_CHECKING:
@@ -471,8 +472,12 @@ class _ViewBase(Generic[K, V]):
             for attempt in range(self._MAX_ATTEMPTS):
                 if attempt:
                     await asyncio.sleep(0.1 * 2 ** (attempt - 1))
+                completed = self._resyncs
                 await self._attempt(True, deadline)
-                if self._status != ViewStatus.RECOVERING:
+                # A newly admitted write can fail as soon as wait_ready()
+                # wakes, before this worker resumes. A published generation
+                # ends this recovery even if the next one is already pending.
+                if self._resyncs != completed or self._status != ViewStatus.RECOVERING:
                     return
         raise ConnectionError(f"View recovery exhausted: {self._last_error}")
 
@@ -561,6 +566,51 @@ class CacheView(_ViewBase[K, V]):
         """Copy the entries, preserving distinct wire keys even when Python considers them equal."""
         self._require_ready()
         return deepcopy(tuple(entry for entry in self._image.values() if isinstance(entry, MapEntry)))
+
+
+class WritableView(CacheView[K, V]):
+    """A full view with atomic single-key writes, created by :meth:`NamedMap.writable_view`.
+
+    Only a confirmed server response can establish acceptance or rejection.
+    After a failed invocation the outcome may be unknown. The client recovers
+    the local image without repeating the write.
+    """
+
+    def __init__(self, cache: NamedMap[K, V], predicate: Filter, **options: Any):
+        super().__init__(cache, predicate, **options)
+        self._query.write_guard()  # Reject before subscribing or reading any entries.
+        self._source = cache
+
+    async def put(self, key: K, value: V | None) -> bool:
+        """Insert or replace an entry. Return False if the key fails the guard."""
+        return await self._write(key, value, remove=False)
+
+    async def remove(self, key: K) -> bool:
+        """Return True only for removal of a matching, present entry, including mapped null."""
+        return await self._write(key, None, remove=True)
+
+    async def _write(self, key: K, value: V | None, *, remove: bool) -> bool:
+        self._require_ready()
+        generation = self._generation
+        guard = self._query.write_guard(remove=remove)
+        update = Processors.conditional_remove(guard) if remove else Processors.conditional_put(guard, value)
+        # Both conditional mutations return null. Capture the decision first,
+        # under the same entry lock, without consulting the local image.
+        processor = Processors.nop().when(guard).and_then(update)
+        try:
+            result = await self._source.invoke(key, processor)
+            if (
+                type(result) is not list
+                or len(result) != 2
+                or result[1] is not None
+                or (result[0] is not True and result[0] is not None)
+            ):
+                raise ValueError("Invalid guarded write decision")
+            return result[0] is True
+        except (Exception, asyncio.CancelledError) as error:
+            if self._generation == generation:
+                self._retire(error if isinstance(error, Exception) else ConnectionError("View write cancelled"))
+            raise
 
 
 class KeyView(_ViewBase[K, V]):

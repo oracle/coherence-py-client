@@ -110,6 +110,20 @@ def _validate_predicate(node: f.Filter, memo: dict[int, object] | None = None, a
         raise ValueError(f"Unsupported view predicate: {type(node).__name__}")
 
 
+def _key_only(node: f.Filter) -> bool:
+    """Narrow an already validated view predicate to tests independent of entry state."""
+    if type(node) in (f.AlwaysFilter, f.NeverFilter):
+        return True
+    if type(node) is f.NotFilter:
+        return _key_only(node.filter)
+    if isinstance(node, f.ArrayFilter):
+        return all(_key_only(child) for child in node.filters)
+    if isinstance(node, f.ComparisonFilter):
+        extractor = node.extractor
+        return type(extractor) is KeyExtractor or (type(extractor) is PofExtractor and extractor.target == "key")
+    return False
+
+
 class ViewCapacityError(BufferError):
     """A view, local subscription or local index exceeded its capacity."""
 
@@ -179,6 +193,13 @@ class RepairQuery(Generic[K, V]):
             projection = f._EventProjection(self._predicate, self._processor.extractor, _UPSERT)
             return f._EncodedEventFilter(self._serializer.serialize_control(projection))
         return f.MapEventFilter(_ENTER if self._keys_only else _UPSERT, deepcopy(self._predicate))
+
+    def write_guard(self, *, remove: bool = False) -> f.Filter:
+        if not _key_only(self._predicate):
+            raise ValueError("A writable view requires a key-only predicate")
+        if self._serializer.serialize_control(self._predicate, query=True) != self._encoded:
+            raise ValueError("View predicate encoding changed")
+        return f.Filters.present().And(self._predicate) if remove else self._predicate
 
     def _identity(self, key: K) -> bytes:
         if key is None:
