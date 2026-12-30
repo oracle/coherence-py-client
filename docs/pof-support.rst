@@ -243,6 +243,9 @@ Result and control limits
   Entries and bulk processor results carry a key and value in ``MapEntry``.
   Query keys and values produce individual items. Use ``by_page=True`` for
   unfiltered traversal. A filter or comparator selects a query stream.
+* Both typed and encoded ``read_bundler()`` handles bypass near caches.
+  Each ``get()`` returns a detached ``ReadResult``. Its ``present`` flag
+  distinguishes an omitted entry from a stored null.
 * Direct encoded reads bypass the handle cache unless you configure
   ``NearCacheOptions(mode="invalidate", encoded=True, high_units=1000)``.
   In that mode only encoded reads use the front. A stored null is a ``PofFrame``

@@ -32,6 +32,7 @@ from typing import (
     no_type_check,
     overload,
 )
+from weakref import WeakSet
 
 # noinspection PyPackageRequirements
 import grpc
@@ -44,6 +45,7 @@ from ._messaging import Messaging
 from ._near import NearCache
 from ._pof_query import decode_record, record_mode
 from .aggregator import AverageAggregator, EntryAggregator, PriorityAggregator, SumAggregator
+from .bundle import ReadBundler
 from .cache_service_messages_v1_pb2 import MapEventMessage, NamedCacheResponse, ResponseType
 from .comparator import Comparator
 from .continuous import ContinuousAggregation
@@ -296,6 +298,12 @@ class NamedMap(abc.ABC, Generic[K, V]):
     """
 
     _events_manager: _MapEventsManager[K, V]
+
+    def read_bundler(self, *, max_size: int, delay_millis: int) -> ReadBundler[K, V]:
+        """Combine overlapping reads into remote GetAll calls, bypassing near caches."""
+        if not isinstance(self, _NearCacheClient):
+            raise OperationNotSupportedError("Bundled reads require a gRPC cache")
+        return ReadBundler(self, self._serializer, max_size, delay_millis)
 
     def encoded(self) -> EncodedCache[K]:
         """Access preframed values on a POF cache without changing the typed handle."""
@@ -1046,6 +1054,10 @@ class EncodedCache(Generic[K]):
         self._front: NearCache[K, PofFrame] | None = near if near is not None and near.options.encoded else None
         self._v0 = RequestFactory(cache.name, cache.session.scope, self._serializer)
 
+    def read_bundler(self, *, max_size: int, delay_millis: int) -> ReadBundler[K, PofFrame]:
+        """Bundle remote reads and return the original POF value frames."""
+        return ReadBundler(self._cache, self._serializer, max_size, delay_millis)
+
     def _v1(self, cache: NamedCacheClientV1[K, Any]) -> RequestFactoryV1:
         # Use the cache ID negotiated by the most recent successful restore.
         return RequestFactoryV1(
@@ -1159,6 +1171,7 @@ class _NearCacheClient(NamedCache[K, V]):
         self._near_cache: Optional[NearCache[K, V]] = (
             NearCache(self.name, near_options, codec) if near_options is not None else None
         )
+        self._bundlers: WeakSet[ReadBundler[K, Any]] = WeakSet()
         self._readers = _ReaderGroup()
         self._near_generation = 0
         self._near_cache_listener: Optional[MapListener[K, V]] = None
@@ -1171,7 +1184,9 @@ class _NearCacheClient(NamedCache[K, V]):
             self._near_generation += 1
             self._near_cache._invalidate()
 
-    def _stop_near_cache(self) -> None:
+    def _stop_readers(self) -> None:
+        for bundler in tuple(self._bundlers):
+            bundler._retire()
         for reader in tuple(self._readers.active):
             reader._retire()
         if self._near_cache is not None:
@@ -1232,14 +1247,14 @@ class _NearCacheClient(NamedCache[K, V]):
         # noinspection PyProtectedMember
         def on_destroyed(name: str) -> None:
             if name == cache_name and not this.destroyed:
-                this._stop_near_cache()
+                this._stop_readers()
                 this._events_manager._close()
                 this._destroyed = True
                 emitter.emit(MapLifecycleEvent.DESTROYED.value, name)
 
         def on_released(name: str) -> None:
             if name == cache_name and not this.released:
-                this._stop_near_cache()
+                this._stop_readers()
                 this._events_manager._close()
                 this._released = True
                 emitter.emit(MapLifecycleEvent.RELEASED.value, name)
@@ -1797,7 +1812,7 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
 
     async def release(self) -> None:
         if self.active:
-            self._stop_near_cache()
+            self._stop_readers()
             await self._stream_handler.close()
             self._internal_emitter.once(MapLifecycleEvent.RELEASED.value)
             self._internal_emitter.emit(MapLifecycleEvent.RELEASED.value, self.name)
@@ -2734,7 +2749,7 @@ class Session:
                     self._messaging.close()
                     for client in self._caches.values():
                         if isinstance(client, _NearCacheClient):
-                            client._stop_near_cache()
+                            client._stop_readers()
                     self._emitter.emit(SessionLifecycleEvent.CLOSED.value)
                     if self._watch_task is not asyncio.current_task():
                         self._watch_task.cancel()

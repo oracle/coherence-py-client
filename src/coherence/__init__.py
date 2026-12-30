@@ -13,6 +13,8 @@ from typing import Final
 # expose these symbols in top-level namespace
 from ._repair import ViewCapacityError as ViewCapacityError
 from .aggregator import Aggregators as Aggregators
+from .bundle import ReadBundler as ReadBundler
+from .bundle import ReadResult as ReadResult
 from .client import CacheOptions as CacheOptions
 from .client import EncodedCache as EncodedCache
 from .client import NamedCache as NamedCache
