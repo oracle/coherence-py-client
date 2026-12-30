@@ -33,6 +33,7 @@ from tests.conditional_expiry import conditional_expiry
 from tests.conformance import matrix
 from tests.conformance.overlap import overlap
 from tests.continuous import continuous
+from tests.empty_selection import empty_selection
 from tests.encoded_near import encoded_near
 from tests.event_metadata import event_metadata
 from tests.event_projection import event_projection
@@ -665,6 +666,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                         session = runner.run(connect(port, version, wire))
                         try:
                             for service in ("pof", "java"):
+                                runner.run(empty_selection(session, service))
                                 runner.run(extend_controls(session, observer, service))
                         finally:
                             runner.run(session.close())

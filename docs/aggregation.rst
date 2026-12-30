@@ -15,6 +15,13 @@ limited to a subset of the data using a query or a key set.  See the utility
 class `Aggregators <api_reference.html#aggregators>`_ for the aggregators
 supported out-of-the-box by this client.
 
+An explicit ``keys=set()`` selects no entries. Omit both keys and filter
+to aggregate the entire cache. Do not supply both. The server computes
+the empty result using the selected aggregator, so a count returns zero
+and a minimum returns ``None``. On v0 the client sends a never-matching
+filter for an empty set. On v1 it sends the explicit empty keys selector.
+Restrictions on aggregators that do not support key sets still apply.
+
 The following example demonstrates various aggregation operations against
 a `NamedMap`:
 

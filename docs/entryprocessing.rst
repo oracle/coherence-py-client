@@ -1,5 +1,5 @@
 ..
-   Copyright (c) 2022, 2023, Oracle and/or its affiliates.
+   Copyright (c) 2022, 2026, Oracle and/or its affiliates.
    Licensed under the Universal Permissive License v 1.0 as shown at
    https://oss.oracle.com/licenses/upl.
 
@@ -15,6 +15,22 @@ access to the entry it is processing for the duration of its execution.
 
 See the utility class `Processors <api_reference.html#processors>`_ for the
 entry processors supported out-of-the-box by this client.
+
+Selecting keys for a processor
+------------------------------
+
+Pass ``keys=set()`` to ``invoke_all`` to select no entries. After validating
+the arguments, the client returns an empty asynchronous iterator without
+dispatching a processor or invalidating near-cache entries. A nonempty
+key set can include absent keys. Supply either keys or a filter. Omitting
+both selects the entire cache.
+
+When migrating an older v0 client, check
+`issue 472 <https://github.com/oracle/coherence-py-client/issues/472>`_.
+On affected versions, skip the invocation yourself for an empty set.
+
+Examples
+--------
 
 The following example demonstrates various entry processing operations
 against a `NamedMap`:
