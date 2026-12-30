@@ -46,6 +46,7 @@ from ._pof_query import decode_record, record_mode
 from .aggregator import AverageAggregator, EntryAggregator, PriorityAggregator, SumAggregator
 from .cache_service_messages_v1_pb2 import MapEventMessage, NamedCacheResponse, ResponseType
 from .comparator import Comparator
+from .continuous import ContinuousAggregation
 from .entry import MapEntry
 from .event import (
     MapEvent,
@@ -307,6 +308,21 @@ class NamedMap(abc.ABC, Generic[K, V]):
             raise OperationNotSupportedError("Near readers require a gRPC cache")
         reader = NearReader(self, options, self._serializer, self._get_remote, self._get_all_remote)
         return await reader._start()
+
+    def continuous_aggregation(
+        self, aggregator: EntryAggregator[R], filter: Filter | None = None
+    ) -> ContinuousAggregation[R]:
+        """Freeze a server-maintained aggregate without registering it.
+
+        Supports count, min, max, sum, average and distinct with an optional
+        view predicate. Requires gRPC v1, CacheService protocol 2 and compatible
+        storage members. Call register(), query() and remove() explicitly.
+        """
+        if not isinstance(self, NamedCacheClientV1):
+            raise OperationNotSupportedError("Continuous aggregation requires gRPC v1")
+        if not self.active or self.session.closed:
+            raise RuntimeError("Cache released or session closed")
+        return ContinuousAggregation(self, aggregator, filter)
 
     async def listen_projected(
         self,
