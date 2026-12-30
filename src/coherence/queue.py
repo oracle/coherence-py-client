@@ -7,18 +7,28 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from enum import Enum
 from typing import TYPE_CHECKING, Generic, TypeVar, cast
 
 from google.protobuf.wrappers_pb2 import BoolValue, BytesValue, Int32Value
 
 from . import queue_service_messages_v1_pb2 as pb
-from ._messaging import Stream, timeout, unpack
+from ._messaging import LifecycleListeners, Stream, timeout, unpack
 from .common_messages_v1_pb2 import OptionalValue
 
 if TYPE_CHECKING:
     from .client import Session
 
 V = TypeVar("V")
+
+
+class QueueLifecycleEvent(Enum):
+    """Notifications for a single queue or deque handle."""
+
+    RELEASED = "queue_released"
+    DESTROYED = "queue_destroyed"
+    TRUNCATED = "queue_truncated"
 
 
 class NamedQueue(Generic[V]):
@@ -34,6 +44,7 @@ class NamedQueue(Generic[V]):
         self._name = name
         self._id = identifier
         self._kind = kind
+        self._listeners = LifecycleListeners(QueueLifecycleEvent, name)
         self._released = False
         self._destroyed = False
         self._destroying = False
@@ -67,13 +78,41 @@ class NamedQueue(Generic[V]):
         if not self.active:
             raise RuntimeError(f"Queue {self.name!r} is no longer active")
 
-    async def _offer(self, operation: str, value: V) -> bool:
+    def on(self, event: QueueLifecycleEvent, callback: Callable[[str], None]) -> None:
+        """Call a synchronous listener with the queue name when the event occurs."""
+        self._check()
+        self._listeners.on(event, callback)
+
+    def off(self, event: QueueLifecycleEvent, callback: Callable[[str], None]) -> None:
+        """Detach a listener. Already scheduled callbacks may still run."""
+        self._listeners.off(event, callback)
+
+    async def is_ready(self) -> bool:
+        """Ask the service whether this queue is ready to accept requests."""
+        self._check()
+        result = await self._stream.call("IsReady", self._id)
+        return bool(unpack(result.message, BoolValue()).value)
+
+    async def _offer(self, operation: str, value: V, ttl: int) -> int | None:
         self._check()
         if value is None:
             raise ValueError("Queues cannot contain None")
+        if type(ttl) is not int or not -1 <= ttl < 1 << 63:
+            raise ValueError("Expected a signed 64-bit millisecond TTL of -1 or greater")
+        if ttl and self._stream.server_version == "14.1.2.0.10":
+            from .client import OperationNotSupportedError
+
+            raise OperationNotSupportedError("Queue expiry is unavailable on 14.1.2.0.10")
         data = self._stream.session._serializer.serialize(value)
-        result = await self._stream.call(operation, self._id, BytesValue(value=data))
-        return bool(unpack(result.message, pb.QueueOfferResult()).succeeded)
+        if ttl:
+            result = await self._stream.call("Extended" + operation, self._id, pb.OfferRequest(value=data, ttl=ttl))
+        else:
+            result = await self._stream.call(operation, self._id, BytesValue(value=data))
+        reply = unpack(result.message, pb.QueueOfferResult())
+        # Java reserves Long.MIN_VALUE for an insertion that exceeded capacity.
+        if not reply.succeeded or reply.index == -(1 << 63):
+            return None
+        return int(reply.index)
 
     async def _read(self, operation: str) -> V | None:
         self._check()
@@ -86,9 +125,16 @@ class NamedQueue(Generic[V]):
             raise ValueError("Unexpected null queue element")
         return cast(V, value)
 
-    async def offer(self, value: V) -> bool:
+    async def append(self, value: V, *, ttl: int = 0) -> int | None:
+        """Return the signed tail insertion index, or None on rejection.
+
+        TTL is in milliseconds. Zero selects the queue default and -1 disables expiry.
+        """
+        return await self._offer("OfferTail", value, ttl)
+
+    async def offer(self, value: V, *, ttl: int = 0) -> bool:
         """Append a non-null element. Return False if the queue rejected it."""
-        return await self._offer("OfferTail", value)
+        return await self.append(value, ttl=ttl) is not None
 
     async def peek(self) -> V | None:
         """Read the head without removing it, or return None when empty."""
@@ -140,13 +186,17 @@ class NamedQueue(Generic[V]):
 class NamedDeque(NamedQueue[V]):
     """A double-ended queue. The inherited FIFO operations use the same data."""
 
-    async def offer_head(self, value: V) -> bool:
-        """Prepend a non-null element, returning whether it was accepted."""
-        return await self._offer("OfferHead", value)
+    async def prepend(self, value: V, *, ttl: int = 0) -> int | None:
+        """Return the signed head insertion index or None. TTL works as for append."""
+        return await self._offer("OfferHead", value, ttl)
 
-    async def offer_tail(self, value: V) -> bool:
+    async def offer_head(self, value: V, *, ttl: int = 0) -> bool:
+        """Prepend a non-null element, returning whether it was accepted."""
+        return await self.prepend(value, ttl=ttl) is not None
+
+    async def offer_tail(self, value: V, *, ttl: int = 0) -> bool:
         """Append an element, equivalent to offer."""
-        return await self.offer(value)
+        return await self.offer(value, ttl=ttl)
 
     async def peek_head(self) -> V | None:
         """Inspect the first element, equivalent to peek."""
@@ -202,6 +252,9 @@ class _Queues:
             del self._handles[handle.name]
             binding = self._bindings[handle._stream]
             binding.handles.pop(handle._id)
+            handle._listeners.emit(
+                QueueLifecycleEvent.DESTROYED if destroyed else QueueLifecycleEvent.RELEASED, final=True
+            )
             if destroyed:
                 binding.kinds.pop(handle.name, None)
             binding.drain_if_unused()
@@ -245,12 +298,14 @@ class _Bindings:
             self.drain_if_unused()
 
     def _event(self, event: pb.NamedQueueResponse) -> None:
+        handle = self.handles.get(event.queueId)
+        if event.type == pb.Truncated and handle is not None:
+            handle._listeners.emit(QueueLifecycleEvent.TRUNCATED)
         if event.type != pb.Destroyed:
             return
         # After a peer destroy the old proxy may keep returning the retired
         # ID. Never send another destroy or disturb the other names on it.
         self.retired.add(event.queueId)
-        handle = self.handles.get(event.queueId)
         if handle is not None:
             self.owner.retire(handle, destroyed=True)
         else:
@@ -264,5 +319,6 @@ class _Bindings:
         self.owner._bindings.pop(self.stream, None)
         for handle in self.handles.values():
             handle._released = True
+            handle._listeners.emit(QueueLifecycleEvent.RELEASED, final=True)
             del self.owner._handles[handle.name]
         self.handles.clear()

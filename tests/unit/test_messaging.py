@@ -10,8 +10,9 @@ from unittest.mock import AsyncMock, patch
 import grpc
 import pytest
 import pytest_asyncio
+from google.protobuf.wrappers_pb2 import BoolValue, BytesValue
 
-from coherence import NamedQueue, Options, Session, pof
+from coherence import NamedQueue, Options, QueueLifecycleEvent, Session, pof
 from coherence import queue_service_messages_v1_pb2 as queue
 from coherence import request_timeout
 from coherence._messaging import RemoteError, Stream, pack, unpack
@@ -443,3 +444,127 @@ async def test_pof_queue_payload_boundaries(session: Session) -> None:
     assert q.released and not wire.cancelled
     await session.close()
     assert wire.cancelled
+
+
+@pytest.mark.parametrize("index", [0, -1, (1 << 53) + 1, (1 << 63) - 1, -(1 << 63) + 1, -(1 << 63)])
+async def test_queue_position_and_boolean(session: Session, index: int) -> None:
+    wire = Wire()
+    q = await acquire_queue(session, wire)
+    rejected = index == -(1 << 63)
+    for insert in (q.append, q.offer):
+        pending = asyncio.create_task(insert("job", ttl=0))
+        frame = await wire.sent.get()
+        request = unpack(frame.message, queue.NamedQueueRequest())
+        assert request.queueId == 7 and request.type == queue.OfferTail
+        assert unpack(request.message, BytesValue()).value == session._serializer.serialize("job")
+        row = queue.QueueOfferResult(succeeded=True, index=index)
+        wire.respond(frame.id, message=pack(queue.NamedQueueResponse(queueId=7, message=pack(row))))
+        wire.respond(frame.id, complete=Complete())
+        result = await pending
+        if insert == q.offer:
+            assert result is (not rejected)
+        elif rejected:
+            assert result is None
+        else:
+            assert type(result) is int and result == index
+
+
+async def test_deque_expiry_and_rejection(session: Session) -> None:
+    wire = Wire()
+    with patch("coherence._messaging.ProxyServiceStub") as stub:
+        stub.return_value.subChannel.return_value = wire
+        opening = asyncio.create_task(session.get_deque("jobs"))
+        await wire.init()
+        frame = await wire.sent.get()
+        wire.result(frame.id)
+        wire.respond(frame.id, complete=Complete())
+        q = await opening
+    for insert, op, ttl in (
+        (q.prepend, queue.ExtendedOfferHead, -1),
+        (q.offer_head, queue.ExtendedOfferHead, 99),
+        (q.offer_tail, queue.ExtendedOfferTail, -1),
+        (q.append, queue.ExtendedOfferTail, (1 << 53) + 1),
+    ):
+        pending = asyncio.create_task(insert("job", ttl=ttl))
+        frame = await wire.sent.get()
+        request = unpack(frame.message, queue.NamedQueueRequest())
+        assert request.type == op and request.queueId == 7
+        row = unpack(request.message, queue.OfferRequest())
+        assert row.value == session._serializer.serialize("job") and row.ttl == ttl
+        denial = queue.QueueOfferResult(succeeded=False, index=17)
+        wire.respond(frame.id, message=pack(queue.NamedQueueResponse(queueId=7, message=pack(denial))))
+        wire.respond(frame.id, complete=Complete())
+        assert await pending is (None if insert in (q.append, q.prepend) else False)
+    pending = asyncio.create_task(q.prepend("job", ttl=1))
+    request_id = (await wire.sent.get()).id
+    success = queue.QueueOfferResult(succeeded=True, index=9)
+    wire.respond(request_id, message=pack(queue.NamedQueueResponse(queueId=7, message=pack(success))))
+    wire.respond(request_id, error=ErrorMessage(message="unsupported"))
+    with pytest.raises(RemoteError, match="unsupported"):
+        await pending
+    assert q.active and wire.sent.empty()
+
+
+async def test_offer_validation_and_readiness(session: Session) -> None:
+    wire = Wire()
+    with patch("coherence._messaging.ProxyServiceStub") as stub:
+        stub.return_value.subChannel.return_value = wire
+        opening = asyncio.create_task(session.get_queue("old"))
+        wire.respond((await wire.sent.get()).id, init=InitResponse(protocolVersion=1, version="14.1.2.0.10"))
+        frame = await wire.sent.get()
+        wire.result(frame.id)
+        wire.respond(frame.id, complete=Complete())
+        q = await opening
+    invalid: list[Any] = [None, False, True, -2, 1.5, 1 << 63]
+    for bad in invalid:
+        with pytest.raises(ValueError):
+            await q.offer("x", ttl=bad)
+    for ttl in (1, -1):
+        with pytest.raises(OperationNotSupportedError):
+            await q.append("x", ttl=ttl)
+    assert wire.sent.empty()
+    for ready in (False, True):
+        check = asyncio.create_task(q.is_ready())
+        frame = await wire.sent.get()
+        request = unpack(frame.message, queue.NamedQueueRequest())
+        assert request.type == queue.IsReady and request.queueId == 7 and not request.HasField("message")
+        wire.respond(frame.id, message=pack(queue.NamedQueueResponse(queueId=7, message=pack(BoolValue(value=ready)))))
+        wire.respond(frame.id, complete=Complete())
+        assert await check is ready and q.active
+
+
+@pytest.mark.parametrize("end", ["destroy", "lost", "release"])
+async def test_queue_local_lifecycle(session: Session, end: str) -> None:
+    wire = Wire()
+    q = await acquire_queue(session, wire)
+    events: list[tuple[str, str]] = []
+    for event in QueueLifecycleEvent:
+        q.on(event, lambda name, e=event: events.append((name, e.name)))
+    removed: list[str] = []
+    q.on(QueueLifecycleEvent.TRUNCATED, removed.append)
+    q.off(QueueLifecycleEvent.TRUNCATED, removed.append)
+    for identifier, kind in ((8, queue.Truncated), (7, queue.QueueEvent), (7, queue.Truncated)):
+        wire.respond(0, message=pack(queue.NamedQueueResponse(queueId=identifier, type=kind)))
+    while not events:
+        await asyncio.sleep(0)
+    assert q.active and events == [("jobs", "TRUNCATED")] and not removed
+    if end == "destroy":
+        task = asyncio.create_task(q.destroy())
+        request = await wire.sent.get()
+        wire.respond(0, message=pack(queue.NamedQueueResponse(queueId=7, type=queue.Destroyed)))
+        wire.respond(request.id, complete=Complete())
+        await task
+    elif end == "lost":
+        wire.incoming.put_nowait(grpc.aio.EOF)
+        while q.active:
+            await asyncio.sleep(0)
+    else:
+        await q.release()
+    await q.release()
+    await session.close()
+    await asyncio.sleep(0)
+    assert events[1:] == [("jobs", "DESTROYED" if end == "destroy" else "RELEASED")]
+    with pytest.raises(RuntimeError):
+        await q.is_ready()
+    with pytest.raises(RuntimeError):
+        q.on(QueueLifecycleEvent.RELEASED, removed.append)

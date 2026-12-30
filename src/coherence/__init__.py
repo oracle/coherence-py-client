@@ -39,6 +39,7 @@ from .processor import Processors as Processors
 from .query import QueryPager as QueryPager
 from .queue import NamedDeque as NamedDeque
 from .queue import NamedQueue as NamedQueue
+from .queue import QueueLifecycleEvent as QueueLifecycleEvent
 from .topic import CommitResult as CommitResult
 from .topic import CommitStatus as CommitStatus
 from .topic import NamedTopic as NamedTopic

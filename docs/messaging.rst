@@ -50,6 +50,51 @@ methods ``offer``, ``peek`` and ``poll`` append at the tail and read or remove
 at the head. Each operation is independent, so use a single poll to claim
 an item when consumers race.
 
+Insertion positions and expiry
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``append(value)`` on any queue or ``prepend(value)`` on a deque to get
+the signed 64-bit insertion index. Check for ``None`` to detect rejection.
+Zero and negative indexes can be valid. The existing ``offer``,
+``offer_head`` and ``offer_tail`` methods still return booleans.
+
+.. code-block:: python
+
+    if await jobs.is_ready():
+        index = await jobs.append("build", ttl=30_000)
+        if index is not None:
+            print("Inserted at", index)
+
+Each insertion method accepts a keyword-only ``ttl`` in whole milliseconds.
+Zero uses the default queue policy and the original offer request. A positive
+value expires this item, and -1 requests no expiry. Both nonzero forms
+require the extended offer operation. On a QueueService reporting
+``14.1.2.0.10`` they raise ``coherence.client.OperationNotSupportedError``
+locally. Other proxy errors propagate. The client never retries an expiring
+offer as a default offer. Readiness is a snapshot and cannot reserve space.
+
+Queue lifecycle
+~~~~~~~~~~~~~~~
+
+.. code-block:: python
+
+    from coherence import QueueLifecycleEvent
+
+    def destroyed(name: str) -> None:
+        print(name, "was destroyed")
+
+    jobs.on(QueueLifecycleEvent.DESTROYED, destroyed)
+    # To stop listening later
+    jobs.off(QueueLifecycleEvent.DESTROYED, destroyed)
+
+Listeners run on the event loop and receive the name. Use a short synchronous
+callback. Removing it leaves already scheduled calls intact. ``TRUNCATED``
+reports a proxy notification and leaves the queue usable. A call to
+``clear()`` does not generate a local truncation event. The handle emits one
+terminal notification, either ``DESTROYED`` for confirmed destruction or
+``RELEASED`` for local retirement, including stream loss. Register listeners
+again on a replacement handle.
+
 A session shares one active handle per name. ``release()`` retires that
 handle locally for all its users. ``clear()`` removes the contents and
 ``destroy()`` removes the queue for all clients. After destruction or a lost
@@ -201,9 +246,14 @@ cannot establish messaging support.
    * - 26.10
      - FIFO, deque, paged queue
      - Publish, receive, commit
-   * - 27.01-SNAPSHOT build 78
+   * - 27.01-SNAPSHOT builds 78 and 86
      - FIFO, deque, paged queue
      - Publish, receive, commit
+
+The insertion index, readiness and lifecycle checks cover all five release
+lines through build 86. Per-offer expiry was verified on the four lines
+from 15.1.1-0-6 onwards. The 14.1.2-0-10 checks verify local rejection and
+continued access to the original item.
 
 The probe opens a separate bidirectional ``ProxyService.subChannel`` for each
 service on a live v1 cache session's channel. Its first request names either
@@ -217,8 +267,8 @@ The `Go client at 83d7df8 <https://github.com/oracle/coherence-go-client/tree/83
 provides JSON queues, deques, publishers and subscribers over v1. A separate
 JSON check on build 78 exchanged items in both directions with that client
 for all three queue kinds and a single topic channel. The
-`JavaScript client at 6a5ce2f <https://github.com/oracle/coherence-js-client/tree/6a5ce2f16e058e55bfc37e1307b922878c5740a5/src>`_
-uses the v0 cache service and has no equivalent messaging API. There is no
+`JavaScript queue API <https://github.com/oracle/coherence-js-client/blob/7e4c2177cad75c876317baeb82d0e866664d1162/src/named-queue.ts>`_
+also exposes signed positions on successful insertion. There is no
 v0 messaging fallback. An unsupported service or format must fail explicitly.
 A POF session must never switch to JSON to obtain a handle.
 
