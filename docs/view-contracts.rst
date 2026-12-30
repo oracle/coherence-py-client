@@ -35,15 +35,20 @@ Java and Extend comparisons
 Java's ``MapViewBuilder`` and the C++ and .NET Extend ``ViewBuilder`` APIs
 offer key and value modes and a mapping extractor. Their continuous query
 caches can fetch values for keys on demand. Maintaining values enables
-local filtering and indexing. In Java, an index requested through a
-value-caching continuous query cache can also affect the backing cache.
+local filtering and indexing. In all three clients a continuous query
+cache can also forward an index request to the backing cache.
 Some configurations allow writes through an untransformed view. Python
 requires explicit opt-in through ``writable_view()`` for this case.
 A ``ProjectedView`` keeps the matching keys and results. Only a locally
-computed projection needs the original source values. Its ``index()`` method
-creates an index for one generation of the local image. Equality uses
-encoded bytes. Ordered ranges compare numeric values or strings and keep
-all tied keys. All view modes support local selection over a detached
+computed projection needs the original source values.
+
+Python's ``index()`` indexes the stored value or projection. Full-value
+views also support multiple independent property indexes with ``index_by()``.
+Each index is local to one generation. Equality uses encoded bytes.
+Ordered ranges compare numeric values or strings and break ties by
+serialized key bytes. See :ref:`local-projection-indexes`.
+
+All view modes support local selection over a detached
 snapshot. The optional local ordering function uses serialized key ties.
 A key view loads no values. Python can also restrict a subscription by
 serialized key or by a synchronous predicate over committed rows. Both

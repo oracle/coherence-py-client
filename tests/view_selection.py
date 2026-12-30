@@ -32,7 +32,9 @@ async def view_selection(session: Session, writer: Session, service: str) -> Non
         # Equal numeric ranks from two different POF types.
         return pof.Int64(2) if portable and n == 21 else number(n // 10)
 
-    async def compare(index: ViewIndex[Any, Any]) -> None:
+    async def compare(
+        index: ViewIndex[Any, Any], whole: ViewIndex[Any, Any], tens: ViewIndex[Any, Any], digits: ViewIndex[Any, Any]
+    ) -> None:
         remote = {frame(e.key): e.value async for e in await peer.entries(predicate)}
         expected = {k: project(v) for k, v in remote.items()}
         async with asyncio.timeout(6):
@@ -48,6 +50,17 @@ async def view_selection(session: Session, writer: Session, service: str) -> Non
         with ExitStack() as stack:
             for method in ("get", "keys", "entries", "_view_entries", "_view_key_frames", "add_index"):
                 stack.enter_context(patch.object(cache, method, side_effect=AssertionError(method)))
+            assert whole.resident_bytes == full.metrics.resident_bytes
+            assert [frame(k) for k in await whole.range_keys()] == sorted(remote, key=lambda k: (scalar(remote[k]), k))
+            for value in (number(20), number(30)):
+                assert sorted(map(frame, await whole.keys(value))) == sorted(k for k, v in remote.items() if v == value)
+            assert sorted(map(frame, await tens.keys(None))) == sorted(k for k, v in expected.items() if v is None)
+            assert sorted(map(frame, await digits.keys("0"))) == sorted(
+                k for k, v in remote.items() if scalar(v) % 10 == 0
+            )
+            assert [frame(k) for k in await digits.range_keys()] == sorted(
+                remote, key=lambda k: (scalar(remote[k]) % 10, k)
+            )
             selected = await full.select(lambda k, v: scalar(v) >= 20)
             assert {frame(e.key) for e in selected} == {k for k, v in remote.items() if scalar(v) >= 20}
             assert set(map(frame, await keys.select(lambda k: not isinstance(k, str)))) == {frame(first), frame(second)}
@@ -60,7 +73,9 @@ async def view_selection(session: Session, writer: Session, service: str) -> Non
             assert list(map(frame, by_key)) == sorted(remote)
             by_rank = await projected.select(lambda k, v: v is not None, order_by=lambda k, v: scalar(v))
             ranked = [k for k, value in expected.items() if value is not None]
-            assert [frame(e.key) for e in by_rank] == sorted(ranked, key=lambda k: (scalar(expected[k]), k))
+            order = sorted(ranked, key=lambda k: (scalar(expected[k]), k))
+            assert [frame(e.key) for e in by_rank] == order
+            assert [frame(k) for k in await tens.range_keys()] == order
             ordered = [frame(k) for k in await index.range_keys()]
             assert set(ordered) == {k for k, v in expected.items() if v is not None}
             assert [scalar(expected[k]) for k in ordered] == sorted(
@@ -85,8 +100,11 @@ async def view_selection(session: Session, writer: Session, service: str) -> Non
             await cache.key_view(predicate) as keys,
             await cache.projected_view(predicate, project) as projected,
             await projected.index() as index,
+            await full.index() as whole,
+            await full.index_by(project) as tens,
+            await full.index_by(lambda v: str(scalar(v) % 10)) as digits,
         ):
-            await compare(index)
+            await compare(index, whole, tens, digits)
             if portable:
                 assert await index.keys(pof.Int32(2)) == (first,)
                 assert await index.keys(pof.Int64(2)) == (second,)
@@ -112,18 +130,24 @@ async def view_selection(session: Session, writer: Session, service: str) -> Non
                 await peer.put(second, number(22))
                 update = await anext(exact)
                 assert frame(update.key) == frame(second) and update.new == number(22)
-                await compare(index)
+                await compare(index, whole, tens, digits)
             cache._events_manager._disconnect()
-            assert index.closed
+            assert all(idx.closed for idx in (index, whole, tens, digits))
             await peer.put("out", number(20))
             await cache._events_manager._reconnect()
             for view in (full, keys, projected):
                 await view.wait_ready()
-            async with await projected.index() as fresh:
-                assert fresh.generation > index.generation
-                await compare(fresh)
+            async with (
+                await projected.index() as fresh,
+                await full.index() as values,
+                await full.index_by(project) as scores,
+                await full.index_by(lambda v: str(scalar(v) % 10)) as ones,
+            ):
+                assert fresh.generation > index.generation and values.generation > whole.generation
+                await compare(fresh, values, scores, ones)
     finally:
         await cache.release()
         await peer.release()
+    print(f"verified source indexes on v{session._protocol_version} {session.format} to {service}")
     print(f"verified selected changes on v{session._protocol_version} {session.format} to {service}")
     print(f"verified view selection on v{session._protocol_version} {session.format} to {service}")
