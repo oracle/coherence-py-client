@@ -7,6 +7,7 @@ set -euo pipefail
 wheel=$(realpath "${1:?Path to the candidate wheel required}")
 fixtures=$(realpath "${2:?Path to grpc-client-tck/fixtures required}")
 classpath=$(realpath "${3:?Path to the CE classpath file required}")
+shift 3
 tests=$(cd "$(dirname "$0")/.." && pwd)
 cmp "$tests/fixtures/pof/manifest.json" "$fixtures/pof/manifest.json"
 
@@ -21,5 +22,5 @@ env/bin/python -I -m pip check
 # active Poetry environment, including an editable install of the checkout.
 mkdir tests
 touch tests/__init__.py
-cp "$tests"/{installed_wheel,empty_selection,aggregate_results,bulk_targets}.py tests/
-env/bin/python -E -s -m tests.installed_wheel "$wheel" "$fixtures" "$classpath"
+cp "$tests"/{installed_wheel,empty_reducers,empty_selection,aggregate_results,bulk_targets}.py tests/
+env/bin/python -E -s -m tests.installed_wheel "$wheel" "$fixtures" "$classpath" "$@"

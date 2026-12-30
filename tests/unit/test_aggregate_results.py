@@ -15,7 +15,9 @@ from google.protobuf.wrappers_pb2 import BytesValue
 from coherence import Aggregators as A
 from coherence import Extractors, pof
 from coherence._aggregate_result import aggregate_decoder
-from coherence.client import NamedCacheClient
+from coherence.aggregator import CompositeAggregator
+from coherence.client import NamedCacheClient, NamedCacheClientV1
+from coherence.extractor import MultiExtractor
 from coherence.serialization import JSONSerializer, PofSerializer, Serializer
 from tests.pof_types import Key, register_key
 from tests.unit.test_pof_controls import factories
@@ -170,3 +172,49 @@ def test_pof_scalar_keys_retain_their_identity() -> None:
     result = decode(codec, REDUCE, codec.serialize(expected), frames)
     assert result == expected
     assert codec.serialize_keys(result) == frames
+
+
+@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.asyncio
+async def test_empty_reducer_requires_successful_response(version: int) -> None:
+    """A service failure neither becomes an empty map nor triggers a second request."""
+    codec = JSONSerializer()
+    client = MagicMock(active=True)
+    client._serializer = codec
+    client._session._wait_for_ready = AsyncMock()
+    client._request_factory = factories(codec)[version]
+    failure = RuntimeError("remote serialization failure")
+    empty = b'\x15{"@class":"util.LiteMap","entries":[]}'
+    if version:
+        handler = client._stream_handler
+
+        async def reply(request: Any) -> None:
+            observer = handler.register_observer.call_args.args[0]
+            assert observer.id == request.id
+            observer._next(response(empty))
+            if send.await_count == 1:
+                observer._err(failure)
+            else:
+                observer._done()
+
+        send = handler.send_proxy_request = AsyncMock(side_effect=reply)
+        aggregate = NamedCacheClientV1.aggregate
+    else:
+        send = client._client_stub.aggregate = AsyncMock(side_effect=[failure, BytesValue(value=empty)])
+        aggregate = NamedCacheClient.aggregate
+    with pytest.raises(RuntimeError) as caught:
+        await aggregate(client, REDUCE, keys=set())
+    assert caught.value is failure
+    send.assert_awaited_once()
+    assert await aggregate(client, REDUCE, keys=set()) == {}
+    assert send.await_count == 2
+
+
+def test_empty_reducers_in_composite() -> None:
+    agent = CompositeAggregator([A.priority(REDUCE), A.reduce(MultiExtractor([IDENTITY, IDENTITY])), A.count()])
+    empty = b'{"@class":"util.LiteMap","entries":[]}'
+    start = b"\x15[" + empty + b","
+    assert decode(JSONSerializer(), agent, start + empty + b",0]", []) == [{}, {}, 0]
+    for bad in (b"null", b"{}", b'{"entries":null}', b'{"entries":[{"key":"unrequested"}]}'):
+        with pytest.raises(ValueError):
+            decode(JSONSerializer(), agent, start + bad + b",0]", [])
