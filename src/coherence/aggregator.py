@@ -12,7 +12,7 @@ from typing import Any, Dict, Generic, List, Optional, TypeVar, Union
 
 from typing_extensions import TypeAlias
 
-from ._pof import UnsupportedType
+from ._pof import Float64, Int64, UnsupportedType
 from ._priority import Schedule as Schedule
 from ._priority import Timeout as Timeout
 from .comparator import Comparator, InverseComparator, SafeComparator
@@ -104,6 +104,43 @@ class AbstractDoubleAggregator(EntryAggregator[Decimal]):
             :class:`coherence.extractor.UniversalExtractor` objects; must not be `None`
         """
         super().__init__(extractor_or_property)
+
+
+class _PrimitiveAggregator(EntryAggregator[R]):
+    """POF numeric operations without stock Java JSON aliases."""
+
+    def __init__(self, extractor_or_property: ExtractorExpression[T, E]):
+        if not isinstance(extractor_or_property, (str, ValueExtractor)):
+            raise TypeError("Expected an extractor or property name")
+        super().__init__(extractor_or_property)
+
+
+class LongSumAggregator(_PrimitiveAggregator[Int64]):
+    """Sum Java long values with signed 64-bit wraparound."""
+
+
+class LongMinAggregator(_PrimitiveAggregator[Int64]):
+    """Return the minimum after Java long conversion."""
+
+
+class LongMaxAggregator(_PrimitiveAggregator[Int64]):
+    """Return the maximum after Java long conversion."""
+
+
+class DoubleSumAggregator(_PrimitiveAggregator[Float64]):
+    """Sum Java double values."""
+
+
+class DoubleAverageAggregator(_PrimitiveAggregator[Float64]):
+    """Average Java double values."""
+
+
+class DoubleMinAggregator(_PrimitiveAggregator[Float64]):
+    """Return the minimum after Java double conversion."""
+
+
+class DoubleMaxAggregator(_PrimitiveAggregator[Float64]):
+    """Return the maximum after Java double conversion."""
 
 
 @proxy("aggregator.CompositeAggregator")
@@ -613,6 +650,41 @@ class Aggregators:
         :return: an aggregator that calculates a minimum of the numeric values extracted from a set of entries in a Map.
         """
         return MinAggregator(extractor_or_property)
+
+    @staticmethod
+    def long_sum(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Int64]:
+        """Sum Java long values with signed 64-bit wraparound. Requires POF. Returns ``Int64`` or ``None``."""
+        return LongSumAggregator(extractor_or_property)
+
+    @staticmethod
+    def long_min(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Int64]:
+        """Return the minimum after Java long conversion. Requires POF. Returns ``Int64`` or ``None``."""
+        return LongMinAggregator(extractor_or_property)
+
+    @staticmethod
+    def long_max(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Int64]:
+        """Return the maximum after Java long conversion. Requires POF. Returns ``Int64`` or ``None``."""
+        return LongMaxAggregator(extractor_or_property)
+
+    @staticmethod
+    def double_sum(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Float64]:
+        """Sum Java double values. Requires POF. Returns ``Float64`` or ``None``."""
+        return DoubleSumAggregator(extractor_or_property)
+
+    @staticmethod
+    def double_average(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Float64]:
+        """Average Java double values. Requires POF. Returns ``Float64`` or ``None``."""
+        return DoubleAverageAggregator(extractor_or_property)
+
+    @staticmethod
+    def double_min(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Float64]:
+        """Return the minimum after Java double conversion. Requires POF. Returns ``Float64`` or ``None``."""
+        return DoubleMinAggregator(extractor_or_property)
+
+    @staticmethod
+    def double_max(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Float64]:
+        """Return the maximum after Java double conversion. Requires POF. Returns ``Float64`` or ``None``."""
+        return DoubleMaxAggregator(extractor_or_property)
 
     @staticmethod
     def sum(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Decimal]:

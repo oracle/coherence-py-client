@@ -501,6 +501,7 @@ class JavaProxyPickler(jsonpickle.Pickler):
         return result
 
     def _flatten_obj(self, obj: Any) -> dict[str, str | dict[str, list[dict[str, Any]]]] | None:
+        from .aggregator import _PrimitiveAggregator
         from .extractor import PofExtractor, PofUpdater
         from .filter import InKeySetFilter, KeyAssociatedFilter, SemiLiteEventFilter
         from .processor import ConditionalPutAll, VersionedPutAll
@@ -512,7 +513,7 @@ class JavaProxyPickler(jsonpickle.Pickler):
             kind = type(obj.host_key)
             if kind not in (str, int, bool, float) and kind not in self._bindings.aliases:
                 raise TypeError("Expected a JSON scalar or registered key for KeyAssociatedFilter")
-        if isinstance(obj, (PofExtractor, PofUpdater)):
+        if isinstance(obj, (PofExtractor, PofUpdater, _PrimitiveAggregator)):
             raise TypeError(f"{type(obj).__name__} requires a POF session")
         if isinstance(obj, (ConditionalPutAll, VersionedPutAll, InKeySetFilter)):
             return self._bulk_control(obj)
