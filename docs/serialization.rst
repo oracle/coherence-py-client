@@ -162,7 +162,7 @@ container is empty.
 
 * Collections, sparse arrays and map declarations accept ``str``, ``bool``,
   ``Char``, ``Octet``, ``Binary``, ``Int16``, ``Int32``, ``Int64``, ``BigInteger``,
-  ``Float32`` and ``Float64``. Uniform user-type declarations are unsupported.
+  ``Float32`` and ``Float64``.
 * Uniform object arrays accept ``str``, ``Binary`` and ``BigInteger``. Java
   writes uniform boxed primitive arrays with the corresponding primitive
   array encoding. For example, an ``Integer[]`` written with the uniform
@@ -174,6 +174,34 @@ container is empty.
 * Uniform containers are values only. Choose POF storage when the wire
   declaration must survive. Conversion through Java storage can return
   ordinary lists, dictionaries and tagged arrays with the same contents.
+
+Uniform application records and decimals
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+Use ``pof.UniformRecord(type_id)`` or ``pof.UniformDecimal(bits)`` in a
+collection, object array, sparse array or either slot of a uniform map.
+
+.. code-block:: python
+
+    from coherence import pof
+
+    item = pof.UniformRecord(10012)
+    width = pof.UniformDecimal(128)
+    amount = pof.BigDecimal(125, 2, bits=128)
+    prices = pof.ObjectArray((amount,), element_type=width)
+    pending = pof.UniformMap(item, (), value_type=width)
+
+For typed reads and writes, register the exact application class for
+the declared ID (1000 or higher) in the session's ``PofContext``, even
+for an empty container such as ``pending``. Each element retains its own
+version and indexed properties. Record map keys can be unhashable.
+The codec rejects duplicate encoded record keys.
+
+A uniform decimal carries its width once in the header. Choose 32, 64 or
+128 bits and supply ``BigDecimal`` values of that width. For example, Java
+can use decimal128 for the entire array even when every coefficient fits
+in decimal32. Mismatched widths raise ``PofError``. Each amount keeps its
+own coefficient and scale, including trailing zeros.
 
 POF dates, times and intervals
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -247,7 +275,17 @@ logical byte array. Frames cannot be used as keys or JSON values.
 
 An unread trailing property in an evolvable record is validated using
 the same limits and preserved byte-for-byte. Its nested application types
-do not need to be registered.
+do not need to be registered. This includes uniform application records.
+An older reader can edit a known field while leaving a uniform container
+or Java ``RawQuad`` untouched. The unread fields and known fields share
+the same byte, item and nesting limits.
+
+A tagged ``RawQuad`` is an opaque 16-byte payload. ``PofFrame`` can carry
+it at the root or in an indexed property. Direct typed decoding raises
+``UnsupportedType``. Python does not convert the payload to a float,
+infer classes by Java reflection or make container elements individually
+addressable through a record property path. Use POF storage for byte-exact
+forwarding. Conversion to Java objects requires compatible server mappings.
 
 Reference-enabled record graphs
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
