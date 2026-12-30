@@ -256,10 +256,8 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         current: Callable[[], bool],
         fetch: Callable[[set[K]], Awaitable[AsyncIterator[MapEntry[K, V]]]],
     ) -> AsyncIterator[MapEntry[K, V]]:
-        frames = {self._codec._key_identity(frame): frame for frame in self._codec.serialize_keys(keys)}
+        frames = {self._codec._key_identity(frame): frame for frame in self._codec._read_keys(keys)}
         remaining = set(frames)
-        if len(remaining) != len(keys):
-            raise ValueError("Multiple cache keys have the same encoding")
         results: list[MapEntry[K, V]] = []
         while remaining:
             if not current() or self._global_writes:

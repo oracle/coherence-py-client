@@ -60,8 +60,23 @@ string escapes do not affect matching. Key routing preserves tagged
 numbers and every serialized field, including fields ignored by a Python
 class's equality method. A decoded key can lose that information, so
 do not reuse a decoded key for a write unless its encoding is reproducible.
-A near-cache bulk read rejects a row whose decoded key no longer matches
-its wire identity.
+
+JSON bulk requests
+~~~~~~~~~~~~~~~~~~
+
+If several Python objects encode the same key, ``get_all`` requests it once.
+Other bulk operations reject duplicate targets before dispatch. This
+includes ``put_all``, explicit key sets for ``invoke_all`` and ``aggregate``,
+``Filters.for_keys`` and the maps inside conditional and versioned bulk
+processors. Integer ``1`` and string ``"1"`` keep their types inside those maps.
+
+The client checks that bulk keys can be decoded and encoded again with
+the same JSON identity. Registered keys must also retain their public
+instance fields. A repeated key in a ``get_all`` or ``invoke_all``
+reply, or a key outside the explicit request, raises ``ValueError``.
+Missing rows are allowed. A direct stream can deliver valid rows before
+an error. Near readers wait for a complete, validated batch before
+admitting any of its rows. An error does not undo a server-side mutation.
 
 Use POF throughout when the same cache can contain both Java Integer and
 Long keys of equal value. A proxy can present both as the same JSON token.
