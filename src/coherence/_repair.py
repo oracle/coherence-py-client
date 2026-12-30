@@ -7,15 +7,24 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
+from contextlib import aclosing
 from copy import deepcopy
 from inspect import isawaitable
-from typing import TYPE_CHECKING, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 from . import _pof
 from . import filter as f
 from .entry import MapEntry
-from .extractor import ChainedExtractor, IdentityExtractor, KeyExtractor, PofExtractor, UniversalExtractor
+from .extractor import (
+    ChainedExtractor,
+    IdentityExtractor,
+    KeyExtractor,
+    PofExtractor,
+    UniversalExtractor,
+    ValueExtractor,
+)
+from .processor import ExtractorProcessor
 from .serialization import Serializer
 
 if TYPE_CHECKING:
@@ -136,6 +145,7 @@ class RepairQuery(Generic[K, V]):
         reserve_pending: Callable[[int], None] | None = None,
         keys_only: bool = False,
         project: Callable[[V | None], object] | None = None,
+        extractor: ValueExtractor[V, Any] | None = None,
     ) -> None:
         if max_entries < 1 or max_dirty_keys < 1:
             raise ValueError("View capacity must be positive")
@@ -151,6 +161,11 @@ class RepairQuery(Generic[K, V]):
         _validate_predicate(predicate, memo)
         self._predicate = deepcopy(predicate, memo)
         self._encoded = self._serializer.serialize_control(self._predicate, query=True)
+        self._processor: ExtractorProcessor[Any] | None = None
+        if extractor is not None:
+            _validate_value_extractor(extractor)
+            self._processor = ExtractorProcessor(deepcopy(extractor))
+            self._processor_bytes = self._serializer.serialize_control(self._processor)
 
     @property
     def remove_filter(self) -> f.MapEventFilter[K, V]:
@@ -158,8 +173,11 @@ class RepairQuery(Generic[K, V]):
         return f.MapEventFilter(_REMOVE, deepcopy(self._predicate))
 
     @property
-    def upsert_filter(self) -> f.MapEventFilter[K, V]:
+    def upsert_filter(self) -> f.MapEventFilter[K, V] | f._EncodedEventFilter:
         """Membership-only listeners can ignore updates that stay within the predicate."""
+        if self._processor is not None:
+            projection = f._EventProjection(self._predicate, self._processor.extractor, _UPSERT)
+            return f._EncodedEventFilter(self._serializer.serialize_control(projection))
         return f.MapEventFilter(_ENTER if self._keys_only else _UPSERT, deepcopy(self._predicate))
 
     def _identity(self, key: K) -> bytes:
@@ -198,6 +216,8 @@ class RepairQuery(Generic[K, V]):
                 yield pending[start : start + 256]
 
     async def _stage(self, entry: MapEntry[K, V] | None) -> _ViewRow[K, V]:
+        if self._processor is not None and entry is not None:
+            return self.projection_frame(entry.value)
         if self._project is None or entry is None:
             return entry
         result = self._project(entry.value)
@@ -214,6 +234,24 @@ class RepairQuery(Generic[K, V]):
         if type(decoded) is not type(result):
             raise TypeError("Projected value changed type during serialization")
         return frame
+
+    async def _companion_keys(self, predicate: f.Filter) -> set[bytes]:
+        # Some v0 proxies report a successful EOF after a failed InvokeAll.
+        # Bound even a full-scan fallback and compare before publishing any rows.
+        expected: set[bytes] = set()
+        remaining = self._max_bytes
+        async with aclosing(await self._cache._view_key_frames(predicate)) as keys:
+            async for wire in keys:
+                _, identity = self.event_key(wire)
+                if identity in expected:
+                    raise ValueError("Duplicate extraction key")
+                remaining -= len(identity)
+                if len(expected) >= self._max_entries or remaining < 0:
+                    raise ViewCapacityError("Extraction key capacity exceeded")
+                expected.add(identity)
+                if len(expected) % 64 == 0:
+                    await asyncio.sleep(0)
+        return expected
 
     async def read(self, keys: Iterable[K] | None = None) -> dict[bytes, _ViewRow[K, V]]:
         """Stage matches by serialized key. None requests a full scan, an empty batch does no I/O."""
@@ -244,11 +282,20 @@ class RepairQuery(Generic[K, V]):
 
             if loop.time() >= deadline:
                 raise TimeoutError
-            stream = (
-                await self._cache._view_key_frames(predicate)
-                if self._keys_only
-                else await self._cache._view_entries(filter=predicate)
-            )
+            expected = None
+            stream: AsyncIterator[bytes | MapEntry[K, V]]
+            if self._processor is not None:
+                if self._serializer.serialize_control(self._processor) != self._processor_bytes:
+                    raise ValueError("View extractor encoding changed")
+                if self._cache.session._protocol_version == 0:
+                    expected = await self._companion_keys(predicate)
+                    if loop.time() >= deadline:
+                        raise TimeoutError
+                stream = await self._cache._view_extract(self._processor, predicate)
+            elif self._keys_only:
+                stream = await self._cache._view_key_frames(predicate)
+            else:
+                stream = await self._cache._view_entries(filter=predicate)
             matches: dict[bytes, _ViewRow[K, V]] = {}
             try:
                 count = 0
@@ -265,6 +312,10 @@ class RepairQuery(Generic[K, V]):
                     else:
                         entry = row
                         frame = self._checked_identity(entry.key, entry._key_bytes)
+                    if expected is not None:
+                        if frame not in expected:
+                            raise ValueError("Unexpected or duplicate extraction row")
+                        expected.remove(frame)
                     if requested is not None and frame not in requested:
                         if restricted:
                             raise ValueError("Unexpected key in restricted query")
@@ -288,4 +339,6 @@ class RepairQuery(Generic[K, V]):
                     await close()
             if loop.time() >= deadline:
                 raise TimeoutError
+            if expected:
+                raise ValueError("Incomplete server extraction")
             return matches

@@ -61,14 +61,14 @@ from .event import (
     _MapEventsManagerV0,
     _MapEventsManagerV1,
 )
-from .extractor import ValueExtractor
+from .extractor import Extractors, ValueExtractor
 from .filter import Filter, KeyAssociatedFilter
 from .local_cache import CacheStats, NearCacheOptions
 from .messages_pb2 import PageRequest
 from .near import NearReader, _CacheMutation, _ReaderGroup
 from .nslookup import AsyncNSLookup
 from .pof import PofContext, PofFrame
-from .processor import EntryProcessor
+from .processor import EntryProcessor, ExtractorProcessor
 from .proxy_service_messages_v1_pb2 import ProxyRequest, ProxyResponse
 from .proxy_service_v1_pb2_grpc import ProxyServiceStub
 from .queue import NamedDeque, NamedQueue, _Queues
@@ -465,6 +465,43 @@ class NamedMap(abc.ABC, Generic[K, V]):
             verify_interval_seconds=verify_interval_seconds,
         )
         return await view._start()
+
+    async def extracted_view(
+        self,
+        predicate: Filter,
+        extractor: ValueExtractor[V, E] | str,
+        *,
+        max_entries: int = 10_000,
+        max_dirty_keys: int = 1_000,
+        max_bytes: int = 64 * 1024 * 1024,
+        max_pending_bytes: int = 8 * 1024 * 1024,
+        recovery_timeout_seconds: float = 30.0,
+        verify_interval_seconds: float = 0,
+    ) -> ProjectedView[K, V, E]:
+        """Maintain an identity, property or property chain extracted on the server.
+
+        Membership uses the original entry. A null extraction retains its key.
+        All scans and repairs extract on the server, including refresh after a gap.
+        """
+        if isinstance(extractor, str):
+            extractor = Extractors.extract(extractor)
+        view: ProjectedView[K, V, E] = ProjectedView(
+            self,
+            predicate,
+            None,
+            _extractor=extractor,
+            max_entries=max_entries,
+            max_dirty_keys=max_dirty_keys,
+            max_bytes=max_bytes,
+            max_pending_bytes=max_pending_bytes,
+            recovery_timeout_seconds=recovery_timeout_seconds,
+            verify_interval_seconds=verify_interval_seconds,
+        )
+        return await view._start()
+
+    async def _view_extract(self, processor: ExtractorProcessor[E], predicate: Filter) -> QueryIterator[MapEntry[K, E]]:
+        """Read-only processor stream. Do not purge near readers as a mutating invoke_all would."""
+        raise OperationNotSupportedError("Extracted views require a gRPC cache")
 
     async def _view_entries(self, filter: Filter) -> QueryIterator[MapEntry[K, V]]:
         """Keep the original value frames for exact comparisons and detached local changes."""
@@ -1462,6 +1499,11 @@ class NamedCacheClient(_NearCacheClient[K, V]):
             return _Stream(self._request_factory.serializer, stream, _scalar_producer)
 
     @_pre_call_cache
+    async def _view_extract(self, processor: ExtractorProcessor[E], predicate: Filter) -> QueryIterator[MapEntry[K, E]]:
+        request = self._request_factory.invoke_all_request(processor, filter=predicate, _view_query=True)
+        return _Stream(self._request_factory.serializer, self._client_stub.invokeAll(request), _processor_result)
+
+    @_pre_call_cache
     async def _view_entries(self, filter: Filter) -> QueryIterator[MapEntry[K, V]]:
         request = self._request_factory.entries_request(filter, None)
         return _Stream(self._request_factory.serializer, self._client_stub.entrySet(request), _view_entry_producer)
@@ -1817,6 +1859,14 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
             return dispatcher
 
     # gTODO
+    @_pre_call_cache
+    async def _view_extract(self, processor: ExtractorProcessor[E], predicate: Filter) -> QueryIterator[MapEntry[K, E]]:
+        dispatcher: StreamingDispatcher[MapEntry[K, E]] = self._request_factory.invoke_all_request(
+            processor, filter=predicate, _view_query=True
+        )
+        await dispatcher.dispatch(self._stream_handler)
+        return dispatcher
+
     @_pre_call_cache
     async def _view_entries(self, filter: Filter) -> QueryIterator[MapEntry[K, V]]:
         dispatcher: StreamingDispatcher[MapEntry[K, V]] = self._request_factory.entries_request(
@@ -2979,7 +3029,7 @@ async def _scalar_producer(serializer: Serializer, stream: grpc.Channel.unary_st
 
 async def _processor_result(serializer: Serializer, stream: grpc.Channel.unary_stream) -> MapEntry[K, V]:
     async for item in stream:
-        return MapEntry(serializer.deserialize_key(item.key), serializer.deserialize_result(item.value))
+        return MapEntry._from_result(serializer, item.key, item.value)
     raise StopAsyncIteration
 
 

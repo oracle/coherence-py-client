@@ -137,10 +137,7 @@ class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
         if not response.message.Unpack(binary_key_value):
             raise ValueError("Expected BinaryKeyAndValue for entry")
         if self._control_result:
-            return MapEntry(
-                self.serializer.deserialize_key(binary_key_value.key),
-                self.serializer.deserialize_result(binary_key_value.value),
-            )
+            return MapEntry._from_result(self.serializer, binary_key_value.key, binary_key_value.value)
         return MapEntry._from_wire(
             self.serializer, binary_key_value.key, binary_key_value.value, retain_value=self._retain_value
         )
@@ -522,10 +519,11 @@ def _listener_filter(serializer: Serializer, target: Filter | _EncodedEventFilte
     return serializer.serialize_control(target)
 
 
-def _execution_filter(serializer: Serializer, predicate: Filter) -> bytes:
+def _execution_filter(serializer: Serializer, predicate: Filter, *, view_query: bool = False) -> bytes:
     if isinstance(predicate, _EVENT_SELECTORS):
         raise ValueError("Event selector requires a standalone listener")
-    return serializer.serialize_control(predicate)
+    # Only an internal, read-only extraction can carry a view's InKeySetFilter.
+    return serializer.serialize_control(predicate, query=view_query)
 
 
 class RequestFactory:
@@ -697,7 +695,12 @@ class RequestFactory:
         return r
 
     def invoke_all_request(
-        self, processor: EntryProcessor[R], keys: Optional[set[K]] = None, filter: Optional[Filter] = None
+        self,
+        processor: EntryProcessor[R],
+        keys: Optional[set[K]] = None,
+        filter: Optional[Filter] = None,
+        *,
+        _view_query: bool = False,
     ) -> InvokeAllRequest:
         if keys is not None and filter is not None:
             raise ValueError(_KEYS_FILTERS_EXCLUSIVE)
@@ -712,7 +715,7 @@ class RequestFactory:
         if keys is not None:
             r.keys.extend(self._serializer.serialize_keys(keys))
         elif filter is not None:
-            r.filter = _execution_filter(self._serializer, filter)
+            r.filter = _execution_filter(self._serializer, filter, view_query=_view_query)
 
         return r
 
@@ -1183,7 +1186,12 @@ class RequestFactoryV1:
         )
 
     def invoke_all_request(
-        self, processor: EntryProcessor[R], keys: Optional[set[K]] = None, filter: Optional[Filter] = None
+        self,
+        processor: EntryProcessor[R],
+        keys: Optional[set[K]] = None,
+        filter: Optional[Filter] = None,
+        *,
+        _view_query: bool = False,
     ) -> StreamingDispatcher[MapEntry[K, R]]:
         if keys is not None and filter is not None:
             raise ValueError(_KEYS_FILTERS_EXCLUSIVE)
@@ -1201,7 +1209,7 @@ class RequestFactoryV1:
             cache_request = ExecuteRequest(
                 agent=self._serializer.serialize_control(processor),
                 keys=KeysOrFilter(
-                    filter=_execution_filter(self._serializer, filter),
+                    filter=_execution_filter(self._serializer, filter, view_query=_view_query),
                 ),
             )
         else:

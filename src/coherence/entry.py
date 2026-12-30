@@ -33,6 +33,14 @@ class MapEntry(Generic[K, V]):
                 entry._value_bytes = value
         return entry
 
+    @classmethod
+    def _from_result(cls, serializer: Serializer, key: bytes, value: bytes) -> MapEntry[K, V]:
+        # The presence of a processor row establishes membership even when
+        # Java storage omits the payload for an extracted null.
+        entry = cls(serializer.deserialize_key(key), serializer.deserialize_result(value))
+        entry._key_bytes = key
+        return entry
+
     def __init__(self, key: K, value: V):
         self._key = key
         self._value = value
