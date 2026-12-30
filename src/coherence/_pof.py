@@ -17,7 +17,7 @@ import math
 import struct
 from dataclasses import dataclass, field
 from decimal import Decimal
-from typing import ClassVar, Iterable, Iterator, Literal, Self, Sequence
+from typing import ClassVar, Container, Iterable, Iterator, Literal, Self, Sequence
 
 _MARKER = b"\x15"
 _MAX_INDEX = 0x7FFFFFFE  # Java reserves Integer.MAX_VALUE for the end of a record.
@@ -27,7 +27,7 @@ _MAX_DEPTH = 64
 
 # com.tangosol.io.pof.PofConstants
 _INT16, _INT32, _INT64, _INT128 = -1, -2, -3, -4
-_FLOAT32, _FLOAT64 = -5, -6
+_FLOAT32, _FLOAT64, _FLOAT128 = -5, -6, -7
 _DECIMALS = {-8: (32, 7, 96), -9: (64, 16, 384), -10: (128, 34, 6144)}  # bits, precision, maximum scale
 _BOOLEAN, _OCTET, _BINARY, _CHAR, _STRING = -11, -12, -13, -14, -15
 _DATE, _YEAR_MONTH_INTERVAL, _TIME, _TIME_INTERVAL, _DATETIME, _DAY_TIME_INTERVAL = -16, -17, -18, -19, -20, -21
@@ -136,14 +136,43 @@ class BigDecimal:
 
 
 @dataclass(frozen=True, slots=True)
+class UniformDecimal:
+    """Fixed POF decimal width shared by every BigDecimal in a uniform slot."""
+
+    bits: int
+
+    def __post_init__(self) -> None:
+        if type(self.bits) is not int or self.bits not in (32, 64, 128):
+            raise PofError("Expected decimal width 32, 64 or 128")
+
+
+@dataclass(frozen=True, slots=True)
+class UniformRecord:
+    """A uniform application record declaration. Typed access requires a PofContext binding."""
+
+    type_id: int
+
+    def __post_init__(self) -> None:
+        if type(self.type_id) is not int or not 1000 <= self.type_id < 2**31:
+            raise UnsupportedType("Expected a POF application type ID from 1000 to 2147483647")
+
+
+_ElementType = type | UniformDecimal | UniformRecord
+
+
+@dataclass(frozen=True, slots=True)
 class ObjectArray:
     """Java Object[]. An optional element type selects uniform object encoding."""
 
     values: tuple[object, ...]
-    element_type: type | None = None
+    element_type: _ElementType | None = None
 
     def __post_init__(self) -> None:
-        if self.element_type is not None and self.element_type not in _OBJECT_ELEMENTS:
+        if (
+            self.element_type is not None
+            and self.element_type not in _OBJECT_ELEMENTS
+            and not isinstance(self.element_type, (UniformDecimal, UniformRecord))
+        ):
             raise UnsupportedType("Use a primitive array for primitive element types")
         if type(self.values) is not tuple:
             raise PofError("Expected a tuple of array elements")
@@ -157,7 +186,7 @@ class SparseArray:
 
     length: int
     entries: tuple[tuple[int, object], ...]
-    element_type: type | None = None
+    element_type: _ElementType | None = None
 
     def __post_init__(self) -> None:
         if type(self.length) is not int or self.length < 0 or type(self.entries) is not tuple:
@@ -237,7 +266,15 @@ _ELEMENT_TYPES = {tag: kind for kind, tag in _SCALARS.items()}
 _OBJECT_ELEMENTS = (str, Binary, BigInteger)
 
 
-def _element_tag(kind: type) -> int:
+def _decimal_tag(bits: int | None) -> int:
+    return next(tag for tag, (width, _, _) in _DECIMALS.items() if width == bits)
+
+
+def _element_tag(kind: _ElementType) -> int:
+    if isinstance(kind, UniformRecord):
+        return kind.type_id
+    if isinstance(kind, UniformDecimal):
+        return _decimal_tag(kind.bits)
     if type(kind) is not type or kind not in _SCALARS:
         raise UnsupportedType("Unsupported uniform POF element type")
     return _SCALARS[kind]
@@ -247,7 +284,7 @@ def _element_tag(kind: type) -> int:
 class UniformCollection:
     """POF collection with one shared type and no null elements."""
 
-    element_type: type
+    element_type: _ElementType
     values: tuple[object, ...]
 
     def __post_init__(self) -> None:
@@ -262,9 +299,9 @@ class UniformCollection:
 class UniformMap:
     """Ordered pairs with a shared key type and optionally a shared value type."""
 
-    key_type: type
+    key_type: _ElementType
     entries: tuple[tuple[object, object], ...]
-    value_type: type | None = None
+    value_type: _ElementType | None = None
 
     def __post_init__(self) -> None:
         _element_tag(self.key_type)
@@ -276,7 +313,13 @@ class UniformMap:
             raise LimitError("POF value limit exceeded")
         seen = set()
         for entry in self.entries:
-            if type(entry) is not tuple or len(entry) != 2 or type(entry[0]) is not self.key_type:
+            if type(entry) is not tuple or len(entry) != 2:
+                raise PofError("Expected map key and value pairs")
+            # Application keys need the active binding. Check duplicates by
+            # encoded bytes at the codec boundary, never by record equality.
+            if isinstance(self.key_type, UniformRecord):
+                continue
+            if type(entry[0]) is not (BigDecimal if isinstance(self.key_type, UniformDecimal) else self.key_type):
                 raise PofError("Expected pairs with the declared key type")
             if entry[0] in seen:
                 raise PofError("Duplicate map key")
@@ -516,6 +559,14 @@ class Compact:
 
 
 class _Budget:
+    # Typed codecs supply the context snapshot. Structural reads need no
+    # bindings and can skip any application record without calling user code.
+    _uniform_ids: Container[int] = ()
+
+    def _check_uniform_id(self, type_id: int) -> None:
+        if type_id not in self._uniform_ids:
+            raise UnsupportedType(f"Unregistered uniform POF type ID {type_id}")
+
     def __init__(self) -> None:
         self.remaining = _MAX_VALUES
 
@@ -523,6 +574,12 @@ class _Budget:
         if depth > _MAX_DEPTH or count > self.remaining:
             raise LimitError("POF depth or value limit exceeded")
         self.remaining -= count
+
+
+def _check_record_key(seen: set[bytes], key: bytes) -> None:
+    if key in seen:
+        raise PofError("Duplicate uniform record map key")
+    seen.add(key)
 
 
 class _Writer(_Budget):
@@ -668,9 +725,25 @@ class _Writer(_Budget):
         else:
             raise UnsupportedType("Unsupported scalar type")
 
-    def _element(self, item: object, kind: type | None, depth: int) -> None:
+    def _declaration(self, kind: _ElementType) -> None:
+        if isinstance(kind, UniformRecord):
+            self._check_uniform_id(kind.type_id)
+        self.packed(_element_tag(kind))
+
+    def _uniform_record(self, item: object, type_id: int, depth: int) -> None:
+        raise UnsupportedType(f"Unregistered uniform POF type ID {type_id}")
+
+    def _element(self, item: object, kind: _ElementType | None, depth: int) -> None:
         if kind is None:
             self.write(item, depth)
+        elif isinstance(kind, UniformRecord):
+            self._uniform_record(item, kind.type_id, depth)
+        elif isinstance(kind, UniformDecimal):
+            if type(item) is not BigDecimal or item.bits != kind.bits:
+                raise PofError(f"Expected a non-null decimal{kind.bits} value")
+            self.consume(depth)
+            self.packed(item.unscaled, 128)
+            self.packed(item.scale)
         else:
             if type(item) is not kind:
                 raise PofError("Expected a non-null value of the declared uniform type")
@@ -691,7 +764,7 @@ class _Writer(_Budget):
         elif isinstance(value, _Temporal):
             self._temporal(value)
         elif isinstance(value, BigDecimal):
-            self.packed(next(tag for tag, (bits, _, _) in _DECIMALS.items() if bits == value.bits))
+            self.packed(_decimal_tag(value.bits))
             self.packed(value.unscaled, 128)
             self.packed(value.scale)
         elif isinstance(value, bytes):
@@ -710,7 +783,7 @@ class _Writer(_Budget):
         elif isinstance(value, SparseArray):
             self.packed(_SPARSE_ARRAY if value.element_type is None else _UNIFORM_SPARSE_ARRAY)
             if value.element_type is not None:
-                self.packed(_element_tag(value.element_type))
+                self._declaration(value.element_type)
             self.packed(value.length)
             # Each present element is charged by write. Charge the holes here.
             self.consume(depth + 1, value.length - len(value.entries))
@@ -720,18 +793,22 @@ class _Writer(_Budget):
             self.packed(-1)
         elif isinstance(value, (UniformCollection, ObjectArray)) and value.element_type is not None:
             self.packed(_UNIFORM_ARRAY if isinstance(value, ObjectArray) else _UNIFORM_COLLECTION)
-            self.packed(_element_tag(value.element_type))
+            self._declaration(value.element_type)
             self.packed(len(value.values))
             for item in value.values:
                 self._element(item, value.element_type, depth + 1)
         elif isinstance(value, UniformMap):
             self.packed(_UNIFORM_KEYS_MAP if value.value_type is None else _UNIFORM_MAP)
-            self.packed(_element_tag(value.key_type))
+            self._declaration(value.key_type)
             if value.value_type is not None:
-                self.packed(_element_tag(value.value_type))
+                self._declaration(value.value_type)
             self.packed(len(value.entries))
+            seen: set[bytes] = set()
             for key, item in value.entries:
+                start = len(self.data)
                 self._element(key, value.key_type, depth + 1)
+                if isinstance(value.key_type, UniformRecord):
+                    _check_record_key(seen, bytes(self.data[start:]))
                 self._element(item, value.value_type, depth + 1)
         elif isinstance(value, (list, ObjectArray)):
             self.packed(_ARRAY if isinstance(value, ObjectArray) else _COLLECTION)
@@ -858,7 +935,9 @@ class _Reader(_Budget):
         if tag == _ARRAY:
             return ObjectArray(tuple(self.read(depth + 1) for _ in range(self.count())))
         if tag in (_SPARSE_ARRAY, _UNIFORM_SPARSE_ARRAY):
-            return self._sparse_array(depth, self._element_type() if tag == _UNIFORM_SPARSE_ARRAY else None)
+            return self._sparse_array(
+                depth, self._element_type(self.packed()) if tag == _UNIFORM_SPARSE_ARRAY else None
+            )
         if tag == _DATE:
             return self._date()
         if tag == _TIME:
@@ -887,18 +966,24 @@ class _Reader(_Budget):
         if tag == _UNIFORM_ARRAY:
             return self.read_uniform_array(self.packed(), depth)
         if tag == _UNIFORM_COLLECTION:
-            kind = self._element_type()
+            kind = self._element_type(self.packed())
             return UniformCollection(kind, self._elements(kind, depth))
         if tag == _COLLECTION:
             return [self.read(depth + 1) for _ in range(self.count())]
         if tag in (_UNIFORM_KEYS_MAP, _UNIFORM_MAP):
-            key_type = self._element_type()
-            value_type = self._element_type() if tag == _UNIFORM_MAP else None
+            key_type = self._element_type(self.packed())
+            value_type = self._element_type(self.packed()) if tag == _UNIFORM_MAP else None
             entries = []
+            seen: set[bytes] = set()
+            key_tag = _element_tag(key_type)
+            value_tag = _element_tag(value_type) if value_type is not None else None
             for _ in range(self.count(2)):
                 self.consume(depth + 1, 2)
-                k = self.read_value(_SCALARS[key_type], depth + 1)
-                v = self.read_value(self.packed() if value_type is None else _SCALARS[value_type], depth + 1)
+                start = self.pos
+                k = self.read_value(key_tag, depth + 1)
+                if isinstance(key_type, UniformRecord):
+                    _check_record_key(seen, self.data[start : self.pos])
+                v = self.read_value(self.packed() if value_tag is None else value_tag, depth + 1)
                 entries.append((k, v))
             return UniformMap(key_type, tuple(entries), value_type)
         if tag == _MAP:
@@ -959,21 +1044,26 @@ class _Reader(_Budget):
         except UnicodeDecodeError as error:
             raise PofError("Invalid POF character") from error
 
-    def _element_type(self) -> type:
-        tag = self.packed()
+    def _element_type(self, tag: int) -> _ElementType:
+        if tag >= 1000:
+            self._check_uniform_id(tag)
+            return UniformRecord(tag)
+        if tag in _DECIMALS:
+            return UniformDecimal(_DECIMALS[tag][0])
         if tag not in _ELEMENT_TYPES:
             raise UnsupportedType(f"Unsupported uniform element type {tag}")
         return _ELEMENT_TYPES[tag]
 
-    def _elements(self, kind: type, depth: int) -> tuple[object, ...]:
+    def _elements(self, kind: _ElementType, depth: int) -> tuple[object, ...]:
         count = self.count()
         self.consume(depth + 1, count)
-        return tuple(self.read_value(_SCALARS[kind], depth + 1) for _ in range(count))
+        tag = _element_tag(kind)
+        return tuple(self.read_value(tag, depth + 1) for _ in range(count))
 
     def read_uniform_array(self, element_type: int, depth: int) -> object:
-        if element_type in (_STRING, _INT128, _BINARY):
-            kind = _ELEMENT_TYPES[element_type]
-            return ObjectArray(self._elements(kind, depth), kind)
+        if element_type in (_STRING, _INT128, _BINARY) or element_type in _DECIMALS or element_type >= 1000:
+            declaration = self._element_type(element_type)
+            return ObjectArray(self._elements(declaration, depth), declaration)
         if element_type == _OCTET:
             return self.take(self.packed())
         count = self.count()
@@ -1032,7 +1122,7 @@ class _Reader(_Budget):
             yield index, start
             previous = index
 
-    def _sparse_array(self, depth: int, kind: type | None) -> object:
+    def _sparse_array(self, depth: int, kind: _ElementType | None) -> object:
         length = self.packed()
         if length < 0:
             raise PofError("Negative sparse array length")
@@ -1042,7 +1132,7 @@ class _Reader(_Budget):
             if index >= length:
                 raise PofError("Sparse array index outside declared length")
             # The element itself was charged above. Its children still consume budget.
-            element_tag = self.packed() if kind is None else _SCALARS[kind]
+            element_tag = self.packed() if kind is None else _element_tag(kind)
             entries.append((index, self.read_value(element_tag, depth + 1)))
         return SparseArray(length, tuple(entries), kind)
 
@@ -1064,6 +1154,15 @@ def _property_path(path: int | Sequence[int]) -> tuple[int, ...]:
 
 class _FrameReader(_Reader):
     """Structural reads never resolve classes or retain application objects."""
+
+    _uniform_ids = range(1000, 2**31)
+
+    def read_value(self, tag: int, depth: int) -> object:
+        if tag == _FLOAT128:
+            # Preserve all 128 bits, even non-finite encodings. No conversion
+            # to a Python floating point value is exact for every RawQuad.
+            return _FLOAT128, self.take(16)
+        return super().read_value(tag, depth)
 
     def locate(self, indexes: tuple[int, ...]) -> tuple[int, int, int]:
         """Return index, value and end offsets in an already validated frame.
@@ -1096,7 +1195,7 @@ class _FrameReader(_Reader):
                 return start, index == wanted
             self.read(depth + 1)
 
-    def _sparse_array(self, depth: int, kind: type | None) -> object:
+    def _sparse_array(self, depth: int, kind: _ElementType | None) -> object:
         # Opaque sparse keys may contain unhashable values.
         start = self.pos
         super()._sparse_array(depth, kind)

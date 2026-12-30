@@ -45,6 +45,8 @@ from ._pof import UserType as UserType
 from ._pof import YearMonthInterval as YearMonthInterval
 from ._pof_graph import GraphRecord as GraphRecord
 
+UniformDecimal = _pof.UniformDecimal
+UniformRecord = _pof.UniformRecord
 ZoneOffset = _pof.ZoneOffset
 
 T = TypeVar("T")
@@ -534,6 +536,7 @@ class _ObjectReader(_ValueReader):
     def __init__(self, context: PofContext, data: bytes):
         super().__init__(data, framed=True)
         self._context = context
+        self._uniform_ids = context._by_id
 
     def read_record(self, type_id: int, version: int, depth: int) -> object:
         if type_id in _VECTOR_IDS:
@@ -649,6 +652,7 @@ class _ObjectWriter(_ValueWriter):
     def __init__(self, context: PofContext):
         super().__init__()
         self._context = context
+        self._uniform_ids = context._by_id
 
     def write(self, value: object, depth: int = 0) -> None:
         item = self._context._by_class.get(type(value))
@@ -660,6 +664,17 @@ class _ObjectWriter(_ValueWriter):
             super().write(value, depth)
             return
         self.consume(depth)
+        self.packed(item.type_id)
+        self._record_body(item, value, depth)
+
+    def _uniform_record(self, item: object, type_id: int, depth: int) -> None:
+        registration = self._context._by_id[type_id]
+        if type(item) is not registration.cls:
+            raise PofError(f"Expected uniform POF type {type_id} ({registration.cls.__name__})")
+        self.consume(depth)
+        self._record_body(registration, item, depth)
+
+    def _record_body(self, item: _Registration, value: object, depth: int) -> None:
         state: _State | None = getattr(value, "_pof_state", None) if isinstance(value, Evolvable) else None
         if state is not None and state.registration is not item:
             raise PofError("Cannot move an evolvable object to a different registration")
@@ -671,14 +686,12 @@ class _ObjectWriter(_ValueWriter):
         item.write(writer, value)
         if state is not None and tuple(writer._schema) != state.schema:
             raise PofError("Writing different property indexes or types would lose data")
-        self.packed(item.type_id)
         self.packed(max(item.version, state.version) if state else item.version)
         self._properties(writer, state.remainder if state else b"", depth)
 
     def _portable(self, item: _Portable, value: object, state: _State | None, depth: int) -> None:
         levels = {level.type_id: level for level in item.levels}
         retained = {level.type_id: level for level in state.levels} if state else {}
-        self.packed(item.type_id)
         self.packed(0)
         for type_id in sorted(levels.keys() | retained.keys()):
             self.consume(depth + 1)

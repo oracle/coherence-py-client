@@ -23,7 +23,7 @@ from coherence.comparator import SafeComparator
 from coherence.event import MapEvent, MapListener
 from coherence.filter import LikeFilter, MapEventFilter
 from coherence.serialization import proxy
-from tests import pof_evolution, pof_frames, pof_hierarchy
+from tests import pof_evolution, pof_frames, pof_hierarchy, pof_opaque
 from tests.aggregation_controls import aggregation_controls
 from tests.association import associated_queries, register_routes, routed_keys
 from tests.balanced_indexes import balanced_indexes, ownership, wait_for_balance
@@ -601,6 +601,10 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
         subprocess.run(
             ["java", "-cp", cp, "grpc.client.interop.UniformFixtures", *edited_accounts()], check=True, timeout=60
         )
+        subprocess.run(
+            ["java", "-cp", cp, "grpc.client.interop.OpaqueFixtures", *pof_opaque.edits()], check=True, timeout=60
+        )
+        print("verified 10 opaque POF edits with Java")
         print("verified local POF property edits with Java for evolution, future fields, uniform values and hierarchy")
         verify_controls(
             subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ControlFixtures"], text=True, timeout=60)
@@ -653,6 +657,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                 finally:
                     runner.run(framed.close())
                 runner.run(pof_hierarchy.exchange_hierarchy(port, version))
+                runner.run(pof_opaque.opaque_controls(port, version))
                 runner.run(check_json_keys(port, version))
                 observer = runner.run(connect(port, version, "json"))
                 try:
