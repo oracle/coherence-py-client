@@ -139,6 +139,31 @@ within the request timeout. It leaves other children and the topic usable.
 ``await news.destroy()`` removes the topic remotely for all clients.
 Obtain fresh handles after a stream fails.
 
+Topic counts and lifecycle
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+``await news.get_channel_count()`` asks the service for the current count.
+``await news.get_remaining_messages("workers")`` counts uncommitted messages
+for the durable group across all channels. Pass ``channels=[0, 2]`` to
+restrict the count. An empty collection selects all channels. Use distinct
+non-negative channel numbers.
+
+.. code-block:: python
+
+    from coherence import TopicLifecycleEvent
+
+    def retired(name: str) -> None:
+        print(name, "is no longer active")
+
+    news.on(TopicLifecycleEvent.DESTROYED, retired)
+    news.on(TopicLifecycleEvent.RELEASED, retired)
+
+The callback receives the topic name once when the handle retires. A
+confirmed remote destroy emits ``DESTROYED``. Local release or loss of the
+topic stream emits ``RELEASED``. Closing one child does not retire its
+parent. Use ``news.off(event, callback)`` to stop listening. As with queues,
+callbacks already scheduled on the event loop can still run.
+
 Subscribers and durable groups
 ------------------------------
 
@@ -184,6 +209,64 @@ a pending receive retires only that subscriber's stream. Create a new
 subscriber to resume a durable group. Closing a subscriber keeps the
 group. Only ``destroy_subscriber_group(name)`` deletes the group and
 its retained progress, without destroying the topic or other groups.
+
+Waiting for a batch
+~~~~~~~~~~~~~~~~~~~
+
+``receive_wait(max_messages=1)`` waits for a nonempty tuple of up to that many
+elements even if the subscriber uses ``complete_on_empty=True``. It leaves
+the normal receive mode unchanged. Only a confirmed empty response allows
+another request. A single deadline includes waiting for another operation
+on the subscriber, any backoff and all receive requests.
+
+.. code-block:: python
+
+    from coherence import request_timeout
+
+    async with request_timeout(15):
+        batch = await subscriber.receive_wait(10)
+
+This consumes messages. There is no non-consuming topic peek. Process each
+element before committing it. A timeout raises ``TimeoutError``.
+
+Positions and seek
+~~~~~~~~~~~~~~~~~~
+
+``await subscriber.get_heads([0, 2])`` returns a dictionary mapping selected
+channels to ``TopicPosition`` values. Omitting the argument first obtains the
+current assignment. The assignment can change between the two calls.
+``get_last_committed()`` returns the service's last committed positions.
+A channel can be absent. For a specific position, use
+``await subscriber.is_position_committed(channel, position)``.
+Each operation observes the service independently.
+
+.. code-block:: python
+
+    committed = await subscriber.get_last_committed()
+    if 0 in committed:
+        result = await subscriber.seek(0, committed[0])
+        print(result.seeked_to, result.head)
+
+Use a position from the same topic and channel. A position has a signed
+64-bit page and a signed 32-bit offset. The service can adjust a requested
+position. Inspect both the actual position and the returned next head.
+Seeking changes delivery state and can affect retained progress. Check
+the group's committed positions before resuming. Python sends no implicit
+commit and exposes no topic tails operation.
+
+Receives, seeks and explicit commits run one at a time on a subscriber.
+Finish processing earlier deliveries before seeking. Cancelling or timing
+out a dispatched position change retires that subscriber because the
+remote outcome is uncertain. Other subscribers keep their streams.
+
+**Delivery after seek.** In a two-message Java check, the subscriber
+committed the first, received the second and sought back to the first.
+All four tested TopicService releases reported the second message as
+the next head. On 15.1.1-0-6, 26.1.0-0-0 and 26.10 the same subscriber
+returned empty batches in the observation window. Reopening the group
+delivered the uncommitted second message. On build 86 the same subscriber
+delivered it after an initial empty batch. The client never reopens a
+subscriber automatically or synthesizes a message from a seek result.
 
 Choosing a serializer
 ---------------------
