@@ -56,7 +56,8 @@ async def view_recovery(session: Session, writer: Session, service: str, near: b
     await write("a", 12)
     if near:
         assert await cache.get("a") == 12
-        assert await cache._near_cache.contains_key("a")
+        hits = cache.near_cache_stats.hits
+        assert await cache.get("a") == 12 and cache.near_cache_stats.hits == hits + 1
     assert view.metrics.resync_count == 0
 
     # Drop one full upsert before dispatch on each stream. Keep the channel connected.
