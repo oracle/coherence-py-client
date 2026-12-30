@@ -483,9 +483,9 @@ class _ViewBase(Generic[K, V]):
             self._checking.clear()
             self._dirty.clear()
             try:
-                await manager._discard_filter_listener(listener, upsert)
+                await manager._discard_listener(listener, upsert)
             finally:
-                await manager._discard_filter_listener(listener, remove)
+                await manager._discard_listener(listener, remove)
 
 
 class CacheView(_ViewBase[K, V]):

@@ -43,8 +43,8 @@ class NearReader(Generic[K, V]):
     ) -> None:
         if options is None:
             options = NearCacheOptions(mode="invalidate", high_units=1000, ttl=60000)
-        if options.mode != "invalidate":
-            raise ValueError("Independent near readers require mode='invalidate'")
+        if options.mode == "update":
+            raise ValueError("Independent near readers require mode='invalidate', 'present' or 'auto'")
         if options.encoded and not encoded:
             raise ValueError("Use encoded().near() for framed POF reads")
         self._cache = cache
@@ -60,7 +60,10 @@ class NearReader(Generic[K, V]):
         self._listener._on_lite_gap = self._reset
 
     async def _start(self) -> NearReader[K, V]:
-        await self._cache.add_map_listener(self._listener, lite=True)
+        if self._front.options.mode in ("present", "auto"):
+            self._front.listen_present(self._cache._events_manager, self._listener)
+        else:
+            await self._cache.add_map_listener(self._listener, lite=True)
         try:
             self._check()
             group = self._cache._readers
@@ -174,9 +177,12 @@ class NearReader(Generic[K, V]):
         if not self._closed:
             self._retire()
             manager = self._cache._events_manager
-            self._cleanup = asyncio.create_task(
-                manager._discard_filter_listener(self._listener, manager._normalize(None))
+            cleanup = (
+                self._front.drain_present()
+                if self._front.options.mode in ("present", "auto")
+                else manager._discard_listener(self._listener, manager._normalize(None))
             )
+            self._cleanup = asyncio.create_task(cleanup)
         if self._cleanup is not None:
             await asyncio.shield(self._cleanup)
 
