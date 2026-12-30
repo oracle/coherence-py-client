@@ -8,14 +8,17 @@ from __future__ import annotations
 
 import asyncio
 import math
+from bisect import bisect_left, bisect_right
 from collections.abc import Awaitable, Callable
 from contextvars import Context
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import StrEnum
+from inspect import isawaitable
 from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar
 from weakref import WeakSet
 
+from . import _pof
 from ._repair import RepairQuery, ViewCapacityError, _row_size, _value_frame, _ViewRow
 from .entry import MapEntry
 from .event import MapEvent, MapLifecycleEvent, _InternalListener, _MapEventsManager
@@ -28,6 +31,10 @@ if TYPE_CHECKING:
 K = TypeVar("K")
 V = TypeVar("V")
 E = TypeVar("E")
+
+
+_Row = TypeVar("_Row")
+_Match = bool | Awaitable[bool]
 
 
 class ViewStatus(StrEnum):
@@ -166,6 +173,40 @@ class _ViewBase(Generic[K, V]):
             raise self._error.with_traceback(None)
         if self._status != ViewStatus.READY:
             raise RuntimeError(f"View is {self._status}")
+
+    async def _select(
+        self, snapshot: Callable[[], Awaitable[tuple[_Row, ...]]], match: Callable[..., _Match] | None
+    ) -> tuple[_Row, ...]:
+        if match is not None and not callable(match):
+            raise TypeError("Expected a local selection predicate")
+        generation = self._generation
+
+        def check() -> None:
+            self._require_ready()
+            if self._generation != generation:
+                raise ConnectionError("View generation retired during selection")
+
+        # Detach the entire image before running caller code. A same-generation
+        # repair can proceed while an async predicate is suspended.
+        rows = await snapshot()
+        check()
+        if match is None:
+            return rows
+        selected = []
+        for row in rows:
+            if self._keys_only:
+                keep = match(row)
+            else:
+                assert isinstance(row, MapEntry)
+                keep = match(row.key, row.value)
+            if isawaitable(keep):
+                keep = await keep
+            check()
+            if type(keep) is not bool:
+                raise TypeError("Local selection predicate must return a bool")
+            if keep:
+                selected.append(row)
+        return tuple(selected)
 
     async def wait_ready(self) -> None:
         """Wait for a complete result after startup or recovery, or raise a terminal failure."""
@@ -509,6 +550,10 @@ class CacheView(_ViewBase[K, V]):
         entry = self._image.get(self._query._identity(key))
         return deepcopy(entry.value) if isinstance(entry, MapEntry) else None
 
+    async def select(self, match: Callable[[K, V | None], _Match] | None = None) -> tuple[MapEntry[K, V], ...]:
+        """Filter a detached local snapshot by key and value. Omit match to return all rows."""
+        return await self._select(self.snapshot, match)
+
     async def snapshot(self) -> tuple[MapEntry[K, V], ...]:
         """Copy the entries, preserving distinct wire keys even when Python considers them equal."""
         self._require_ready()
@@ -526,6 +571,10 @@ class KeyView(_ViewBase[K, V]):
         The queue defaults to the entry limit plus two markers and the view byte limit.
         """
         return ViewSubscription(self, max_pending, max_bytes)
+
+    async def select(self, match: Callable[[K], _Match] | None = None) -> tuple[K, ...]:
+        """Filter a detached local snapshot by key without fetching values."""
+        return await self._select(self.snapshot, match)
 
     async def snapshot(self) -> tuple[K, ...]:
         """Decode a detached tuple, preserving keys that compare equal in Python."""
@@ -559,7 +608,7 @@ class ProjectedView(_ViewBase[K, V], Generic[K, V, E]):
         return self._query._serializer.deserialize(row)
 
     async def index(self, *, max_bytes: int | None = None) -> ViewIndex[K, E]:
-        """Build a local equality index over the current projected image.
+        """Build a local index over the current projected image.
 
         The separate byte budget defaults to the view's resident limit.
         Create a new index after recovery. No server index is created.
@@ -578,14 +627,34 @@ class ProjectedView(_ViewBase[K, V], Generic[K, V, E]):
         self._require_ready()
         return self._decode(self._image.get(self._query._identity(key)))
 
+    async def select(self, match: Callable[[K, E | None], _Match] | None = None) -> tuple[MapEntry[K, E | None], ...]:
+        """Filter detached local entries by key and projected result, including null."""
+        return await self._select(self.snapshot, match)
+
     async def snapshot(self) -> tuple[MapEntry[K, E | None], ...]:
         """Decode detached keys and results, preserving distinct wire identities."""
         self._require_ready()
         return tuple(MapEntry(self._query.event_key(k)[0], self._decode(row)) for k, row in self._image.items())
 
 
+_Rank = tuple[int, int | float | str]
+
+
+def _rank(value: Any) -> _Rank:
+    """Order numbers at their actual precision. Distinct frames can have equal ranks."""
+    if type(value) in (_pof.Octet, _pof.Int16, _pof.Int32, _pof.Int64, _pof.BigInteger, _pof.Float32, _pof.Float64):
+        value = value.value
+    if type(value) is str:
+        return (2, value)
+    if type(value) in (int, float):
+        if type(value) is float and math.isnan(value):
+            return (0, 0)
+        return (1, value)
+    raise TypeError("Ordered lookup requires string or numeric projections")
+
+
 class ViewIndex(Generic[K, E]):
-    """One local equality index created by :meth:`ProjectedView.index`.
+    """One local index created by :meth:`ProjectedView.index`.
 
     Each row counts the serialized key and projected result against this
     index's budget. Overflow or withdrawal of its generation retires it.
@@ -604,6 +673,7 @@ class ViewIndex(Generic[K, E]):
         self._view: ProjectedView[K, Any, E] | None = view
         self._error: Exception | None = None
         self._buckets: dict[bytes | None, set[bytes]] = {}
+        self._order: tuple[bytes, ...] | None = None
         # No await, decoding or callbacks between reading the image and attaching.
         for key, row in view._image.items():
             self._insert(key, _value_frame(row))
@@ -625,7 +695,10 @@ class ViewIndex(Generic[K, E]):
         return self._view._resident_bytes if self._view is not None else 0
 
     def _insert(self, key: bytes, value: bytes | None) -> None:
-        self._buckets.setdefault(value, set()).add(key)
+        if value not in self._buckets:
+            self._buckets[value] = set()
+            self._order = None
+        self._buckets[value].add(key)
 
     def _apply(self, notice: _Notice) -> None:
         key = notice.key
@@ -635,6 +708,7 @@ class ViewIndex(Generic[K, E]):
             bucket.remove(key)
             if not bucket:
                 del self._buckets[notice.old]
+                self._order = None
         if notice.kind != ViewChangeKind.DELETE:
             self._insert(key, notice.new)
 
@@ -644,6 +718,7 @@ class ViewIndex(Generic[K, E]):
             self._view = None
             self._error = error
             self._buckets.clear()
+            self._order = None
 
     def _active(self) -> ProjectedView[K, Any, E]:
         if self._view is None:
@@ -661,10 +736,62 @@ class ViewIndex(Generic[K, E]):
         frame = query.projection_frame(value)
         # A custom serializer can synchronously invalidate the generation.
         self._active()
-        keys = tuple(self._buckets.get(frame, ()))
+        return self._decode_keys(tuple(self._buckets.get(frame, ())))
+
+    def _decode_keys(self, keys: tuple[bytes, ...]) -> tuple[K, ...]:
+        query = self._active()._query
         result = tuple(query.event_key(key)[0] for key in keys)
         self._active()
         return result
+
+    async def range_keys(
+        self,
+        lower: E | None = None,
+        upper: E | None = None,
+        *,
+        include_lower: bool = True,
+        include_upper: bool = True,
+    ) -> tuple[K, ...]:
+        """Return detached keys in ascending projected order, retaining all ties.
+
+        Use string or numeric projections. A missing bound leaves that end open.
+        Null projections are excluded. Use keys(None) for that bucket.
+        """
+        query = self._active()._query
+        if type(include_lower) is not bool or type(include_upper) is not bool:
+            raise TypeError("Range inclusion flags must be bools")
+
+        def bound(value: E | None) -> _Rank | None:
+            if value is None:
+                return None
+            result = _rank(value)
+            query.projection_frame(value)
+            self._active()
+            return result
+
+        def rank(frame: bytes) -> _Rank:
+            value: object = query._serializer.deserialize(frame)
+            self._active()
+            return _rank(value)
+
+        low, high = bound(lower), bound(upper)
+        # Cache only references to non-null frames. Sorting decodes each
+        # distinct value once. A warm lookup decodes only binary search probes.
+        if self._order is None:
+            frames = [frame for frame in self._buckets if frame is not None]
+            frames.sort(key=rank)
+            self._order = tuple(frames)
+        order = self._order
+        limits = [item for item in (low, high) if item is not None]
+        if order:
+            limits.extend((rank(order[0]), rank(order[-1])))
+        if len({isinstance(value, str) for _, value in limits}) > 1:
+            raise TypeError("Cannot mix string and numeric projections or bounds")
+        left = bisect_left if include_lower else bisect_right
+        right = bisect_right if include_upper else bisect_left
+        start = 0 if low is None else left(order, low, key=rank)
+        end = len(order) if high is None else right(order, high, key=rank)
+        return self._decode_keys(tuple(key for frame in order[start:end] for key in self._buckets[frame]))
 
     async def close(self) -> None:
         """Drop only this index. Repeated closes are safe."""

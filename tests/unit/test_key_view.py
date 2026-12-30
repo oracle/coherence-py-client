@@ -107,6 +107,10 @@ async def test_identity_bytes_and_redirty_during_load(source: Keys) -> None:
     assert not hasattr(view, "get")
     assert await view.size() == 2 and not await view.contains_key("z")
     assert set(map(codec.serialize_key, await view.snapshot())) == set(frames[:2])
+    assert set(map(codec.serialize_key, await view.select())) == set(frames[:2])
+    assert await view.select(lambda key: type(key) is bool) == (True,)
+    assert list(map(codec.serialize_key, await view.select(lambda key: type(key) is not bool))) == [frames[1]]
+    assert not source.rows.sent.is_set()
     assert view.metrics.resident_bytes == sum(map(len, frames[:2]))
     assert view.metrics.pending_bytes == 0
     await source.stop(view)

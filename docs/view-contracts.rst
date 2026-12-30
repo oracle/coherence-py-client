@@ -39,7 +39,11 @@ value-caching continuous query cache can also affect the backing cache.
 Some configurations allow writes through an untransformed view. Python's
 views are read-only. A ``ProjectedView`` receives full matching source
 values and keeps only the local results and keys. Its ``index()`` method
-creates an equality index for one generation of the local image.
+creates an index for one generation of the local image. Equality uses
+encoded bytes. Ordered ranges compare numeric values or strings and keep
+all tied keys. All three view modes support local selection over a detached
+snapshot. Python predicates run outside publication and a key view loads
+no values.
 A Python ``cache.add_index()`` request targets the server. Fetch values
 explicitly from the backing cache if a key view is insufficient. Membership
 may change between a local check and a remote read.
@@ -80,25 +84,6 @@ The following options are design proposals. They introduce no public
 methods in this release. Each must retain typed key identity, explicit
 resource limits and the existing recovery rules. Each can be reviewed
 and tested separately.
-
-Local queries
-~~~~~~~~~~~~~
-
-Evaluate a declared subset of predicates on one published generation.
-Reject unsupported operators before scanning. Return detached rows,
-including duplicate values. Keep a query entirely local and fail an
-active cursor if its generation is withdrawn. Compare results with
-server queries for typed equality, nulls and ordered ties. Client
-evaluation needs no new RPC. Arbitrary Java methods and comparators
-cannot be assumed to run locally.
-
-Ordered local indexes
-~~~~~~~~~~~~~~~~~~~~~
-
-The local equality index compares encoded bytes. Range queries need
-an ordering that agrees with the supported extractor and scalar types.
-Verify typed numeric comparisons, nulls and ties before extending local
-lookups to ordered results.
 
 Optional write-through
 ~~~~~~~~~~~~~~~~~~~~~~

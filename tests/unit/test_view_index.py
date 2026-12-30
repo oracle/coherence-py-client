@@ -92,6 +92,9 @@ async def test_budget_on_final_batch_and_independent_overflow(source: Source) ->
         assert small.closed and small.resident_bytes == 0 and len(view._indexes) == 1
         with pytest.raises(ViewCapacityError):
             await small.keys("new")
+        with pytest.raises(ViewCapacityError):
+            await small.range_keys()
+        assert sorted(await large.range_keys()) == ["a", "b"]
         assert sorted(await large.keys("new")) == ["a", "b"]
         assert large.resident_bytes == view.metrics.resident_bytes
         await source.events.event(source.ids[1])
