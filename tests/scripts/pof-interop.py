@@ -33,6 +33,7 @@ from tests.bulk_targets import bulk_targets
 from tests.cache_views import cache_views
 from tests.comparator_controls import comparator_controls, has_sorted_results
 from tests.conditional_expiry import conditional_expiry
+from tests.conditional_guards import conditional_guards
 from tests.conformance import matrix
 from tests.conformance.overlap import overlap
 from tests.continuous import continuous
@@ -744,6 +745,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                             runner.run(java_writer(session, storage))
                             for service in ("pof", "java"):
                                 runner.run(processor_branches(session, writer, service))
+                                runner.run(conditional_guards(session, writer, service))
                                 runner.run(query_close(session, service))
                                 runner.run(filtered_pages(session, writer, service, numbered_pages))
                                 runner.run(between_controls(session, service))

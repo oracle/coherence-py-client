@@ -1,0 +1,85 @@
+# Copyright (c) 2026 Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+"""Check required control slots after JSON field mapping and custom serialization."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+# Only follow fields that the server interprets as controls. In particular,
+# values, keys, parameters and custom control fields are opaque to this check.
+_REQUIRED = {
+    "processor.ConditionalPut": ("filter",),
+    "processor.ConditionalPutAll": ("filter",),
+    "processor.ConditionalRemove": ("filter",),
+    "processor.ConditionalProcessor": ("filter", "processor"),
+    "processor.PriorityProcessor": ("processor",),
+    "filter.NotFilter": ("filter",),
+    "filter.InKeySetFilter": ("filter",),
+    "filter.KeyAssociatedFilter": ("filter",),
+    "filter.PartitionedFilter": ("filter",),
+    "filter.PriorityFilter": ("filter",),
+    "filter.LimitFilter": ("filter",),
+    "filter.MapEventTransformerFilter": ("filter",),
+    "extractor.ConditionalExtractor": ("filter", "extractor"),
+    "aggregator.GroupAggregator": ("aggregator",),
+    "aggregator.PriorityAggregator": ("aggregator",),
+}
+_OPTIONAL_FILTER = {"aggregator.GroupAggregator", "filter.MapEventFilter", "filter.CacheEventFilter"}
+# Element kind, minimum and (where fixed) maximum length.
+_ARRAYS: dict[str, tuple[str, int, int | None]] = {
+    "processor.CompositeProcessor": ("processor", 1, None),
+    "aggregator.CompositeAggregator": ("aggregator", 0, None),
+    "filter.AllFilter": ("filter", 0, None),
+    "filter.AnyFilter": ("filter", 0, None),
+    "filter.AndFilter": ("filter", 2, 2),
+    "filter.OrFilter": ("filter", 2, 2),
+    "filter.XorFilter": ("filter", 2, 2),
+    "filter.BetweenFilter": ("filter", 2, 2),
+}
+_KINDS = {"processor", "filter", "aggregator", "extractor", "comparator"}
+_MAX_CONTROLS = 100_000
+_MAX_DEPTH = 64
+
+
+def _alias(node: Any, expected: str) -> str:
+    alias = node.get("@class") if isinstance(node, dict) else None
+    if not isinstance(alias, str) or not alias.strip():
+        raise ValueError(f"Invalid JSON {expected} control")
+    name = alias.removeprefix("util.")
+    kind = "processor" if name == "NullEntryProcessor" else name.partition(".")[0]
+    if expected != "root" and kind in _KINDS and kind != expected:
+        raise ValueError(f"Invalid JSON {expected} control: {alias}")
+    return name
+
+
+def _children(node: dict[str, Any], name: str) -> tuple[str, list[Any]]:
+    kind, minimum, maximum = _ARRAYS[name]
+    values = node.get(kind + "s")
+    if not isinstance(values, list) or len(values) < minimum or (maximum is not None and len(values) > maximum):
+        raise ValueError(f"Invalid JSON {name} children")
+    return kind, values
+
+
+def validate_control(payload: bytes) -> None:
+    """Validate the exact encoded document without invoking application decoders."""
+    pending = [(json.loads(payload), "root", 0)]
+    remaining = _MAX_CONTROLS
+    while pending:
+        node, expected, depth = pending.pop()
+        remaining -= 1
+        if depth >= _MAX_DEPTH or remaining < 0:
+            raise ValueError("JSON control limit exceeded")
+        name = _alias(node, expected)
+        for field in _REQUIRED.get(name, ()):
+            pending.append((node.get(field), field, depth + 1))
+        if name in _OPTIONAL_FILTER and node.get("filter") is not None:
+            pending.append((node["filter"], "filter", depth + 1))
+        if name in _ARRAYS:
+            kind, values = _children(node, name)
+            if len(values) + len(pending) > remaining:
+                raise ValueError("JSON control limit exceeded")
+            pending.extend((value, kind, depth + 1) for value in values)

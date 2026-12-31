@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, Final, Iterable, Type, TypeVar, cast
 
 import jsonpickle
 
-from . import _pof
+from . import _json_controls, _pof
 from .pof import GraphRecord, PofContext, PofFrame, _ValueReader, _ValueWriter, _VectorValue
 
 T = TypeVar("T", covariant=True)
@@ -114,9 +114,9 @@ class Serializer(ABC):
                 for name in ("processors", "aggregators"):
                     pending.extend(getattr(item, name, ()) or ())
             elif isinstance(item, (MapEventFilter, NotFilter, PriorityFilter)):
-                pending.append(item.filter)
+                pending.append(getattr(item, "filter", None))
             elif isinstance(item, ArrayFilter):
-                pending.extend(item.filters)
+                pending.extend(getattr(item, "filters", ()) or ())
         return self.serialize(control)
 
     def serialize_key(self, key: object) -> bytes:
@@ -177,6 +177,11 @@ class JSONSerializer(Serializer):
         self._bindings = bindings
         self._pickler = JavaProxyPickler(bindings)
         self._unpickler = JavaProxyUnpickler(bindings=bindings)
+
+    def serialize_control(self, control: object, *, query: bool = False) -> bytes:
+        frame = super().serialize_control(control, query=query)
+        _json_controls.validate_control(frame[len(MAGIC_BYTE) :])
+        return frame
 
     def _to_json_from_object(self, obj: object) -> str:
         jsn = jsonpickle.encode(obj, context=self._pickler)

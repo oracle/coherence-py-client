@@ -37,6 +37,26 @@ Each step contributes one result in order. Appending a composite as a
 step keeps its results nested. If older code calls ``chain.and_then(step)``
 for its side effect, change it to ``chain = chain.and_then(step)``.
 
+Required conditions
+-------------------
+
+Supply a filter to ``conditional_put``, ``conditional_put_all``,
+``conditional_remove`` and ``when``. Use ``Filters.always()`` to match
+every entry. A missing condition is an error even inside a composite
+or priority processor. Explicit ``Filters.all([])`` matches every entry
+and ``Filters.any([])`` matches none.
+
+The JSON client checks required controls after serialization, before
+sending the request or invalidating near-cache entries. It follows
+built-in control fields only, up to 64 levels and 100,000 controls.
+Application values, including ``None``, ``False``, zero and the empty
+string, are independent of the guard. For example, this stores a
+mapped null when the filter matches.
+
+.. code-block:: python
+
+    await cache.invoke(key, Processors.conditional_put(Filters.always(), None))
+
 Selecting keys for a processor
 ------------------------------
 
