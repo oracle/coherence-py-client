@@ -994,3 +994,34 @@ The operation bypasses near caches, uses at most 256 keys per restricted
 query, and shares one deadline across all batches. An unrepresentable key
 requires one predicate scan that retains only selected matches. A failure
 discards every staged row. Concurrent changes may be observed between batches.
+
+Order a complete query locally
+------------------------------
+
+Use :meth:`~coherence.client.NamedMap.entries_by` for a key, whole scalar value
+or direct public field. For example::
+
+    rows = await cache.entries_by(
+        Extractors.identity(), Filters.present(),
+        reverse=True, max_entries=500, max_bytes=1024 * 1024,
+    )
+
+Supported values are signed integers and strings of one consistent type.
+Strings follow Java UTF-16 ordering. Nulls sort first ascending and last
+descending. Ties always use ascending serialized key bytes.
+
+Use :meth:`~coherence.client.NamedMap.entries_ordered` with an optional
+synchronous entry comparison for other orders. It returns a negative integer,
+zero, or a positive integer. The callback chooses null placement. With no
+comparison, rows use serialized key order. Callbacks receive separate decoded
+arguments after the query completes and run without a cache or view lock.
+Cancellation cannot interrupt a callback that is already executing.
+
+Both APIs require positive row and byte capacities. Each accepted row costs
+its original key and value frames. Allow additional memory for decoded objects,
+callback arguments, sorting and transport. Capacity, decoding, callback or
+terminal errors discard the entire result. One deadline covers query and sort.
+
+The server evaluates the predicate in one query. These APIs do not establish
+a distributed snapshot or add paging anchors. Use ordinary entries with a
+server comparator for incremental server-side value ordering.

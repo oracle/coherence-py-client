@@ -60,6 +60,7 @@ from tests.near_readers import listener_free, near_readers
 from tests.near_refresh import near_refresh
 from tests.nested_numeric import nested_arithmetic
 from tests.numeric_aggregates import comparator_extrema, decimal_aggregates, historical_double_max, numeric_aggregates
+from tests.ordered_query import ordered_query
 from tests.path_controls import path_controls
 from tests.pof_arrays import array_controls
 from tests.pof_controls import verify_controls
@@ -767,6 +768,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(control_roles(session, writer, service))
                                 runner.run(query_membership(session, writer, service))
                                 runner.run(reconcile_rows(session, writer, service))
+                                runner.run(ordered_query(session, writer, service))
                                 runner.run(local_view_queries(session, writer, service))
                                 runner.run(view_outcomes(session, writer, service))
                                 runner.run(query_close(session, service))
