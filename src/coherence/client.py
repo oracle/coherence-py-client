@@ -643,6 +643,46 @@ class NamedMap(abc.ABC, Generic[K, V]):
 
         return await reconcile(self, keys, predicate, max_entries, max_bytes)
 
+    async def entries_ordered(
+        self,
+        predicate: Filter | None = None,
+        compare: Callable[[MapEntry[K, V], MapEntry[K, V]], int] | None = None,
+        *,
+        max_entries: int,
+        max_bytes: int,
+    ) -> tuple[MapEntry[K, V], ...]:
+        """Order one complete source query locally after clean completion.
+
+        The optional synchronous comparison returns a signed integer and receives
+        detached entries. Ties, or a missing comparison, use serialized key order.
+        Capacity errors, callback errors and cancellation discard all staged rows.
+        This result is not a distributed snapshot or an anchored page.
+        """
+        from ._source_query import ordered
+
+        return await ordered(self, predicate, compare, max_entries, max_bytes)
+
+    async def entries_by(
+        self,
+        order_by: ValueExtractor[Any, Any],
+        predicate: Filter | None = None,
+        *,
+        reverse: bool = False,
+        max_entries: int,
+        max_bytes: int,
+    ) -> tuple[MapEntry[K, V], ...]:
+        """Order a complete query by key, whole value or a direct public field.
+
+        Signed integer and string values use Java scalar ordering. Nulls sort
+        first ascending and last descending; ties always use ascending serialized
+        keys. Both capacities are positive and one deadline covers query and sort.
+        """
+        from ._source_query import ordered
+
+        if order_by is None:
+            raise TypeError("Expected a local ordering extractor")
+        return await ordered(self, predicate, None, max_entries, max_bytes, order_by=order_by, reverse=reverse)
+
     async def _view_extract(self, processor: ExtractorProcessor[E], predicate: Filter) -> QueryIterator[MapEntry[K, E]]:
         """Read-only processor stream. Do not purge near readers as a mutating invoke_all would."""
         raise OperationNotSupportedError("Extracted views require a gRPC cache")

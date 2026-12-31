@@ -16,6 +16,7 @@ NamedMap,add_index remove_index,Yes,Yes,Mapped extractor and optional comparator
 NamedMap,add_map_listener remove_map_listener on,Yes,Yes,Typed events or lifecycle callbacks. Lite values may be omitted.
 NamedMap,listen_projected,Yes,Yes,Full listener with server extraction on old and new values. Projection requires a materialized value extractor.
 NamedMap,reconcile,Yes,Yes,Bounded nullable source rows in first-request order; one deadline and no near admission.
+NamedMap,entries_by entries_ordered,Yes,Yes,Bounded complete query ordered locally after successful terminal; no snapshot or paging anchors.
 NamedMap,view,Yes,Yes,Read-only CacheView with supported predicates
 NamedMap,writable_view,Yes,Yes,Full view with entry-side key guards and scoped processors.
 NamedMap,updating_view,Yes,Yes,Only present matches may be updated or processed.
