@@ -14,8 +14,9 @@ result matters. Choose ``cache.key_view(predicate)`` for membership alone,
 ``cache.view(predicate)`` for keys and values,
 ``cache.projected_view(predicate, project)`` for a locally computed result,
 or ``cache.extracted_view(predicate, extractor)`` for a property extracted
-on the server. For atomic single-key writes with a key-only predicate,
-use ``cache.writable_view(predicate)``. Each waits for both subscriptions, a complete query and reconciliation before
+on the server. Choose a writable full view to guard writes by key,
+current entry or proposed value. Each view waits for both subscriptions,
+a complete query and reconciliation before
 publishing the initial result. Snapshots are local. Losing event coverage
 withdraws the result until recovery succeeds. Use ``view.changes()`` to
 observe committed local transitions, including a reset and fresh replay
@@ -38,7 +39,7 @@ caches can fetch values for keys on demand. Maintaining values enables
 local filtering and indexing. In all three clients a continuous query
 cache can also forward an index request to the backing cache.
 Some configurations allow writes through an untransformed view. Python
-requires explicit opt-in through ``writable_view()`` for this case.
+requires an explicit choice of write policy for this case.
 A ``ProjectedView`` keeps the matching keys and results. Only a locally
 computed projection needs the original source values.
 
@@ -90,13 +91,15 @@ values through a key view.
 Write-through limits
 --------------------
 
-A ``WritableView`` uses one composite entry processor to record the key
-predicate decision and apply a conditional put or remove. Removal also
-checks that the entry exists. Both checks use the same guard and run
-under the same entry lock. The processor result distinguishes a confirmed
-rejection from a missing reply.
+Choose ``writable_view()`` for key eligibility or ``updating_view()``
+to require a current match. Both policies support scoped processors.
+Use ``proposed_view()`` to admit a new string or signed 32-bit integer
+independently of the old value. It checks the proposed scalar locally
+and leaves any key test to storage. All removals require current
+membership. See :doc:`querying` for the exact predicate restrictions.
 
-Value-dependent membership, inverse projections and bulk updates are
-outside this API. Use the backing cache for those writes. If an invocation
-fails, the client reloads the affected view without repeating the
-operation. A failure from an older generation cannot withdraw a newer one.
+A composite entry processor records the guard decision and applies a
+conditional put or removal under the same entry lock. Batches can change
+some entries before failing. A lost reply can hide a committed write.
+The client reloads the affected view without repeating the operation.
+A failure from an older generation cannot withdraw a newer one.

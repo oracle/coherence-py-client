@@ -97,6 +97,23 @@ CacheView
     :members:
     :inherited-members:
 
+WritableView
+------------
+.. autoclass:: coherence.WritableView
+    :members:
+    :inherited-members:
+
+ProposedView
+------------
+.. autoclass:: coherence.ProposedView
+    :members:
+    :inherited-members:
+
+ViewWriteError
+--------------
+.. autoclass:: coherence.ViewWriteError
+    :members:
+
 ProjectedView
 -------------
 .. autoclass:: coherence.ProjectedView

@@ -203,11 +203,10 @@ class RepairQuery(Generic[K, V]):
         _validate_predicate(extra, memo)
         return self._predicate.And(deepcopy(extra, memo))
 
-    def write_guard(self, *, remove: bool = False) -> f.Filter:
+    def write_guard(self) -> f.Filter:
         if not _key_only(self._predicate):
             raise ValueError("A writable view requires a key-only predicate")
-        predicate = self.source_predicate()
-        return f.Filters.present().And(predicate) if remove else predicate
+        return self.source_predicate()
 
     def _identity(self, key: K) -> bytes:
         if key is None:

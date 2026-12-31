@@ -338,43 +338,92 @@ Unsafe restrictions, including JSON keys outside strings, booleans and
 signed 32-bit integers, fail locally. Existing aggregator restrictions
 and server errors still apply.
 
-Guarded single-key writes
-~~~~~~~~~~~~~~~~~~~~~~~~~
+Guarded writes through a full view
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Use ``cache.writable_view(predicate)`` to opt into writes through a full
-view. The server checks the key and changes the entry in one atomic
-operation. An absent matching key can be inserted. Reads, snapshots and
-change subscriptions use the same eventually consistent image as
-``cache.view()``.
+Choose which entry the predicate should test. Each factory freezes the
+predicate when the view opens. Ordinary, keys-only and projected views
+remain read-only. A successful write can precede the corresponding local
+change. The local snapshot never decides whether to apply a mutation.
+
+* ``writable_view(predicate)`` tests the **key**. A matching key can be
+  inserted or replaced, including with ``None``. Use comparisons on
+  ``Extractors.key()``, key properties or chains, constant ``always()`` or
+  ``never()`` filters and logical combinations of these. Key-targeted POF
+  paths require POF sessions and POF storage.
+* ``updating_view(predicate)`` tests the **current entry** on storage.
+  A put requires a present match and can move it out of the view. Missing
+  or excluded entries stay unchanged. A mapped ``None`` is present and
+  qualifies when the predicate accepts it, as ``Filters.present()`` does.
+* ``proposed_view(predicate)`` tests the **new value** independently of
+  the old one. It can insert a missing entry or replace an excluded or
+  null mapping. The client validates the immutable value before dispatch.
+  Storage checks any key condition while applying the write.
+
+For example, these JSON views use the same predicate with different
+write policies. The first can reduce an existing positive balance to zero.
+The second can open an account with a positive balance.
 
 .. code-block:: python
 
+    positive = Filters.greater(Extractors.identity(), 0)
+    async with await cache.updating_view(positive) as current:
+        changed = await current.put("west-42", 0)
+
+    async with await cache.proposed_view(positive) as proposed:
+        accepted = await proposed.put("west-43", 10)
+
     west = Filters.like(Extractors.key(), "west-%")
     async with await cache.writable_view(west) as orders:
-        inserted_or_replaced = await orders.put("west-42", {"paid": False})
-        rejected = not await orders.put("east-42", {"paid": False})
-        removed = await orders.remove("west-42")
+        decisions = await orders.put_all([("west-42", 8), ("east-42", 5)])
+        assert decisions == (True, False)
 
-The view freezes the predicate at creation. Use comparisons on
-``Extractors.key()``, key properties or key property chains, constant
-``always()`` or ``never()`` filters and logical combinations of these.
-Key-targeted POF paths require POF sessions and POF storage. Value
-predicates and ``present()`` are rejected before the view subscribes.
-A value change must preserve the key's eligibility. Ordinary views,
-keys-only views and both kinds of projection remain read-only.
+For proposals, use one or more equality or order comparisons on
+``Extractors.identity()`` joined by AND, optionally with key conditions.
+Use one scalar type throughout, either strings in Java UTF-16 order or
+signed 32-bit integers (``int`` for JSON and ``pof.Int32`` for POF).
+An invalid proposal, including ``None``, raises ``ValueError`` locally.
+Proposed views omit arbitrary processors because their output might
+violate the value rule.
 
-``put()`` returns ``True`` for an accepted insert or replacement, including
-a mapped ``None``. It returns ``False`` for a rejected key. ``remove()`` returns
-``True`` only for a matching, present entry. Neither operation consults the
-local snapshot to decide the outcome. A successful response can precede
-the corresponding local change.
+``put()`` and ``remove()`` return a boolean recording the server's decision.
+Removal always requires a present entry matching the full predicate.
+``put_all()`` accepts a mapping or an iterable of pairs, validates the
+whole input and returns a tuple of decisions in input order. Use pairs
+for distinct serialized keys that compare equal in a Python dictionary.
+The view limits the number of targets and total encoded key and processor
+bytes using ``max_entries`` and ``max_bytes``. It submits one guarded put
+at a time under a shared deadline. Each entry is atomic. Other writers
+can intervene between entries. Closing or reloading the view stops later
+rows from being submitted. Conditional writes use the storage processor's
+normal expiry semantics. They cannot specify an expiry or guarantee that
+the previous expiry survives.
 
-A lost or malformed reply raises an exception. Cancellation propagates to
-the caller. In either case a dispatched mutation may already have committed.
-The view withdraws the affected generation and reloads without replaying
-the write. Use ``await orders.wait_ready()`` before reading again. A reload
-shows current state, which may include later changes by another writer.
-Closing the view prevents new writes and leaves the backing cache open.
+Use ``invoke(key, processor)`` or ``invoke_all(processor)`` on a key or
+current-entry view to process present matches. For all three policies,
+``clear()`` removes current matches individually and returns the keys
+confirmed removed. Concurrent inserts can remain. It never truncates
+the cache. Both ``invoke_all()``
+and ``clear()`` accept either ``keys=`` or an extra ``filter=``. Omit
+both to select the whole view. An empty key selection does nothing.
+Explicit keys are bounded by the view's entry and byte limits. Repeated
+serialized targets fail before dispatch. The processor checks presence
+and the full predicate again under the entry lock.
+
+``invoke_all()`` returns a tuple of reported entries. An omitted row
+or a null processor result alone cannot confirm a change. On a bulk
+failure after admission, ``ViewWriteError.decisions`` contains the
+confirmed prefix for ``put_all()``. For ``invoke_all()`` and ``clear()``,
+``ViewWriteError.results`` contains the earlier rows, with boolean removal
+decisions for ``clear()``. Cancellation propagates to the caller.
+Deploy the `Java v0 invokeAll fix <https://github.com/oracle/coherence/issues/253>`_
+for reliable reporting of processor errors on v0.
+
+A mutation can commit before a failure, cancellation or lost reply.
+There is no batch rollback. The view withdraws the affected generation
+and reloads without replaying the write. Use ``await view.wait_ready()``
+before reading again. A reload can include later changes by another
+writer. Closing the view prevents new writes and leaves the cache open.
 
 Keys-only views
 ~~~~~~~~~~~~~~~

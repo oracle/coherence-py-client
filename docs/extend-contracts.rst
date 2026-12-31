@@ -34,11 +34,11 @@ provide. Neither label indicates a new Python method.
      - Invalidate all or present keys. Auto selects present keys.
      - Logical and listener-free modes require explicit acceptance of stale reads.
    * - Read values through a key view
-     - Local membership and an independent source query
-     - Client addition for a predicate-scoped fetch
+     - Local membership and predicate-scoped source operations
+     - Chunks can observe different source states.
    * - Mutate through a view
-     - Single-key guarded writes for key predicates
-     - Keep value-dependent writes disabled without an atomic guard.
+     - Key or current-entry guards and proposed scalar values
+     - Updates are atomic per entry. Projections remain read-only.
    * - Own a server trigger
      - Observe events and projections
      - Managed ownership needs a server contract.
@@ -161,16 +161,15 @@ applies the restriction in **one** server operation. It rejects an
 unrepresentable restriction because expanding the set or combining
 partial averages can change the result.
 
-Extend write paths check proposed entries against the view filter. A
-check on the client cannot protect a concurrent change to the stored value.
-Python's ``writable_view()`` uses a server-side key predicate. A value rule
-needs a decision on both the current and proposed entry under the same
-entry lock. Define whether a write can bring an absent or excluded key into
-scope, whether it can move a member out and how mapped nulls behave.
-A removal must check current membership. Require a supported processor
-that can make those decisions and apply any expiry atomically. Otherwise
-leave the operation unavailable. Keep arbitrary inverse projections and
-backing-cache clear through a filtered view unsupported.
+Extend write paths check proposed entries against the view filter.
+Python's ``proposed_view()`` admits strings and signed 32-bit integers
+using immutable value comparisons and an optional storage-side key
+guard. A proposal can replace an excluded mapping or insert a new one.
+Choose ``updating_view()`` when the **current** entry must match the
+predicate. It can move a member out of scope. ``writable_view()`` tests
+only key eligibility on put. All three check current membership for
+removal. A scoped clear removes matching entries individually. There is
+no view expiry option, inverse projection or backing-cache truncate.
 
 A scoped bulk processor can guard each key independently. Reject repeated
 targets. A missing row or null result alone cannot prove application.
