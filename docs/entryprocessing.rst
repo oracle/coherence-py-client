@@ -16,6 +16,27 @@ access to the entry it is processing for the duration of its execution.
 See the utility class `Processors <api_reference.html#processors>`_ for the
 entry processors supported out-of-the-box by this client.
 
+Reusing a processor chain
+-------------------------
+
+Keep the result of every ``and_then()`` call. Extending a chain creates a
+new ordered list of steps. Earlier chains and their conditional wrappers
+keep their original steps. The child processors are shared, so configure
+them before composing the chain.
+
+.. code-block:: python
+
+    reads = Processors.extract("name").and_then(Processors.extract("age"))
+    update = reads.and_then(Processors.update("age", 42))
+
+    # Only the second invocation changes the entry.
+    name, age = await cache.invoke(key, reads)
+    name, old_age, updated = await cache.invoke(key, update)
+
+Each step contributes one result in order. Appending a composite as a
+step keeps its results nested. If older code calls ``chain.and_then(step)``
+for its side effect, change it to ``chain = chain.and_then(step)``.
+
 Selecting keys for a processor
 ------------------------------
 

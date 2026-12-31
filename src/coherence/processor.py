@@ -130,13 +130,11 @@ class CompositeProcessor(EntryProcessor[R]):
         :param processors: the entry processor array
         """
         super().__init__()
-        self.processors: list[EntryProcessor[Any]] = list()
-        for p in processors:
-            self.processors.append(p)
+        self.processors: list[EntryProcessor[Any]] = list(processors)
 
     def and_then(self, processor: EntryProcessor[Any]) -> CompositeProcessor[R]:
-        self.processors.append(processor)
-        return self
+        """Return a new chain that shares the steps and leaves this chain unchanged."""
+        return CompositeProcessor(*self.processors, processor)
 
 
 @proxy("processor.ConditionalProcessor")
