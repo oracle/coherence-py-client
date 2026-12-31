@@ -21,6 +21,7 @@ from ._aggregate_result import aggregate_decoder
 from ._expiry import UNVERIFIED, CacheServiceInfo
 from ._pof_query import decode_record, record_mode
 from ._processor_result import processor_decoder
+from ._query_keys import query_keys
 from .aggregator import EntryAggregator, RecordType
 from .cache_service_messages_v1_pb2 import EnsureCacheRequest, ExecuteRequest, IndexRequest, KeyOrFilter, KeysOrFilter
 from .cache_service_messages_v1_pb2 import MapListenerRequest as V1MapListenerRequest
@@ -274,6 +275,25 @@ class KeyTransformer(ResponseTransformer[K]):
         return self.serializer.deserialize_key(_key_frame(response))
 
 
+class _QueryKeyTransformer(ResponseTransformer[Any]):
+    def __init__(self, serializer: Serializer, frames: tuple[bytes, ...], *, raw: bool = False):
+        super().__init__(serializer)
+        self._keys = _BulkKeys(serializer, frames)
+        self._raw = raw
+
+    def transform(self, response: NamedCacheResponse) -> Any:
+        frame = _key_frame(response)
+        if self._raw:
+            self._keys.check(frame)
+            return frame
+        return self._keys.decode(frame)
+
+
+class _QueryValueTransformer(KeyValueTransformer[K, V]):
+    def transform(self, response: NamedCacheResponse) -> Any:
+        return super().transform(response).value
+
+
 class CookieTransformer(ResponseTransformer[bytes]):
     def transform(self, response: NamedCacheResponse) -> bytes:
         bytes_value = BytesValue()
@@ -409,6 +429,7 @@ class StreamingDispatcher(ResponseObserver, Dispatcher, QueryIterator[T]):
         self._deadline: Optional[asyncio.TimerHandle] = None
         self._closed = False
         self._on_terminal: Callable[[bool], None] | None = None
+        self._empty_query = False
 
     def _next(self, response: NamedCacheResponse) -> None:
         if self._complete:
@@ -443,6 +464,10 @@ class StreamingDispatcher(ResponseObserver, Dispatcher, QueryIterator[T]):
 
     async def dispatch(self, stream_handler: Any) -> None:
         from . import _TIMEOUT_CONTEXT_VAR
+
+        if self._empty_query:
+            self._done()
+            return
 
         self._stream_handler = stream_handler
         self._expires_at = asyncio.get_running_loop().time() + _TIMEOUT_CONTEXT_VAR.get(self._timeout)
@@ -1400,42 +1425,53 @@ class RequestFactoryV1:
     def values_request(
         self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None
     ) -> StreamingDispatcher[V]:
-        query_request = self._query_request(filter, comparator)
-
-        named_cache_request: NamedCacheRequest = self._create_named_cache_request(
-            query_request, NamedCacheRequestType.QueryValues
-        )
-
-        return StreamingDispatcher(
-            self.request_timeout,
-            self.create_proxy_request(named_cache_request),
-            BytesValueTransformer(self._serializer),  # type: ignore
-        )
+        query = self._query_request(filter, comparator)
+        frames = query_keys(self._serializer, query.filter)
+        if frames is not None:
+            transform: ResponseTransformer[Any] = _QueryValueTransformer(
+                self._serializer, keys=_BulkKeys(self._serializer, frames)
+            )
+            kind = NamedCacheRequestType.QueryEntries
+        else:
+            transform = BytesValueTransformer(self._serializer)
+            kind = NamedCacheRequestType.QueryValues
+        return self._query_stream(query, kind, transform, frames)
 
     def keys_request(self, filter: Optional[Filter] = None) -> StreamingDispatcher[K]:
-        return self._key_query(filter, KeyTransformer(self._serializer))
+        return self._key_query(filter, False)
 
     def key_frames_request(self, filter: Filter) -> StreamingDispatcher[bytes]:
-        return self._key_query(filter, _KeyFrameTransformer(self._serializer))
+        return self._key_query(filter, True)
 
-    def _key_query(self, filter: Filter | None, transformer: ResponseTransformer[T]) -> StreamingDispatcher[T]:
-        request = self._create_named_cache_request(self._query_request(filter), NamedCacheRequestType.QueryKeys)
-        return StreamingDispatcher(self.request_timeout, self.create_proxy_request(request), transformer)
+    def _query_stream(
+        self, query: QueryRequest, kind: Any, transformer: ResponseTransformer[T], frames: tuple[bytes, ...] | None
+    ) -> StreamingDispatcher[T]:
+        request = self._create_named_cache_request(query, kind)
+        stream = StreamingDispatcher(self.request_timeout, self.create_proxy_request(request), transformer)
+        stream._empty_query = frames == ()
+        return stream
+
+    def _key_query(self, filter: Filter | None, raw: bool) -> StreamingDispatcher[Any]:
+        query = self._query_request(filter)
+        frames = query_keys(self._serializer, query.filter)
+        transformer: ResponseTransformer[Any]
+        if frames is not None:
+            transformer = _QueryKeyTransformer(self._serializer, frames, raw=raw)
+        else:
+            transformer = _KeyFrameTransformer(self._serializer) if raw else KeyTransformer(self._serializer)
+        return self._query_stream(query, NamedCacheRequestType.QueryKeys, transformer, frames)
 
     def entries_request(
         self, filter: Optional[Filter] = None, comparator: Optional[Comparator] = None, *, retain_value: bool = False
     ) -> StreamingDispatcher[MapEntry[K, V]]:
-        query_request = self._query_request(filter, comparator)
-
-        named_cache_request: NamedCacheRequest = self._create_named_cache_request(
-            query_request, NamedCacheRequestType.QueryEntries
+        query = self._query_request(filter, comparator)
+        frames = query_keys(self._serializer, query.filter)
+        transformer: KeyValueTransformer[K, V] = KeyValueTransformer(
+            self._serializer,
+            retain_value=retain_value,
+            keys=_BulkKeys(self._serializer, frames) if frames is not None else None,
         )
-
-        return StreamingDispatcher(
-            self.request_timeout,
-            self.create_proxy_request(named_cache_request),
-            KeyValueTransformer(self._serializer, retain_value=retain_value),
-        )
+        return self._query_stream(query, NamedCacheRequestType.QueryEntries, transformer, frames)
 
     def page_request(self, keys_only: bool = False, values_only: bool = False) -> PagingDispatcher[T]:
         """

@@ -66,7 +66,11 @@ async def test_failed_last_chunk_discards_all(source: Source, failure: str) -> N
         source.rows.finish(ValueError("failure"))
     else:
         source.row("256" if failure == "duplicate" else "0", "bad")
-        source.rows.finish()
+        if source.rows.version == 0:
+            source.rows.finish()
+        else:
+            # Reply validation retires this request before a late Complete.
+            assert not source.rows.observers
     with pytest.raises(ValueError, match="Duplicate|Unexpected|failure"):
         await read
     assert len(source.rows.filters) == 3 and not source.rows.observers

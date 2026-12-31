@@ -955,3 +955,18 @@ immutable snapshot with these fields.
   reloads. Initial load, ordinary repairs and failed attempts do not increment it.
 * ``last_error`` retains the latest recovery error or terminal failure message
   after a successful rebuild. Initially it is ``None``.
+
+Restricted reply identities
+---------------------------
+
+Queries using :meth:`~coherence.filter.Filters.for_keys` validate returned key
+identities before decoding values. This includes final JSON controls produced
+by serialization handlers. Restricted value queries use entry replies so that
+each value has a verifiable key. Empty restrictions validate locally and send
+no query.
+
+JSON and POF bulk reads and processor streams reject foreign or repeated reply
+keys. Valid omitted rows remain valid, including processors that return no row.
+A streamed prefix may already have been delivered when a later row fails.
+The operation ends with an error and is never replayed. These checks cannot
+recover key distinctions already erased by server-side serializer conversion.
