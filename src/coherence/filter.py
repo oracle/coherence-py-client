@@ -464,6 +464,14 @@ class InKeySetFilter(Filter, Generic[K]):
         self.keys = list(keys)
 
 
+@dataclass(frozen=True, slots=True)
+class _ViewKeys(Filter):
+    """The private aggregate selector and the corresponding expected reducer keys."""
+
+    predicate: Filter
+    frames: tuple[bytes, ...]
+
+
 @proxy("filter.InFilter")
 class InFilter(ComparisonFilter):
     def __init__(self, extractor_or_method: ExtractorExpression[T, E], values: Set[Any]):

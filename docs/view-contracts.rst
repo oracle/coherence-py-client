@@ -16,7 +16,7 @@ result matters. Choose ``cache.key_view(predicate)`` for membership alone,
 or ``cache.extracted_view(predicate, extractor)`` for a property extracted
 on the server. For atomic single-key writes with a key-only predicate,
 use ``cache.writable_view(predicate)``. Each waits for both subscriptions, a complete query and reconciliation before
-publishing the initial result. Reads are local. Losing event coverage
+publishing the initial result. Snapshots are local. Losing event coverage
 withdraws the result until recovery succeeds. Use ``view.changes()`` to
 observe committed local transitions, including a reset and fresh replay
 after a gap. Use ``cache.listen_projected()`` for individual server-side
@@ -54,9 +54,10 @@ A key view loads no values. Python can also restrict a subscription by
 serialized key or by a synchronous predicate over committed rows. Both
 filters apply before the subscription budget is charged.
 
-A Python ``cache.add_index()`` request targets the server. Fetch values
-explicitly from the backing cache if a key view is insufficient. Membership
-may change between a local check and a remote read.
+A Python ``cache.add_index()`` request targets the server. Use ``get_from_source()``
+or ``get_all_from_source()`` to fetch matching values under the frozen
+predicate. All views support scoped source queries and aggregation. A
+fresh result can differ from the last committed local image.
 
 The JavaScript and Go clients also support independently closable typed
 and encoded readers. Python offers an entry or byte capacity per reader.

@@ -286,7 +286,7 @@ filtered result once for the entire batch and keeps only the requested keys.
 A failed or incomplete query never triggers this fallback or publishes a
 partial result.
 
-After opening, reads are local and eventually consistent. They use the last
+After opening, snapshot reads are local and eventually consistent. They use the last
 complete result while the server rechecks changed keys. Once all chunks in a
 batch succeed, clean answers are published together. Keys that changed again
 keep their previous values until a subsequent check. Use a fresh server
@@ -294,6 +294,49 @@ query when you need the current backing result. ``contains_key`` distinguishes
 an absent entry from a stored ``None``. Values and snapshots are copied.
 A snapshot is a tuple of ``MapEntry`` objects so keys such as ``True`` and
 ``1`` can remain distinct.
+
+Reading through a view
+~~~~~~~~~~~~~~~~~~~~~~
+
+Every view can query its backing cache directly. These requests apply
+the predicate frozen when the view opened. They bypass near caches and
+leave the local image alone. A projected or extracted view returns the
+original **source values**. A keys-only view retains no additional values.
+
+.. code-block:: python
+
+    large = Filters.greater("amount", 100)
+    pending = Filters.equals("status", "pending")
+    async with await cache.key_view(large) as orders:
+        row = await orders.get_from_source("order-42")
+        if row is not None:
+            print(row.key, row.value)
+        rows = await orders.get_all_from_source(["order-42", "order-19"])
+        waiting = await orders.entries_from_source(pending)
+        total = await orders.aggregate_from_source(Aggregators.sum("amount"), filter=pending)
+        selected = await orders.aggregate_from_source(Aggregators.count(), keys=["order-19"])
+
+A single lookup returns a ``MapEntry`` for a match, even for a stored
+null. It returns ``None`` if the key is absent or excluded. Bulk lookups
+return an ordered tuple of matches, keeping the first request for each
+serialized identity. An empty iterable performs no lookup. Requests use
+up to 256 keys per chunk under one deadline. If a key cannot be embedded
+safely in a restriction, the client scans the filtered result once and
+keeps only requested matches. Writes may be visible between chunks.
+
+Use ``entries_from_source()`` for all matching rows in server order.
+An optional extra predicate must be a supported view predicate. The
+view's entry and byte limits apply independently to the distinct keys
+requested and to the staged entries. A failed chunk, timeout, close or
+change of generation discards the answer. Wait for readiness after a gap.
+
+``aggregate_from_source()`` runs a single server reduction. Omit both
+selectors for all members, or specify either an extra filter or an
+iterable of keys. Repeated keys contribute once. An empty iterable
+uses a never-matching filter so the server computes its own empty result.
+Unsafe restrictions, including JSON keys outside strings, booleans and
+signed 32-bit integers, fail locally. Existing aggregator restrictions
+and server errors still apply.
 
 Guarded single-key writes
 ~~~~~~~~~~~~~~~~~~~~~~~~~

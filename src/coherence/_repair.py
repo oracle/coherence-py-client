@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import aclosing
 from copy import deepcopy
 from inspect import isawaitable
-from typing import TYPE_CHECKING, Any, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 
 from . import _pof
 from . import filter as f
@@ -194,12 +194,20 @@ class RepairQuery(Generic[K, V]):
             return f._EncodedEventFilter(self._serializer.serialize_control(projection))
         return f.MapEventFilter(_ENTER if self._keys_only else _UPSERT, deepcopy(self._predicate))
 
+    def source_predicate(self, extra: f.Filter | None = None) -> f.Filter:
+        if self._serializer.serialize_control(self._predicate, query=True) != self._encoded:
+            raise ValueError("View predicate encoding changed")
+        if extra is None:
+            return self._predicate
+        memo: dict[int, object] = {}
+        _validate_predicate(extra, memo)
+        return self._predicate.And(deepcopy(extra, memo))
+
     def write_guard(self, *, remove: bool = False) -> f.Filter:
         if not _key_only(self._predicate):
             raise ValueError("A writable view requires a key-only predicate")
-        if self._serializer.serialize_control(self._predicate, query=True) != self._encoded:
-            raise ValueError("View predicate encoding changed")
-        return f.Filters.present().And(self._predicate) if remove else self._predicate
+        predicate = self.source_predicate()
+        return f.Filters.present().And(predicate) if remove else predicate
 
     def _identity(self, key: K) -> bytes:
         if key is None:
@@ -235,6 +243,64 @@ class RepairQuery(Generic[K, V]):
         else:
             for start in range(0, len(pending), 256):
                 yield pending[start : start + 256]
+
+    async def source_keys(self, keys: Iterable[K]) -> dict[bytes, K]:
+        # Take ownership before advancing a potentially mutable input iterator.
+        result: dict[bytes, K] = {}
+        remaining = self._max_bytes
+        for n, key in enumerate(keys, 1):
+            frame = self._identity(key)
+            if frame not in result:
+                remaining -= len(frame)
+                if remaining < 0 or len(result) >= self._max_entries:
+                    raise ViewCapacityError("Source selection capacity exceeded")
+                result[frame] = self.event_key(frame)[0]
+            if n % 64 == 0:
+                await asyncio.sleep(0)
+        return result
+
+    async def source_scope(self, keys: Iterable[K] | None, extra: f.Filter | None) -> f.Filter:
+        if keys is not None and extra is not None:
+            raise ValueError("Specify keys or a filter, not both")
+        if keys is None:
+            return self.source_predicate(extra)
+        selected = await self.source_keys(keys)
+        if not all(self._restrictable(k) for k in selected.values()):
+            raise ValueError("Cannot restrict source aggregation to these keys")
+        predicate = self.source_predicate()
+        scope = f.Filters.for_keys(predicate, selected.values()) if selected else f.Filters.never()
+        return f._ViewKeys(scope, tuple(selected))
+
+    async def source_entries(self, keys: Iterable[K] | None, extra: f.Filter | None) -> tuple[MapEntry[K, V], ...]:
+        # Reuse the ordinary entry reader with independent budgets. Never call
+        # the projection or charge anything to a pending repair.
+        remaining = self._max_bytes
+
+        def reserve(size: int) -> None:
+            nonlocal remaining
+            remaining -= size
+            if remaining < 0:
+                raise ViewCapacityError("Source result byte limit exceeded")
+
+        query = RepairQuery(
+            self._cache,
+            self.source_predicate(extra),
+            max_entries=self._max_entries,
+            max_bytes=self._max_bytes,
+            max_dirty_keys=self._max_entries,
+            reserve_pending=reserve,
+        )
+        order: Iterable[bytes]
+        if keys is None:
+            rows = await query.read()
+            order = rows.keys()
+        else:
+            requested = await self.source_keys(keys)
+            rows = {}
+            for batch in self.batches(requested.values()):
+                rows.update(await query.read(batch))
+            order = requested.keys()
+        return tuple(cast(MapEntry[K, V], rows[key]) for key in order if key in rows)
 
     async def _stage(self, entry: MapEntry[K, V] | None) -> _ViewRow[K, V]:
         if self._processor is not None and entry is not None:
@@ -282,9 +348,7 @@ class RepairQuery(Generic[K, V]):
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
         async with asyncio.timeout_at(deadline):
-            predicate = self._predicate
-            if self._serializer.serialize_control(predicate, query=True) != self._encoded:
-                raise ValueError("View predicate encoding changed")
+            predicate = self.source_predicate()
             requested: dict[bytes, K] | None = None
             restricted = False
             if keys is not None:

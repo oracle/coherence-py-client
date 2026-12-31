@@ -32,7 +32,7 @@ from .common_messages_v1_pb2 import BinaryKeyAndValue, CollectionOfBytesValues, 
 from .comparator import Comparator
 from .entry import MapEntry
 from .extractor import ValueExtractor
-from .filter import _EVENT_SELECTORS, Filter, Filters, MapEventFilter, _EncodedEventFilter
+from .filter import _EVENT_SELECTORS, Filter, Filters, MapEventFilter, _EncodedEventFilter, _ViewKeys
 from .messages_pb2 import (
     AddIndexRequest,
     AggregateRequest,
@@ -545,7 +545,7 @@ def _listener_filter(serializer: Serializer, target: Filter | _EncodedEventFilte
 def _execution_filter(serializer: Serializer, predicate: Filter, *, view_query: bool = False) -> bytes:
     if isinstance(predicate, _EVENT_SELECTORS):
         raise ValueError("Event selector requires a standalone listener")
-    # Only an internal, read-only extraction can carry a view's InKeySetFilter.
+    # Only internal view queries can carry a view's InKeySetFilter.
     return serializer.serialize_control(predicate, query=view_query)
 
 
@@ -743,7 +743,7 @@ class RequestFactory:
     ) -> AggregateRequest:
         if keys is not None and filter is not None:
             raise ValueError(_KEYS_FILTERS_EXCLUSIVE)
-        record_mode(aggregator, self._serializer.format, keys)
+        record_mode(aggregator, self._serializer.format, filter.frames if isinstance(filter, _ViewKeys) else keys)
 
         r: AggregateRequest = AggregateRequest(
             scope=self._scope,
@@ -752,7 +752,10 @@ class RequestFactory:
             aggregator=self._serializer.serialize_control(aggregator),
         )
 
-        self._execution_target(r, keys, filter)
+        if isinstance(filter, _ViewKeys):
+            self._execution_target(r, None, filter.predicate, view_query=True)
+        else:
+            self._execution_target(r, keys, filter)
         return r
 
     def _execution_target(
@@ -1276,7 +1279,8 @@ class RequestFactoryV1:
     ) -> UnaryDispatcher[Optional[R]]:
         if keys is not None and filter is not None:
             raise ValueError(_KEYS_FILTERS_EXCLUSIVE)
-        mode = record_mode(aggregator, self._serializer.format, keys)
+        selected = filter.frames if isinstance(filter, _ViewKeys) else None
+        mode = record_mode(aggregator, self._serializer.format, selected if selected is not None else keys)
 
         if keys is not None:
             cache_request = ExecuteRequest(
@@ -1291,7 +1295,11 @@ class RequestFactoryV1:
             cache_request = ExecuteRequest(
                 agent=self._serializer.serialize_control(aggregator),
                 keys=KeysOrFilter(
-                    filter=_execution_filter(self._serializer, filter),
+                    filter=(
+                        _execution_filter(self._serializer, filter.predicate, view_query=True)
+                        if isinstance(filter, _ViewKeys)
+                        else _execution_filter(self._serializer, filter)
+                    ),
                 ),
             )
         else:
@@ -1309,7 +1317,7 @@ class RequestFactoryV1:
                 control_result=True,
                 record_type=mode,
                 aggregate=aggregate_decoder(
-                    aggregator, self._serializer, cache_request.keys.keys.values if keys is not None else None
+                    aggregator, self._serializer, cache_request.keys.keys.values if keys is not None else selected
                 ),
             ),
         )
