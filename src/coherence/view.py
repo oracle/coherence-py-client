@@ -22,13 +22,13 @@ from weakref import WeakSet
 from . import _pof
 from ._local_query import local_filter, local_order
 from ._repair import RepairQuery, ViewCapacityError, _row_size, _value_frame, _ViewRow
-from ._view_write import Proposal, ViewWriteError, decision, mutation
+from ._view_write import Proposal, ViewWriteError, ViewWriteResult, decision, mutation, outcome, returning
 from .aggregator import EntryAggregator
 from .entry import MapEntry
 from .event import MapEvent, MapLifecycleEvent, _InternalListener, _MapEventsManager
 from .extractor import ValueExtractor
 from .filter import Filter, Filters
-from .processor import ConditionalProcessor, EntryProcessor, _PreparedPut
+from .processor import ConditionalProcessor, EntryProcessor, _PreparedPut, _TimedValue
 from .view_changes import ViewChangeKind, ViewSubscription, _Notice
 
 if TYPE_CHECKING:
@@ -118,6 +118,7 @@ class _ViewBase(Generic[K, V]):
         self._remove = self._query.remove_filter
         self._upsert = self._query.upsert_filter
         self._max_entries = max_entries
+        self._replacing = False
         self._max_dirty_keys = max_dirty_keys
         self._status = ViewStatus.STARTING
         self._error: Exception | None = None
@@ -266,6 +267,33 @@ class _ViewBase(Generic[K, V]):
 
     async def __aexit__(self, *args: object) -> None:
         await self.close()
+
+    async def _replace(self, other: Callable[..., _Row]) -> _Row:
+        self._require_ready()
+        if self._replacing:
+            raise RuntimeError("View replacement already in progress")
+        self._replacing = True
+        try:
+            replacement: Any = other(
+                self._query._cache,
+                self._query.source_predicate(),
+                max_entries=self._max_entries,
+                max_dirty_keys=self._max_dirty_keys,
+                max_bytes=self._max_bytes,
+                max_pending_bytes=self._max_pending_bytes,
+                recovery_timeout_seconds=self._recovery_timeout,
+                verify_interval_seconds=self._interval,
+            )
+            await replacement._start()
+            try:
+                self._require_ready()
+                await self.close()
+            except BaseException:
+                await replacement.close()
+                raise
+            return replacement
+        finally:
+            self._replacing = False
 
     async def _source_read(self, read: Callable[[], Awaitable[E]]) -> E:
         from . import _TIMEOUT_CONTEXT_VAR
@@ -725,6 +753,10 @@ class CacheView(_ValueView[K, V, V]):
     result is available. Capacity or exhausted recovery failures are terminal.
     """
 
+    async def to_keys(self) -> KeyView[K, V]:
+        """Open a fresh read-only key image and close this view once the new one is ready."""
+        return await self._replace(KeyView)
+
     async def index(self, *, max_bytes: int | None = None, java_strings: bool = False) -> ViewIndex[K, V]:
         """Index the exact stored values of this generation locally."""
         return ViewIndex(self, java_strings=java_strings, max_bytes=max_bytes)
@@ -794,10 +826,37 @@ class _GuardedView(CacheView[K, V]):
     _proposal: Proposal | None = None
     _existing_only = False
 
+    def __init__(self, cache: NamedMap[K, V], predicate: Filter, **options: Any) -> None:
+        super().__init__(cache, predicate, **options)
+        self._blocked = asyncio.Event()
+
+    @property
+    def read_only(self) -> bool:
+        """Whether this writer has permanently stopped admitting new writes."""
+        return self._blocked.is_set()
+
+    def make_read_only(self) -> None:
+        """Stop new writes through this view. Already admitted requests may complete."""
+        self._blocked.set()
+
+    def _writable(self) -> None:
+        self._require_ready()
+        if self.read_only:
+            raise PermissionError("View is permanently read-only")
+
+    def _expiry(self, ttl: int | None, *, prior: bool = False) -> int:
+        expiry = getattr(self._query._cache, "_default_expiry", 0) if ttl is None else ttl
+        if type(expiry) is not int or not -1 <= expiry <= 2**31 - 1:
+            raise ValueError("Expected expiry in whole milliseconds from -1 to 2147483647")
+        if expiry and (prior or self._proposal is None or self._proposal.has_guard):
+            raise ValueError("A guarded view processor cannot set expiry. Specify ttl=0 for processor defaults")
+        return expiry
+
     def _put_guard(self, value: V | None) -> Filter:
         if self._proposal is not None:
             self._query.source_predicate()
-            self._proposal.validate(value)
+            if not self._proposal.record:
+                self._proposal.validate(value)
             return self._proposal.guard
         if self._existing_only:
             return Filters.present().And(self._query.source_predicate())
@@ -807,20 +866,73 @@ class _GuardedView(CacheView[K, V]):
         if self._generation == generation:
             self._retire(error if isinstance(error, Exception) else ConnectionError("View write cancelled"))
 
-    async def put(self, key: K, value: V | None) -> bool:
-        """Return the entry-side decision under this view's admission policy."""
-        self._require_ready()
+    def _prepare(
+        self, frame: bytes, value: V | None, *, timed: bool, prior: bool = False
+    ) -> _PreparedPut | _TimedValue:
+        guard = self._put_guard(value)
+        codec = self._query._serializer
+        if timed:
+            assert self._proposal is not None
+            data = codec.serialize(value)
+            self._proposal.validate_packet(data, step=None)
+            return _TimedValue(frame, data)
+        action = mutation(guard, value, record=self._proposal is not None and self._proposal.record)
+        if prior:
+            action = returning(self._member(), action)
+        payload = codec.serialize_control(action)
+        if self._proposal is not None and self._proposal.record:
+            self._proposal.validate_packet(payload, step=-1)
+        return _PreparedPut(frame, payload)
+
+    def _member(self) -> Filter:
+        return Filters.present().And(self._query.source_predicate())
+
+    async def put(self, key: K, value: V | None, *, ttl: int | None = None) -> bool:
+        """Apply this policy at the entry. Only pure proposals support nonzero expiry."""
+        self._writable()
+        expiry = self._expiry(ttl)
+        if expiry or (self._proposal is not None and self._proposal.record):
+            owned, frame = self._target(key, set())
+            prepared = self._prepare(frame, value, timed=bool(expiry))
+            self._writable()
+            return await self._write(owned, prepared, expiry)
         return await self._write(key, mutation(self._put_guard(value), value))
 
     async def remove(self, key: K) -> bool:
         """Remove only a present entry currently matching the full predicate."""
-        self._require_ready()
-        guard = Filters.present().And(self._query.source_predicate())
-        return await self._write(key, mutation(guard, remove=True))
+        self._writable()
+        return await self._write(key, mutation(self._member(), remove=True))
 
-    async def _write(self, key: K, processor: EntryProcessor[Any]) -> bool:
+    async def put_returning(self, key: K, value: V | None, *, ttl: int | None = None) -> ViewWriteResult[V]:
+        """Return the decision and prior in-view mapping in one entry operation."""
+        self._writable()
+        self._expiry(ttl, prior=True)
+        owned, frame = self._target(key, set())
+        action = self._prepare(frame, value, timed=False, prior=True)
+        assert isinstance(action, _PreparedPut)
+        return await self._prior(owned, action, self._existing_only)
+
+    async def remove_returning(self, key: K) -> ViewWriteResult[V]:
+        """Remove a member and return its previous mapping, including a mapped null."""
+        self._writable()
+        member = self._member()
+        return await self._prior(key, returning(member, mutation(member, remove=True)), True)
+
+    async def _prior(self, key: K, action: EntryProcessor[Any], existing_only: bool) -> ViewWriteResult[V]:
+        self._writable()
         generation = self._generation
         try:
+            return outcome(await self._query._cache.invoke(key, action), existing_only=existing_only)
+        except (Exception, asyncio.CancelledError) as error:
+            self._lost_write(generation, error)
+            raise
+
+    async def _write(self, key: K, processor: EntryProcessor[Any] | _TimedValue, expiry: int = 0) -> bool:
+        generation = self._generation
+        try:
+            if isinstance(processor, _TimedValue):
+                await cast(Any, self._query._cache).put(key, processor, ttl=expiry)
+                return True
             return decision(await self._query._cache.invoke(key, processor))
         except (Exception, asyncio.CancelledError) as error:
             self._lost_write(generation, error)
@@ -844,16 +956,19 @@ class _GuardedView(CacheView[K, V]):
         self._require_ready()
         self._check_generation(generation, deadline)
 
-    async def put_all(self, entries: Mapping[K, V | None] | Iterable[tuple[K, V | None]]) -> tuple[bool, ...]:
+    async def put_all(
+        self, entries: Mapping[K, V | None] | Iterable[tuple[K, V | None]], *, ttl: int | None = None
+    ) -> tuple[bool, ...]:
         """Validate the batch, then invoke one guarded put per key in order.
 
         A ViewWriteError carries confirmed decisions up to the failed call.
         Earlier writes can survive an error. Never retry a batch blindly.
         """
-        self._require_ready()
+        self._writable()
         generation = self._generation
         deadline = asyncio.get_running_loop().time() + self._write_timeout()
-        pending: list[tuple[K, _PreparedPut]] = []
+        expiry = self._expiry(ttl)
+        pending: list[tuple[K, _PreparedPut | _TimedValue]] = []
         seen: set[bytes] = set()
         remaining = self._max_bytes
         decisions: list[bool] = []
@@ -862,18 +977,19 @@ class _GuardedView(CacheView[K, V]):
             async with asyncio.timeout_at(deadline):
                 for k, v in entries.items() if isinstance(entries, Mapping) else entries:
                     key, frame = self._target(k, seen)
-                    processor = mutation(self._put_guard(v), v)
-                    payload = self._query._serializer.serialize_control(processor)
+                    packet = self._prepare(frame, v, timed=bool(expiry))
+                    payload = packet.frame if isinstance(packet, _TimedValue) else packet.agent
                     remaining -= len(frame) + len(payload)
                     if remaining < 0 or len(pending) >= self._max_entries:
                         raise ViewCapacityError("View write batch capacity exceeded")
-                    pending.append((key, _PreparedPut(frame, payload)))
+                    pending.append((key, packet))
                     if len(pending) % 64 == 0:
                         await asyncio.sleep(0)
+                self._writable()
                 for key, prepared in pending:
                     self._admit(generation, deadline)
                     started = True
-                    decisions.append(await self._write(key, prepared))
+                    decisions.append(await self._write(key, prepared, expiry))
         except Exception as error:
             if not started:
                 raise
@@ -902,7 +1018,7 @@ class _GuardedView(CacheView[K, V]):
     async def _process(
         self, processor: EntryProcessor[Any] | None, keys: Iterable[K] | None, extra: Filter | None
     ) -> tuple[MapEntry[K, Any], ...]:
-        self._require_ready()
+        self._writable()
         if keys is not None and extra is not None:
             raise ValueError("Specify keys or a filter, not both")
         generation = self._generation
@@ -922,6 +1038,7 @@ class _GuardedView(CacheView[K, V]):
                     if not targets:
                         return ()
 
+                self._writable()
                 self._admit(generation, deadline)
                 started = True
                 # The outer filter limits candidate entries. The processor
@@ -970,7 +1087,7 @@ class WritableView(_GuardedView[K, V]):
 
     async def invoke(self, key: K, processor: EntryProcessor[E]) -> E | None:
         """Run on one present matching entry. A null result cannot confirm a change."""
-        self._require_ready()
+        self._writable()
         generation = self._generation
         guard = Filters.present().And(self._query.source_predicate())
         if not isinstance(processor, EntryProcessor):
@@ -997,15 +1114,21 @@ class WritableView(_GuardedView[K, V]):
 class ProposedView(_GuardedView[K, V]):
     """Validate a proposed scalar independently of the old value and guard its key on storage."""
 
-    def __init__(self, cache: NamedMap[K, V], predicate: Filter, **options: Any):
+    def __init__(self, cache: NamedMap[K, V], predicate: Filter, *, _record: bool = False, **options: Any):
         super().__init__(cache, predicate, **options)
-        self._proposal = Proposal(self._query.source_predicate(), pof=self._query._serializer.format == "pof")
+        self._proposal = Proposal(
+            self._query.source_predicate(), pof=self._query._serializer.format == "pof", record=_record
+        )
 
 
 class KeyView(_ViewBase[K, V]):
     """A read-only set of matching keys created by :meth:`NamedMap.key_view`."""
 
     _keys_only = True
+
+    async def to_values(self) -> CacheView[K, V]:
+        """Replace this key view with a freshly synchronized read-only full view."""
+        return await self._replace(CacheView)
 
     def changes(
         self,

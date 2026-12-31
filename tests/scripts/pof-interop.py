@@ -82,6 +82,7 @@ from tests.versioned_controls import versioned_controls
 from tests.view_changes import view_changes
 from tests.view_indexes import view_indexes
 from tests.view_mutations import view_mutations
+from tests.view_outcomes import view_outcomes
 from tests.view_predicates import view_predicates
 from tests.view_recovery import periodic_and_session_close, view_recovery
 from tests.view_selection import view_selection
@@ -757,6 +758,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(required_extractors(session, writer, service))
                                 runner.run(composite_results(session, writer, service))
                                 runner.run(local_view_queries(session, writer, service))
+                                runner.run(view_outcomes(session, writer, service))
                                 runner.run(query_close(session, service))
                                 runner.run(filtered_pages(session, writer, service, numbered_pages))
                                 runner.run(between_controls(session, service))

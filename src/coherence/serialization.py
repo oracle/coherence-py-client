@@ -557,6 +557,8 @@ class JavaProxyPickler(jsonpickle.Pickler):
         return self._flatten_fields(obj)
 
     def _flatten_fields(self, obj: Any) -> Any:
+        from .processor import ConditionalPut
+
         result = super()._flatten_obj(obj)
         object_type = type(obj)
         alias = self._bindings.aliases.get(object_type)
@@ -578,6 +580,9 @@ class JavaProxyPickler(jsonpickle.Pickler):
                     # if the value being serialized is a dict, serialize it as a list of key/value pairs
                     if (
                         isinstance(value_, dict)
+                        # A proposed JSON record is evaluated by its named fields.
+                        # Ordinary embedded dictionaries keep their Java Map encoding.
+                        and not (key == "value" and isinstance(obj, ConditionalPut) and obj._view_record)
                         and _META_CLASS not in value_
                         and _META_VERSION not in value_
                         and _META_ENUM not in value_
