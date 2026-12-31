@@ -20,6 +20,7 @@ from google.protobuf.wrappers_pb2 import BoolValue, BytesValue, Int32Value
 from ._aggregate_result import aggregate_decoder
 from ._expiry import UNVERIFIED, CacheServiceInfo
 from ._pof_query import decode_record, record_mode
+from ._processor_result import processor_decoder
 from .aggregator import EntryAggregator, RecordType
 from .cache_service_messages_v1_pb2 import EnsureCacheRequest, ExecuteRequest, IndexRequest, KeyOrFilter, KeysOrFilter
 from .cache_service_messages_v1_pb2 import MapListenerRequest as V1MapListenerRequest
@@ -131,7 +132,7 @@ class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
         self,
         serializer: Serializer,
         *,
-        control_result: bool = False,
+        control_result: Callable[[bytes], Any] | None = None,
         retain_value: bool = False,
         keys: _BulkKeys | None = None,
     ):
@@ -146,8 +147,14 @@ class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
         binary_key_value = BinaryKeyAndValue()
         if not response.message.Unpack(binary_key_value):
             raise ValueError("Expected BinaryKeyAndValue for entry")
-        if self._control_result:
-            return MapEntry._from_result(self.serializer, binary_key_value.key, binary_key_value.value, keys=self._keys)
+        if self._control_result is not None:
+            return MapEntry._from_result(
+                self.serializer,
+                binary_key_value.key,
+                binary_key_value.value,
+                keys=self._keys,
+                decode=self._control_result,
+            )
         return MapEntry._from_wire(
             self.serializer,
             binary_key_value.key,
@@ -158,7 +165,13 @@ class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
 
 
 class ValueTransformer(ResponseTransformer[V]):
-    def __init__(self, serializer: Serializer, *, control_result: bool = False, expected_key: bytes | None = None):
+    def __init__(
+        self,
+        serializer: Serializer,
+        *,
+        control_result: Callable[[bytes], Any] | None = None,
+        expected_key: bytes | None = None,
+    ):
         super().__init__(serializer)
         self._expected_key = expected_key
         self._control_result = control_result
@@ -171,8 +184,8 @@ class ValueTransformer(ResponseTransformer[V]):
             binary_key_value.key
         ) != self.serializer._key_identity(self._expected_key):
             raise ValueError("Unexpected key in Invoke reply")
-        if self._control_result:
-            return self.serializer.deserialize_result(binary_key_value.value)
+        if self._control_result is not None:
+            return self._control_result(binary_key_value.value)
         return self.serializer.deserialize(binary_key_value.value)
 
 
@@ -1259,7 +1272,9 @@ class RequestFactoryV1:
 
         return self._unary(
             named_cache_request,
-            ValueTransformer(self._serializer, control_result=True, expected_key=frame),
+            ValueTransformer(
+                self._serializer, control_result=processor_decoder(processor, self._serializer), expected_key=frame
+            ),
         )
 
     def invoke_all_request(
@@ -1303,7 +1318,7 @@ class RequestFactoryV1:
             self.create_proxy_request(named_cache_request),
             KeyValueTransformer(
                 self._serializer,
-                control_result=True,
+                control_result=processor_decoder(processor, self._serializer),
                 # The internal view query already validates its bounded repair set
                 # as a unit, as does its v0 counterpart.
                 keys=(

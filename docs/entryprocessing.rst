@@ -37,6 +37,13 @@ Each step contributes one result in order. Appending a composite as a
 step keeps its results nested. If older code calls ``chain.and_then(step)``
 for its side effect, change it to ``chain = chain.and_then(step)``.
 
+For each reported row the client checks that a composite returned one result
+per step, including nested chains and priority wrappers. A skipped conditional
+can return null. A bulk invocation may omit a key entirely. A malformed row
+raises an error and earlier rows remain delivered. Some mutations may already
+have committed, so retrying a failed invocation can repeat a write.
+
+
 Required conditions
 -------------------
 
