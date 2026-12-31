@@ -23,7 +23,7 @@ class NearCacheOptions:
         high_units: int = 0,
         high_units_memory: int = 0,
         prune_factor: float = 0.80,
-        mode: Literal["update", "refresh", "invalidate", "present", "auto"] = "update",
+        mode: Literal["update", "refresh", "invalidate", "present", "auto", "none"] = "update",
         *,
         encoded: bool = False,
     ) -> None:
@@ -31,12 +31,12 @@ class NearCacheOptions:
         Constructs a new NearCacheOptions.  These options, when present, will configure
         a NamedMap or NamedCache with a \"near cache\".  This near cache will locally
         cache entries to reduce the need to go to the network for entries that are
-        frequently accessed.  Changes made to, or removal of entries from the remote
-        cache will be reflected in the near cache.
+        frequently accessed. Independent readers can explicitly opt out
+        of entry notifications when stale reads are acceptable.
 
         :param ttl: the time-to-live, in millis, for entries held in the near cache.
-         Expiration resolution is to the 1/4 second, thus the minimum positive
-         ttl value is 250.  If the ttl is zero, then no expiry will be applied
+         Event-based modes have quarter-second resolution and accept zero
+         for no expiry. Listener-free readers require at least 256 ms.
         :param high_units: the maximum number of entries to be held by
          the near cache.  If this value is exceeded, the cache will be pruned
          down by the percentage defined by the prune_factor parameter
@@ -47,23 +47,33 @@ class NearCacheOptions:
         :param mode: "update" refreshes resident values on full events (v1 JSON).
          "refresh" uses full events for resident POF frames on v0 and v1.
          "invalidate" evicts on all-entry events. "present" uses per-key
-         invalidation, and "auto" selects "present". All modes except "update" require a
-         positive entry or byte limit.
+         invalidation, and "auto" selects "present". Independent readers
+         can use "none" for listener-free reads with a hard TTL of at least
+         256 ms from fill reservation. Peer changes can remain invisible
+         until that deadline. All modes except "update" require a positive
+         entry or byte limit.
         :param encoded: Cache POF frames for encoded() reads instead of typed
-         values. Requires a POF session and refresh or invalidation.
+         values. Requires a POF session.
         :param prune_factor: the prune factor defines the target cache
          size after exceeding the high_units or high_units_memory
          high-water mark
         """
         super().__init__()
+        if mode == "none":
+            if type(ttl) is not int or ttl < 256:
+                raise ValueError("Listener-free readers require a finite integer TTL of at least 256 ms")
+            if type(high_units) is not int or type(high_units_memory) is not int:
+                raise ValueError("Listener-free readers require an integer entry or byte limit")
         if high_units < 0 or high_units_memory < 0:
             raise ValueError("values for high_units and high_units_memory must be positive")
-        if mode not in ("update", "refresh", "invalidate", "present", "auto"):
-            raise ValueError("mode must be 'update', 'refresh', 'invalidate', 'present' or 'auto'")
+        if mode == "logical":
+            raise ValueError("Logical invalidation is unavailable because synthetic deletes can include expiry")
+        if mode not in ("update", "refresh", "invalidate", "present", "auto", "none"):
+            raise ValueError("mode must be 'update', 'refresh', 'invalidate', 'present', 'auto' or 'none'")
         if not isinstance(encoded, bool):
             raise TypeError("encoded must be a boolean")
         if encoded and mode == "update":
-            raise ValueError("Encoded near caching requires mode='refresh', 'invalidate', 'present' or 'auto'")
+            raise ValueError("Encoded near caching requires mode='refresh', 'invalidate', 'present', 'auto' or 'none'")
         if mode != "update" and not (high_units > 0 or high_units_memory > 0):
             raise ValueError(f"{mode} mode requires a positive high_units or high_units_memory")
         if ttl is None and high_units == 0 and high_units_memory == 0:
@@ -90,7 +100,7 @@ class NearCacheOptions:
         return self._encoded
 
     @property
-    def mode(self) -> Literal["update", "refresh", "invalidate", "present", "auto"]:
+    def mode(self) -> Literal["update", "refresh", "invalidate", "present", "auto", "none"]:
         """How to handle changes observed by the near cache."""
         return self._mode
 

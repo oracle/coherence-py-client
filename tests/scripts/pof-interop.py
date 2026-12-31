@@ -50,7 +50,7 @@ from tests.near_fills import near_fills
 from tests.near_invalidation import java_writer, near_invalidation
 from tests.near_lifecycle import near_lifecycle
 from tests.near_present import near_present
-from tests.near_readers import near_readers
+from tests.near_readers import listener_free, near_readers
 from tests.near_refresh import near_refresh
 from tests.numeric_aggregates import comparator_extrema, historical_double_max, numeric_aggregates
 from tests.path_controls import path_controls
@@ -753,6 +753,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(near_invalidation(session, writer, service))
                                 runner.run(near_present(session, writer, service))
                                 runner.run(near_readers(session, writer, service))
+                                runner.run(listener_free(session, writer, service))
                                 runner.run(read_bundles(session, writer, service))
                                 runner.run(write_bundles(session, writer, service, core_path))
                                 runner.run(subscription_recovery(session, writer, service))

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextvars import Context
+from time import monotonic_ns
 from types import TracebackType
 from typing import Any, Generic, TypeVar, cast
 
@@ -120,6 +121,41 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         self._available = asyncio.Event()
         self._writes: dict[Any, int] = {}
         self._global_writes = 0
+        # Listener-free entries use exact monotonic deadlines instead of
+        # LocalCache's quarter-second wall-clock expiry buckets.
+        self._deadlines: dict[bytes, int] = {}
+
+    def _deadline(self) -> int:
+        return monotonic_ns() + self.options.ttl * 1_000_000 if self.options.mode == "none" else 0
+
+    async def _admit(self, key: bytes, data: Any, owner: asyncio.Event, deadline: int) -> None:
+        # Application serializers can re-enter the cache or invalidate a fill.
+        if self._fills.get(key) is not owner:
+            return
+        if not deadline:
+            await self.put(key, data)
+        elif monotonic_ns() < deadline:
+            await self.put(key, data, ttl=0)
+            if key in self.storage:
+                self._deadlines[key] = deadline
+                if not self._next_expiry or deadline < self._next_expiry:
+                    self._next_expiry = deadline
+
+    def _expire(self) -> None:
+        if self.options.mode != "none":
+            super()._expire()
+            return
+        if not self._deadlines:
+            return
+        now = monotonic_ns()
+        if now < self._next_expiry:
+            return
+        due = [k for k, end in self._deadlines.items() if end <= now]
+        for key in due:
+            self._discard(key)
+        self._next_expiry = min(self._deadlines.values(), default=0)
+        if due:
+            self.stats._register_expires(len(due), (monotonic_ns() - now) // 1_000_000)
 
     def listen_present(self, manager: _MapEventsManager[Any, Any], listener: MapListener[Any, Any]) -> None:
         self._present = _Present(self, manager, listener)
@@ -129,6 +165,7 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
             await self._present.drain()
 
     def _discard(self, key: Any) -> Any:
+        self._deadlines.pop(key, None)
         previous = super()._discard(key)
         if self._present is not None:
             self._present.idle(key)
@@ -219,6 +256,7 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         self._expire()
         self.stats._invalidations += len(self.storage)
         super()._invalidate()
+        self._deadlines.clear()
         if self._present is not None:
             self._present.reset()
 
@@ -278,6 +316,7 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
             self.stats._register_miss()
             if self._active >= self._LIMIT:
                 return self._received(await fetch())
+        deadline = self._deadline()
         owners = self._reserve({key})
         start = cur_time_millis()
         try:
@@ -290,7 +329,7 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
             # Return the caller's absence sentinel unchanged, without admitting
             # it as a value. A typed null is also ineligible for admission.
             if value is not None and value is not missing and current() and self._fills.get(key) is owners[key]:
-                await self.put(key, self._encode(value, received))
+                await self._admit(key, self._encode(value, received), owners[key], deadline)
             return value
         finally:
             self._finish(owners)
@@ -361,6 +400,7 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
         fetch: Callable[[set[K]], Awaitable[AsyncIterator[MapEntry[K, V] | MapEntry[K, PofFrame]]]],
         frames: dict[bytes, bytes],
     ) -> list[MapEntry[K, V]]:
+        deadline = self._deadline()
         owners = self._reserve(missing)
         start = cur_time_millis()
         try:
@@ -400,7 +440,7 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
                     staged[key] = self._encode(value, row.value)
             if current():
                 for key, value in staged.items():
-                    await self.put(key, value)
+                    await self._admit(key, value, owners[key], deadline)
             return rows
         finally:
             self._finish(owners)

@@ -12,9 +12,11 @@ import pytest
 import pytest_asyncio
 
 from coherence import CacheOptions, NearCacheOptions, NearReader, PofFrame
+from coherence.cache_service_messages_v1_pb2 import MapEventMessage
 from coherence.client import NamedCacheClient, NamedCacheClientV1
 from coherence.entry import MapEntry
 from coherence.event import MapListener
+from coherence.messages_pb2 import MapEventResponse
 from coherence.serialization import JSONSerializer, PofSerializer
 from tests.unit.test_near_invalidation import notify, session
 
@@ -107,9 +109,11 @@ async def test_shared_downgrade_bypasses_until_ack(parent: Any) -> None:
     assert reader.stats.hits == 1
 
 
-async def test_readers_opened_during_overlapping_writes(parent: Any) -> None:
+@pytest.mark.parametrize("listener_free", [False, True])
+async def test_readers_opened_during_overlapping_writes(parent: Any, listener_free: bool) -> None:
+    options = NearCacheOptions(mode="none", high_units=3, ttl=60000) if listener_free else None
     parent._get_remote = AsyncMock(return_value="old")
-    reader = await parent.near()
+    reader = await parent.near(options)
     for key in ("a", "b"):
         await reader.get(key)
     started: asyncio.Queue[None] = asyncio.Queue()
@@ -128,7 +132,7 @@ async def test_readers_opened_during_overlapping_writes(parent: Any) -> None:
     second = asyncio.create_task(parent.put_all(changes))
     await asyncio.wait_for(started.get(), 1)
     changes.clear()
-    late = await parent.near()
+    late = await parent.near(options)
     # A newer, unrelated write may settle before or after the original pair.
     newer = asyncio.create_task(parent.put_all({"c": "newer"}))
     await asyncio.wait_for(started.get(), 1)
@@ -329,7 +333,9 @@ async def test_cancellation_while_subscribing_and_unsubscribing(parent: Any) -> 
     assert manager._send.await_count == 4
 
 
-async def test_session_shutdown_retires_pending_reader(parent: Any) -> None:
+@pytest.mark.parametrize("listener_free", [False, True])
+async def test_session_shutdown_retires_pending_reader(parent: Any, listener_free: bool) -> None:
+    options = NearCacheOptions(mode="none", high_units=2, ttl=256) if listener_free else None
     held = asyncio.Event()
 
     async def load(key: Any, default: Any) -> None:
@@ -337,7 +343,7 @@ async def test_session_shutdown_retires_pending_reader(parent: Any) -> None:
         await asyncio.Event().wait()
 
     parent._get_remote = AsyncMock(side_effect=load)
-    reader = await parent.near()
+    reader = await parent.near(options)
     pending = asyncio.create_task(reader.get("a"))
     await asyncio.wait_for(held.wait(), 1)
     parent.session.closed = True
@@ -360,3 +366,139 @@ async def test_caller_default_distinguishes_absence_from_mapped_null(parent: Any
         assert reader.stats.hits == 0
         assert reader.stats.misses == 4
         assert parent._get_remote.await_count == 4
+
+
+async def test_listener_free_limits(parent: Any) -> None:
+    invalid: list[dict[str, Any]] = [
+        {"high_units": 1},
+        {"ttl": 0, "high_units": 1},
+        {"ttl": 255, "high_units": 1},
+        {"ttl": float("inf"), "high_units": 1},
+        {"ttl": 300},
+        {"ttl": 256, "high_units": False},
+        {"ttl": 256, "high_units_memory": float("inf")},
+        {"ttl": 256, "high_units": 1, "high_units_memory": 1},
+    ]
+    for args in invalid:
+        with pytest.raises(ValueError):
+            NearCacheOptions(mode="none", **args)
+    with pytest.raises(ValueError, match="independent"):
+        CacheOptions(near_cache_options=NearCacheOptions(mode="none", high_units=1, ttl=300))
+    with pytest.raises(ValueError):
+        NearCacheOptions(mode="logical", high_units=1, ttl=300)  # type: ignore[arg-type]
+    parent._get_remote = AsyncMock(return_value="x")
+    async with await parent.near(NearCacheOptions(mode="none", high_units_memory=1, ttl=256)) as reader:
+        assert await reader.get("key") == "x"
+        assert not reader.stats.size and not reader._front._deadlines
+    parent._events_manager._send.assert_not_called()
+
+
+async def test_listener_free_deadline(parent: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 1000
+    monkeypatch.setattr("coherence._near.monotonic_ns", lambda: now)
+    options = NearCacheOptions(mode="none", high_units=1, ttl=256)
+
+    async def get(key: str, default: Any) -> Any:
+        nonlocal now
+        now += 100_000_000
+        return {"key": key}
+
+    parent._get_remote = AsyncMock(side_effect=get)
+    async with await parent.near(options) as reader:
+        first = await reader.get("a")
+        first["key"] = "modified"
+        now += 155_999_999
+        assert await reader.get("a") == {"key": "a"}
+        assert reader.stats.hits == 1
+        now += 1
+        assert await reader.get("a") == {"key": "a"}
+        assert reader.stats.num_expired == 1 and parent._get_remote.await_count == 2
+        assert await reader.get("b") == {"key": "b"}
+        assert reader.stats.size == len(reader._front._deadlines) == 1
+        assert await reader.get("a") == {"key": "a"}
+        assert parent._get_remote.await_count == 4
+        assert not parent._events_manager._key_map and not parent._events_manager._filter_map
+    assert not reader._front._deadlines and not reader.stats.bytes
+    parent._events_manager._send.assert_not_called()
+
+
+async def test_listener_free_late_join_and_slow_bulk(parent: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = 1
+    monkeypatch.setattr("coherence._near.monotonic_ns", lambda: now)
+    held, resume = asyncio.Event(), asyncio.Event()
+
+    async def get(key: str, default: Any) -> str:
+        if not held.is_set():
+            held.set()
+            await resume.wait()
+            return "old"
+        return "new"
+
+    async def rows() -> AsyncIterator[MapEntry[str, str]]:
+        nonlocal now
+        yield MapEntry("b", "old")
+        now += 256_000_000
+        yield MapEntry("c", "old")
+
+    parent._get_remote = AsyncMock(side_effect=get)
+    parent._get_all_remote = AsyncMock(return_value=rows())
+    opts = NearCacheOptions(mode="none", ttl=256, high_units=4)
+    async with asyncio.timeout(3), await parent.near(opts) as reader:
+        first = asyncio.create_task(reader.get("a"))
+        await held.wait()
+        second = asyncio.create_task(reader.get("a"))
+        await asyncio.sleep(0)
+        now += 256_000_000
+        resume.set()
+        assert await first == "old" and await second == "new"
+        assert reader.stats.hits == 0 and reader.stats.puts == 1
+        assert {e.key: e.value async for e in await reader.get_all({"b", "c"})} == {"b": "old", "c": "old"}
+        assert reader.stats.puts == 1
+        assert await reader.get("b") == "new"
+        assert reader.stats.size == 1 and reader.stats.hits == 0
+
+
+@pytest.mark.parametrize("expired", [False, True])
+async def test_ambiguous_synthetic_delete_invalidates(parent: Any, expired: bool) -> None:
+    parent._get_remote = AsyncMock(side_effect=["original", "reinserted"])
+    async with await parent.near() as reader:
+        assert await reader.get("a") == "original"
+        manager = parent._events_manager
+        (fid,) = manager._filter_id_listener_group_map
+        frame = parent._serializer.serialize_key("a")
+        if isinstance(parent, NamedCacheClientV1):
+            event: Any = MapEventMessage(id=3, key=frame, synthetic=True, expired=expired, filterIds=[fid])
+        else:
+            event = MapEventResponse(id=3, key=frame, synthetic=True, filterIds=[fid])
+        await manager._deliver(event)
+        assert reader.stats.invalidations == 1 and not reader.stats.size
+        assert await reader.get("a") == "reinserted"
+
+
+async def test_listener_free_gap_revokes_outstanding_rows(parent: Any) -> None:
+    held, resume = asyncio.Event(), asyncio.Event()
+
+    async def rows() -> AsyncIterator[MapEntry[str, str]]:
+        yield MapEntry("a", "old")
+        held.set()
+        await resume.wait()
+
+    parent._get_all_remote = AsyncMock(return_value=rows())
+    parent._get_remote = AsyncMock(return_value="new")
+    manager = parent._events_manager
+    opts = NearCacheOptions(mode="none", ttl=60000, high_units=2)
+    async with asyncio.timeout(2), await parent.near(opts) as reader:
+        pending = asyncio.create_task(reader.get_all({"a"}))
+        await held.wait()
+        manager._ready.clear()
+        for reset in tuple(manager._gap_handlers):
+            reset()
+        bypass = asyncio.create_task(reader.get("b"))
+        await asyncio.sleep(0)
+        manager._ready.set()
+        resume.set()
+        assert [row.value async for row in await pending] == ["old"]
+        assert await bypass == "new"
+        assert not reader.stats.size and reader.stats.bypasses == 1
+        assert await reader.get("a") == await reader.get("a") == "new"
+        assert reader.stats.hits == 1

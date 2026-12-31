@@ -44,7 +44,7 @@ class NearReader(Generic[K, V]):
         if options is None:
             options = NearCacheOptions(mode="invalidate", high_units=1000, ttl=60000)
         if options.mode in ("update", "refresh"):
-            raise ValueError("Independent near readers require mode='invalidate', 'present' or 'auto'")
+            raise ValueError("Independent near readers require mode='invalidate', 'present', 'auto' or 'none'")
         if options.encoded and not encoded:
             raise ValueError("Use encoded().near() for framed POF reads")
         self._cache = cache
@@ -62,7 +62,7 @@ class NearReader(Generic[K, V]):
     async def _start(self) -> NearReader[K, V]:
         if self._front.options.mode in ("present", "auto"):
             self._front.listen_present(self._cache._events_manager, self._listener)
-        else:
+        elif self._front.options.mode == "invalidate":
             await self._cache.add_map_listener(self._listener, lite=True)
         try:
             self._check()
@@ -176,6 +176,8 @@ class NearReader(Generic[K, V]):
         """Retire pending reads and detach this registration. Safe to repeat."""
         if not self._closed:
             self._retire()
+            if self._front.options.mode == "none":
+                return
             manager = self._cache._events_manager
             cleanup = (
                 self._front.drain_present()

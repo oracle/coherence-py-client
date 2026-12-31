@@ -32,7 +32,7 @@ provide. Neither label indicates a new Python method.
      - Entry ordering and returned anchors need a server contract.
    * - Cache a working set
      - Invalidate all or present keys, or refresh resident entries.
-     - Logical and listener-free modes require explicit acceptance of stale reads.
+     - Listener-free readers require a finite TTL and capacity. Logical invalidation is unavailable.
    * - Read values through a key view
      - Local membership and predicate-scoped source operations
      - Chunks can observe different source states.
@@ -118,25 +118,16 @@ Near-cache freshness
 all-key, present-key, logical and no-listener strategies. Their automatic
 selection starts with present keys. Python's ``auto`` stays in that mode.
 See :doc:`caches` for the v1 JSON and v0/v1 POF handle refresh options. Independent
-readers always invalidate. An acknowledgement permits a fresh fill. It
-cannot recover changes missed while disconnected.
+readers invalidate by default. Acknowledged subscriptions permit fresh
+fills after reconnect. Missed changes cannot be replayed.
 
-* **Logical** excludes synthetic deletes. A local hit could outlive a
-  server eviction or expiry. A synthetic flag alone cannot distinguish
-  them, and v0 has no expiry flag. A client could offer that precise policy
-  with a hard age bound, eviction on ambiguous events, invalidation on
-  reinsertion and a purge on loss of coverage. Do not promise eviction-only
-  suppression without reliable cause information.
-* **Listener-free** can suit immutable, versioned keys. An overwrite,
-  remove, truncate or same-name replacement by a peer can remain invisible.
-  Require a finite lifetime counted from the start of a fill, bounded
-  space and fences against overlapping local mutations. Drop late results,
-  clear on observed lifecycle changes and start cold on reconnect.
-  Capacity alone cannot limit staleness. Use direct reads if peer
-  freshness matters.
-
-Both would be distinct opt-ins. Neither should silently replace a failed
-subscription.
+* **Logical** excludes synthetic deletes in Extend. v0 lacks an expiry
+  flag. On v1 a synthetic delete without expiry still cannot prove the
+  value will reload unchanged. Python evicts on all observed deletes.
+* **Listener-free** is an explicit opt-in for independent typed and
+  encoded readers. See :ref:`listener-free-readers` for local write
+  fences, age and space bounds, and the consequences of peer changes.
+  A failed subscription never switches a reader into this mode.
 
 Reading and writing views
 -------------------------
