@@ -233,14 +233,16 @@ class _ReaderGroup:
 class _CacheMutation(Mutation[K, V]):
     """Apply the same before/after fences to all current fronts, including encoded readers."""
 
-    def __init__(self, cache: _NearCacheClient[K, V], keys: Iterable[K] | None):
-        super().__init__(cache._near_cache, keys)
+    def __init__(
+        self, cache: _NearCacheClient[K, V], keys: Iterable[K] | None, *, identities: tuple[bytes, ...] | None = None
+    ):
+        super().__init__(cache._near_cache, keys, identities=identities)
         self._group: _ReaderGroup | None = cache._readers
         self._others: list[Mutation[Any, Any]] = []
         self._sequence = cache._readers.begin()
         try:
             for reader in cache._readers.active:
-                self._others.append(Mutation(reader._front, keys))
+                self._others.append(Mutation(reader._front, keys, identities=identities))
         except BaseException:
             self.finish(True)
             raise

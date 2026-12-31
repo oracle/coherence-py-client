@@ -8,9 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from contextvars import Context
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Callable, Generic, Sequence, TypeVar
+
+from google.protobuf.message import Message
 
 from . import cache_service_messages_v1_pb2 as pb
 from ._cache_rpc import read_response, unary
@@ -53,6 +57,14 @@ class _Batch:
     task: asyncio.Task[None] | None = None
 
 
+def _limits(max_size: int, delay_millis: int) -> tuple[int, float]:
+    if type(max_size) is not int or not 1 <= max_size <= StreamingDispatcher._MAX_BUFFERED_RESULTS:
+        raise ValueError("max_size must be between 1 and 1024")
+    if type(delay_millis) is not int or not 1 <= delay_millis < 2**31:
+        raise ValueError("delay_millis must be a positive signed int32")
+    return max_size, delay_millis / 1000
+
+
 class _Row(ResponseTransformer[BinaryKeyAndValue]):
     def __init__(self, serializer: Serializer, cache_id: int):
         super().__init__(serializer)
@@ -60,8 +72,62 @@ class _Row(ResponseTransformer[BinaryKeyAndValue]):
 
     def transform(self, response: pb.NamedCacheResponse) -> BinaryKeyAndValue:
         if response.type != pb.Message or response.cacheId not in (0, self._cache_id):
-            raise ValueError("Unexpected bundled GetAll response")
+            raise ValueError("Unexpected bundled response")
         return unpack(response.message, BinaryKeyAndValue())
+
+
+@dataclass(frozen=True, slots=True)
+class _Private:
+    rpc: Any
+    request_id: int
+    target: int
+
+
+@asynccontextmanager
+async def _private_cache(cache: NamedCacheClientV1[Any, Any], headers: _Headers) -> AsyncIterator[_Private]:
+    # v1 metadata belongs to the entire stream. Never attach a caller's
+    # headers to the shared stream or reuse its stream-local cache ID.
+    from .client import _initialize_subchannel
+
+    rpc = ProxyServiceStub(cache.session.channel).subChannel(metadata=headers)
+    try:
+        init = await _initialize_subchannel(cache.session, rpc)
+        ensure = pb.NamedCacheRequest(type=pb.EnsureCache, message=pack(pb.EnsureCacheRequest(cache=cache.name)))
+        target = await unary(rpc, init.id + 1, ensure, CacheIdTransformer(cache._serializer))
+        yield _Private(rpc, init.id + 2, target)
+    finally:
+        rpc.cancel()
+
+
+async def _stream_rows(
+    cache: NamedCacheClientV1[Any, Any],
+    operation: pb.NamedCacheRequestType,
+    body: Message,
+    accept: Callable[[bytes, bytes], None],
+    private: _Private | None = None,
+) -> None:
+    if private is not None:
+        request = pb.NamedCacheRequest(type=operation, cacheId=private.target, message=pack(body))
+        await private.rpc.write(ProxyRequest(id=private.request_id, message=pack(request)))
+        decoder = _Row(cache._serializer, private.target)
+        while True:
+            frame = await read_response(private.rpc, private.request_id)
+            if frame.HasField("complete"):
+                return
+            row = decoder.transform(unpack(frame.message, pb.NamedCacheResponse()))
+            accept(row.key, row.value)
+
+    factory = cache._request_factory
+    request = factory._create_named_cache_request(body, operation)
+    dispatcher = StreamingDispatcher(
+        factory.request_timeout, factory.create_proxy_request(request), _Row(cache._serializer, request.cacheId)
+    )
+    try:
+        await dispatcher.dispatch(cache._stream_handler)
+        async for row in dispatcher:
+            accept(row.key, row.value)
+    finally:
+        await dispatcher.aclose()
 
 
 class ReadBundler(Generic[K, V]):
@@ -73,14 +139,9 @@ class ReadBundler(Generic[K, V]):
     """
 
     def __init__(self, cache: _NearCacheClient[K, Any], serializer: Serializer, max_size: int, delay_millis: int):
-        if type(max_size) is not int or not 1 <= max_size <= StreamingDispatcher._MAX_BUFFERED_RESULTS:
-            raise ValueError("max_size must be between 1 and 1024")
-        if type(delay_millis) is not int or not 1 <= delay_millis < 2**31:
-            raise ValueError("delay_millis must be a positive signed int32")
         self._cache = cache
         self._serializer = serializer
-        self._size = max_size
-        self._delay = delay_millis / 1000
+        self._size, self._delay = _limits(max_size, delay_millis)
         self._pending: _Batch | None = None
         self._active: set[_Batch] = set()
         self._tasks: set[asyncio.Task[None]] = set()
@@ -215,21 +276,11 @@ class ReadBundler(Generic[K, V]):
         if isinstance(cache, NamedCacheClientV1):
             body = CollectionOfBytesValues(values=keys.values())
             if headers is not None:
-                await self._private_read(cache, body, headers, accept)
+                async with _private_cache(cache, headers) as private:
+                    self._check()
+                    await _stream_rows(cache, pb.GetAll, body, accept, private)
             else:
-                factory = cache._request_factory
-                request = factory._create_named_cache_request(body, pb.GetAll)
-                dispatcher = StreamingDispatcher(
-                    factory.request_timeout,
-                    factory.create_proxy_request(request),
-                    _Row(self._serializer, request.cacheId),
-                )
-                try:
-                    await dispatcher.dispatch(cache._stream_handler)
-                    async for row in dispatcher:
-                        accept(row.key, row.value)
-                finally:
-                    await dispatcher.aclose()
+                await _stream_rows(cache, pb.GetAll, body, accept)
         else:
             assert isinstance(cache, NamedCacheClient)
             request0 = GetAllRequest(
@@ -242,35 +293,6 @@ class ReadBundler(Generic[K, V]):
             finally:
                 rpc.cancel()
         return rows
-
-    async def _private_read(
-        self,
-        cache: NamedCacheClientV1[K, Any],
-        body: CollectionOfBytesValues,
-        headers: _Headers,
-        accept: Callable[[bytes, bytes], None],
-    ) -> None:
-        # v1 metadata belongs to the entire stream. Never attach a caller's
-        # headers to the shared stream or reuse its stream-local cache ID.
-        from .client import _initialize_subchannel
-
-        rpc = ProxyServiceStub(cache.session.channel).subChannel(metadata=headers)
-        try:
-            init = await _initialize_subchannel(cache.session, rpc)
-            ensure = pb.NamedCacheRequest(type=pb.EnsureCache, message=pack(pb.EnsureCacheRequest(cache=cache.name)))
-            target = await unary(rpc, init.id + 1, ensure, CacheIdTransformer(self._serializer))
-            self._check()
-            request = pb.NamedCacheRequest(type=pb.GetAll, cacheId=target, message=pack(body))
-            await rpc.write(ProxyRequest(id=init.id + 2, message=pack(request)))
-            decoder = _Row(self._serializer, target)
-            while True:
-                frame = await read_response(rpc, init.id + 2)
-                if frame.HasField("complete"):
-                    return
-                row = decoder.transform(unpack(frame.message, pb.NamedCacheResponse()))
-                accept(row.key, row.value)
-        finally:
-            rpc.cancel()
 
     def _retire(self) -> None:
         self._closed = True

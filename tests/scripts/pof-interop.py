@@ -78,6 +78,7 @@ from tests.view_recovery import periodic_and_session_close, view_recovery
 from tests.view_selection import view_selection
 from tests.view_source import view_source
 from tests.writable_views import writable_views
+from tests.write_bundles import write_bundles
 
 
 def account(balance: int) -> NewAccount:
@@ -751,6 +752,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(near_present(session, writer, service))
                                 runner.run(near_readers(session, writer, service))
                                 runner.run(read_bundles(session, writer, service))
+                                runner.run(write_bundles(session, writer, service, core_path))
                                 runner.run(subscription_recovery(session, writer, service))
                                 runner.run(associated_queries(session, storage, service))
                                 runner.run(partition_queries(session, storage, service))
