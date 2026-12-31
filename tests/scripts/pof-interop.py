@@ -53,6 +53,7 @@ from tests.near_lifecycle import near_lifecycle
 from tests.near_present import near_present
 from tests.near_readers import listener_free, near_readers
 from tests.near_refresh import near_refresh
+from tests.nested_numeric import nested_arithmetic
 from tests.numeric_aggregates import comparator_extrema, decimal_aggregates, historical_double_max, numeric_aggregates
 from tests.path_controls import path_controls
 from tests.pof_arrays import array_controls
@@ -636,7 +637,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
             subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ControlFixtures"], text=True, timeout=60)
         )
         vectors_dir = Path("tests/fixtures/pof")
-        for vectors in [*sorted(vectors_dir.glob("*Fixtures.hex")), vectors_dir / "AggregateResultFixtures.tsv"]:
+        for vectors in sorted([*vectors_dir.glob("*Fixtures.hex"), *vectors_dir.glob("*Fixtures.tsv")]):
             if not vectors_available and vectors.stem == "VectorFixtures":
                 continue
             output = subprocess.check_output(
@@ -746,6 +747,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                             for service in ("pof", "java"):
                                 runner.run(processor_branches(session, writer, service))
                                 runner.run(conditional_guards(session, writer, service))
+                                runner.run(nested_arithmetic(session, writer, service))
                                 runner.run(query_close(session, service))
                                 runner.run(filtered_pages(session, writer, service, numbered_pages))
                                 runner.run(between_controls(session, service))

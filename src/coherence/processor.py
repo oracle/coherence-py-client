@@ -14,6 +14,7 @@ from typing_extensions import TypeAlias
 from ._pof import Float32, Float64, Int16, Int32, Int64
 from ._priority import Schedule, Timeout, _PriorityTask
 from .extractor import (
+    ChainedExtractor,
     CompositeUpdater,
     ExtractorExpression,
     Extractors,
@@ -197,6 +198,19 @@ class PropertyProcessor(EntryProcessor[R]):
         else:
             self.manipulator = manipulator
 
+    @staticmethod
+    def create_custom_manipulator(name_or_manipulator: str) -> ValueManipulator[Any, Numeric]:
+        """Read the entire property path, then update the leaf on its parent."""
+        parts = name_or_manipulator.split(".")
+        if any(not part.strip() for part in parts):
+            raise ValueError("Numeric property path contains an empty segment")
+        steps: list[UniversalExtractor[Any]] = [UniversalExtractor(part) for part in parts]
+        leaf: UniversalUpdater[Any, Numeric] = UniversalUpdater(parts[-1])
+        if len(steps) == 1:
+            return CompositeUpdater(steps[0], leaf)
+        parent = steps[0] if len(steps) == 2 else ChainedExtractor(steps[:-1])
+        return CompositeUpdater(ChainedExtractor(steps), CompositeUpdater(parent, leaf))
+
 
 @proxy("processor.PropertyManipulator")
 class PropertyManipulator(ValueManipulator[V, R]):
@@ -242,7 +256,7 @@ class NumberMultiplier(PropertyProcessor[Numeric]):
         Construct an NumberMultiplier processor that will multiply a property value by a specified factor,
         returning either the old or the new value as specified.
 
-        :param name_or_manipulator: the ValueManipulator or the property name
+        :param name_or_manipulator: a dotted property path, an explicit manipulator, or ``None`` for the whole value
         :param multiplier: the Number representing the magnitude and sign of the multiplier
         :param post_multiplication: pass true to return the value as it was before it was multiplied, or pass false
          to return the value as it is after it is multiplied
@@ -254,13 +268,6 @@ class NumberMultiplier(PropertyProcessor[Numeric]):
             super().__init__(name_or_manipulator)
         self.multiplier = multiplier
         self.postMultiplication = post_multiplication
-
-    @staticmethod
-    def create_custom_manipulator(name_or_manipulator: str) -> ValueManipulator[V, Numeric]:
-        cu: CompositeUpdater[V, Numeric] = CompositeUpdater(
-            UniversalExtractor(name_or_manipulator), UniversalUpdater(name_or_manipulator)
-        )
-        return cu
 
 
 @proxy("processor.NumberIncrementor")
@@ -277,7 +284,7 @@ class NumberIncrementor(PropertyProcessor[Numeric]):
         Construct an :class:`coherence.processor.NumberIncrementor` processor that will increment a property
         value by a specified amount, returning either the old or the new value as specified.
 
-        :param name_or_manipulator: the :class:`coherence.extractor.ValueManipulator` or string expression
+        :param name_or_manipulator: a dotted property path, an explicit manipulator, or ``None`` for the whole value
         :param increment: the numeric value representing the magnitude and sign of the increment
         :param post_increment: pass `True` to return the value as it was before it was incremented, or pass `False`
          to return the value as it is after it is incremented
@@ -289,13 +296,6 @@ class NumberIncrementor(PropertyProcessor[Numeric]):
             super().__init__(name_or_manipulator)
         self.increment = increment
         self.postInc = post_increment
-
-    @staticmethod
-    def create_custom_manipulator(name_or_manipulator: str) -> ValueManipulator[Any, Numeric]:
-        cu: CompositeUpdater[Any, Numeric] = CompositeUpdater(
-            UniversalExtractor(name_or_manipulator), UniversalUpdater(name_or_manipulator)
-        )
-        return cu
 
 
 @proxy("processor.ConditionalPut")
@@ -668,7 +668,7 @@ class Processors:
         Construct an :class:`coherence.processor.NumberIncrementor` processor that will increment a property
         value by a specified amount, returning either the old or the new value as specified.
 
-        :param name_or_manipulator: the :class:`coherence.extractor.ValueManipulator` or string expression
+        :param name_or_manipulator: a dotted property path, an explicit manipulator, or ``None`` for the whole value
         :param increment: the numeric value representing the magnitude and sign of the increment
         :param post_increment: pass `True` to return the value as it was before it was incremented, or pass `False`
          to return the value as it is after it is incremented
@@ -710,7 +710,7 @@ class Processors:
         Construct an NumberMultiplier processor that will multiply a property value by a specified factor,
         returning either the old or the new value as specified.
 
-        :param name_or_manipulator: the ValueManipulator or the property name
+        :param name_or_manipulator: a dotted property path, an explicit manipulator, or ``None`` for the whole value
         :param multiplier: the Number representing the magnitude and sign of the multiplier
         :param post_multiplication: pass `True` to return the value as it was before it was multiplied, or pass `False`
          to return the value as it is after it is multiplied
