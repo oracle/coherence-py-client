@@ -11,7 +11,7 @@ from dataclasses import fields as dataclass_fields
 from dataclasses import is_dataclass, replace
 from typing import Any, Callable, Iterable, Self, Sequence, TypeVar, cast
 
-from . import _pof, _pof_graph
+from . import _pof, _pof_delta, _pof_graph
 from ._pof import BigDecimal as BigDecimal
 from ._pof import BigInteger as BigInteger
 from ._pof import Binary as Binary
@@ -259,22 +259,99 @@ class PofFrame:
             raise TypeError("Expected a PofFrame or None")
         indexes = _pof._property_path(path)
         slot = _pof._FrameReader(self.data, framed=True).locate(indexes)
-        data = memoryview(self.data)
         if replacement is None:
             if not slot.indexed:
                 raise PofError("Cannot remove a dense element")
             if slot.start == slot.end:
                 return self
-            return PofFrame(b"".join((data[: slot.start], data[slot.end :])))
+            return self._splice(slot.start, slot.end)
 
         # An existing index is part of the unchanged prefix.
         index = _pof._packed_bytes(indexes[-1]) if slot.start == slot.end else b""
-        payload = _pof._slot_payload(replacement.data, slot.tag)
-        total = len(data) - (slot.end - slot.value) + len(index) + len(payload)
+        payload = _pof._slot_payload(_edit_data(replacement), slot.tag)
+        return self._splice(slot.value, slot.end, index, payload)
+
+    def _splice(self, start: int, end: int, *parts: bytes | memoryview) -> PofFrame:
+        data = memoryview(self.data)
+        total = len(data) - (end - start) + sum(map(len, parts))
         if total > _pof._MAX_BYTES + len(_pof._MARKER):
             raise _pof.LimitError("POF byte limit exceeded")
         # Validate combined depth and item budgets before returning any edit.
-        return PofFrame(b"".join((data[: slot.value], index, payload, data[slot.end :])))
+        return PofFrame(b"".join((data[:start], *parts, data[end:])))
+
+    def _map_slot(self, key: PofFrame) -> tuple[_pof._MapHeader, _pof._FrameSlot | None]:
+        return _pof._FrameReader(self.data, framed=True).map_slot(_edit_data(key))
+
+    def map_value(self, key: PofFrame) -> PofFrame | None:
+        """Look up an exact framed key. A missing key returns None, a mapped null returns a frame."""
+        _, slot = self._map_slot(key)
+        if slot is None:
+            return None
+        data = slot.framed(self.data)
+        assert data is not None
+        return PofFrame(data)
+
+    def with_map_value(self, key: PofFrame, replacement: PofFrame) -> PofFrame:
+        """Replace one existing map value, retaining its key and position."""
+        _, slot = self._map_slot(key)
+        if slot is None:
+            raise PofError("Missing map key")
+        return self._splice(slot.value, slot.end, _pof._slot_payload(_edit_data(replacement), slot.tag))
+
+    def insert_map_value(self, key: PofFrame, value: PofFrame) -> PofFrame:
+        """Append a new entry in wire order. Reject an existing key or incompatible uniform slot."""
+        header, slot = self._map_slot(key)
+        if slot is not None:
+            raise PofError("Map key already present")
+        return self._splice(
+            header.count_at,
+            len(self.data),
+            _pof._packed_bytes(header.count + 1),
+            memoryview(self.data)[header.entries_at :],
+            _pof._slot_payload(key.data, header.key_tag),
+            _pof._slot_payload(_edit_data(value), header.value_tag),
+        )
+
+    def without_map_key(self, key: PofFrame) -> PofFrame:
+        """Remove the pair for an exact key. A missing key leaves the map unchanged."""
+        header, slot = self._map_slot(key)
+        if slot is None:
+            return self
+        return self._splice(
+            header.count_at,
+            slot.end,
+            _pof._packed_bytes(header.count - 1),
+            memoryview(self.data)[header.entries_at : slot.start],
+        )
+
+    def extract_delta(self, updated: PofFrame) -> bytes | None:
+        """Describe the change to updated in Java BinaryDeltaCompressor format.
+
+        The external marker participates. Identical frames return None.
+        """
+        return _pof_delta.extract(_edit_data(self), _edit_data(updated))
+
+    def apply_delta(self, delta: bytes | bytearray | memoryview | None) -> PofFrame:
+        """Apply a binary change locally to its exact original frame.
+
+        The format carries no base identity. None denotes no change.
+        Validate the entire result before returning it.
+        """
+        base = _edit_data(self)
+        if delta is None:
+            return self
+        data = _pof_delta.apply(base, delta)
+        if data.startswith(_pof_graph.PREFIX):
+            raise UnsupportedType("Cannot reconstruct a POF identity graph")
+        return PofFrame(data)
+
+
+def _edit_data(frame: PofFrame) -> bytes:
+    if not isinstance(frame, PofFrame):
+        raise TypeError("Expected a PofFrame")
+    if frame.data.startswith(_pof_graph.PREFIX):
+        raise UnsupportedType("Cannot edit a POF identity graph")
+    return frame.data
 
 
 def encode_graph(root: GraphRecord) -> PofFrame:

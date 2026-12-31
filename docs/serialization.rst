@@ -271,7 +271,7 @@ external marker and one complete root in the supported subset, with the
 same limits as the typed reader. A root with type ID 21 can legitimately
 start with another ``15``. Validation checks structure, leaving schema
 compatibility to the application. Ordinary Python ``bytes`` remain a
-logical byte array. Frames cannot be used as keys or JSON values.
+logical byte array. Frames cannot be used as cache keys or JSON values.
 
 An unread trailing property in an evolvable record is validated using
 the same limits and preserved byte-for-byte. Its nested application types
@@ -373,6 +373,58 @@ These operations are local and leave the original frame unchanged. Writing
 the result with ``encoded().put`` replaces the whole value and can overwrite
 concurrent changes. Use a server-side ``PofUpdater`` for atomic field updates
 on POF storage.
+
+Local map edits and binary changes
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use a complete ``PofFrame`` as the map key. The editor matches the
+exact bytes, including the type, numeric width, decimal scale and record
+version. It never calls application readers or compares Python objects.
+Even a record containing a list can identify a slot. Keep the same
+key schema and writer on every participant. Different encodings can
+still compare equal when Java materializes a map.
+
+.. code-block:: python
+
+    from coherence import PofFrame
+
+    empty = PofFrame(bytes.fromhex("155b00"))
+    key = PofFrame(bytes.fromhex("154e0161"))  # "a"
+    null = PofFrame(bytes.fromhex("1564"))
+    assert empty.map_value(key) is None
+
+    added = empty.insert_map_value(key, null)
+    assert added.map_value(key) == null
+    updated = added.with_map_value(key, PofFrame(bytes.fromhex("15422a")))
+    assert updated.without_map_key(key) == empty
+
+    patch = added.extract_delta(updated)
+    assert added.apply_delta(patch) == updated
+
+``insert_map_value`` appends a new pair in wire order and rejects an
+existing key. ``with_map_value`` requires an existing key and preserves
+its position. ``without_map_key`` leaves an absent key alone. Duplicate
+key encodings make a frame invalid. Uniform keys and values require
+the exact declared types. Only tagged slots can contain a framed null.
+To edit an embedded map, obtain it with ``property`` or ``map_value``
+and write the edited frame back through its parent.
+
+``extract_delta`` and ``apply_delta`` use Java's ``BinaryDeltaCompressor``
+format over the complete frame, including the external marker. The
+encoder can choose a full replacement or copy ranges from the base and
+append literal bytes. Encoders can produce different patches that
+reconstruct identical bytes. ``None`` means unchanged. An empty binary
+is invalid, even when the target is a stored null.
+
+**Retain the exact base.** The format carries no identifier for it.
+Applying the patch to another base can produce a valid but incorrect
+value. The decoder checks copy ranges, positive block sizes, canonical
+packed integers and the final terminator. It limits each change to
+100,000 blocks and 16 MiB plus two framing bytes. The complete result
+must pass the usual size, depth and item limits. Neither map edits nor
+binary changes support reference graphs. All operations are local.
+A later ``encoded().put`` sends the whole value and can overwrite a
+concurrent update.
 
 Encoded cache operations
 ~~~~~~~~~~~~~~~~~~~~~~~~
