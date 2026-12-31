@@ -1171,7 +1171,7 @@ def _slot_payload(frame: bytes, tag: int | None) -> memoryview:
 
 @dataclass(frozen=True, slots=True)
 class _FrameSlot:
-    """Byte offsets into a validated frame. Only records and sparse arrays carry indexes."""
+    """Byte offsets into a validated frame. The start includes any index or map key."""
 
     start: int
     value: int
@@ -1186,6 +1186,18 @@ class _FrameSlot:
         return b"".join((_MARKER, declaration, memoryview(data)[self.value : self.end]))
 
 
+@dataclass(frozen=True, slots=True)
+class _MapHeader:
+    count_at: int
+    entries_at: int
+    count: int
+    key_tag: int | None
+    value_tag: int | None
+
+
+_MAP_TYPES = (_MAP, _UNIFORM_KEYS_MAP, _UNIFORM_MAP)
+
+
 class _FrameReader(_Reader):
     """Structural reads never resolve classes or retain application objects."""
 
@@ -1196,7 +1208,49 @@ class _FrameReader(_Reader):
             # Preserve all 128 bits, even non-finite encodings. No conversion
             # to a Python floating point value is exact for every RawQuad.
             return _FLOAT128, self.take(16)
+        if tag in _MAP_TYPES:
+            # Structural validation must not depend on hashability or equality
+            # of decoded objects. A key may itself be a record containing a list.
+            seen: set[memoryview] = set()
+            data = memoryview(self.data)
+            for slot in self._map_slots(self._map_header(tag), depth):
+                key = data[slot.start : slot.value]
+                if key in seen:
+                    raise PofError("Duplicate map key encoding")
+                seen.add(key)
+            return None
         return super().read_value(tag, depth)
+
+    def _map_header(self, tag: int) -> _MapHeader:
+        if tag not in _MAP_TYPES:
+            raise UnsupportedType("Expected a POF map")
+        key_tag = self.packed() if tag != _MAP else None
+        value_tag = self.packed() if tag == _UNIFORM_MAP else None
+        for declaration in (key_tag, value_tag):
+            if declaration is not None:
+                self._element_type(declaration)
+        count_at = self.pos
+        count = self.count(2)
+        return _MapHeader(count_at, self.pos, count, key_tag, value_tag)
+
+    def _map_slots(self, header: _MapHeader, depth: int) -> Iterator[_FrameSlot]:
+        for _ in range(header.count):
+            self.consume(depth + 1, 2)
+            start = self.pos
+            self.read_value(self.packed() if header.key_tag is None else header.key_tag, depth + 1)
+            value = self.pos
+            self.read_value(self.packed() if header.value_tag is None else header.value_tag, depth + 1)
+            yield _FrameSlot(start, value, self.pos, header.value_tag, False)
+
+    def map_slot(self, key: bytes) -> tuple[_MapHeader, _FrameSlot | None]:
+        """Find an exact key in a frame already checked for duplicate encodings."""
+        header = self._map_header(self.packed())
+        wanted = _slot_payload(key, header.key_tag)
+        data = memoryview(self.data)
+        for slot in self._map_slots(header, 0):
+            if data[slot.start : slot.value] == wanted:
+                return header, slot
+        return header, None
 
     def locate(self, indexes: tuple[int, ...]) -> _FrameSlot:
         """Follow a path in an already validated frame without re-reading parent subtrees."""

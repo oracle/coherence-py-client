@@ -48,6 +48,11 @@ def supplemental_frames() -> dict[str, bytes]:
     serializer = PofSerializer()
     frames = {f"Control/{k}": serializer.serialize_control(v, query=True) for k, v in controls().items()}
     for path in sorted((Path(__file__).parents[1] / "fixtures/pof").glob("*Fixtures.hex")):
+        if path.stem == "MapDeltaFixtures":
+            # Four unlabeled maps followed by three binary deltas.
+            for index, data in enumerate(path.read_text().splitlines()[:4]):
+                frames[f"{path.stem}/{index}"] = bytes.fromhex(data)
+            continue
         for line in path.read_text().splitlines():
             if path.stem == "ProjectionFixtures":
                 name, fmt, data = line.split()
