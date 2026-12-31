@@ -47,6 +47,7 @@ from ._expiry import snapshot as _expiry_snapshot
 from ._messaging import Messaging
 from ._near import NearCache
 from ._pof_query import decode_record, record_mode
+from ._processor_result import processor_decoder
 from .aggregator import AverageAggregator, EntryAggregator, PriorityAggregator, SumAggregator
 from .bundle import ReadBundler
 from .cache_service_messages_v1_pb2 import MapEventMessage, NamedCacheResponse, ResponseType
@@ -1639,9 +1640,10 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def invoke(self, key: K, processor: EntryProcessor[R]) -> Optional[R]:
         r = self._request_factory.invoke_request(key, processor)
+        decode = processor_decoder(processor, self._request_factory.serializer)
         with _CacheMutation(self, (key,)):
             v = await self._client_stub.invoke(r)
-            return self._request_factory.serializer.deserialize_result(v.value)
+            return decode(v.value)
 
     @_pre_call_cache
     async def invoke_all(
@@ -1655,6 +1657,7 @@ class NamedCacheClient(_NearCacheClient[K, V]):
             # After validating the selector and processor, avoid dispatch
             # and leave all near readers untouched for an empty selection.
             return _EmptyStream()
+        decode = processor_decoder(processor, self._request_factory.serializer)
         write = _CacheMutation(self, keys)
         try:
             stream = self._client_stub.invokeAll(r)
@@ -1665,7 +1668,7 @@ class NamedCacheClient(_NearCacheClient[K, V]):
             raise
         codec = self._request_factory.serializer
         return _Stream(
-            codec, stream, _bulk_producer(_BulkKeys(codec, r.keys if keys is not None else None), processor=True)
+            codec, stream, _bulk_producer(_BulkKeys(codec, r.keys if keys is not None else None), processor=decode)
         )
 
     @_pre_call_cache
@@ -3283,12 +3286,12 @@ async def _scalar_producer(serializer: Serializer, stream: grpc.Channel.unary_st
 
 
 def _bulk_producer(
-    keys: _BulkKeys, *, processor: bool = False
+    keys: _BulkKeys, *, processor: Callable[[bytes], Any] | None = None
 ) -> Callable[[Serializer, Any], Awaitable[MapEntry[Any, Any]]]:
     async def produce(serializer: Serializer, stream: Any) -> MapEntry[Any, Any]:
         async for item in stream:
-            if processor:
-                return MapEntry._from_result(serializer, item.key, item.value, keys=keys)
+            if processor is not None:
+                return MapEntry._from_result(serializer, item.key, item.value, keys=keys, decode=processor)
             return MapEntry._from_wire(serializer, item.key, item.value, keys=keys)
         raise StopAsyncIteration
 
