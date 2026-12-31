@@ -970,3 +970,27 @@ keys. Valid omitted rows remain valid, including processors that return no row.
 A streamed prefix may already have been delivered when a later row fails.
 The operation ends with an error and is never replayed. These checks cannot
 recover key distinctions already erased by server-side serializer conversion.
+
+Reconcile selected source rows
+------------------------------
+
+Use :meth:`~coherence.client.NamedMap.reconcile` to read selected keys without
+opening a continuous view. For example::
+
+    rows = await cache.reconcile(
+        ["second", "missing", "first", "second"],
+        max_entries=500, max_bytes=1024 * 1024,
+    )
+
+Rows follow first-request key order after serialized duplicate keys coalesce.
+A returned row whose value is None is a mapped null. Absent, expired or
+predicate-excluded keys produce no row. The optional predicate uses the same
+supported subset as a continuous view and defaults to Always.
+
+Both limits must be positive integers. Selected keys and staged results each
+have the supplied capacity. Result bytes include original key and value
+frames; allow additional memory for decoded objects and transport buffers.
+The operation bypasses near caches, uses at most 256 keys per restricted
+query, and shares one deadline across all batches. An unrepresentable key
+requires one predicate scan that retains only selected matches. A failure
+discards every staged row. Concurrent changes may be observed between batches.

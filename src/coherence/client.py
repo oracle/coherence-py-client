@@ -22,6 +22,7 @@ from typing import (
     Callable,
     Final,
     Generic,
+    Iterable,
     Literal,
     Optional,
     Sequence,
@@ -621,6 +622,26 @@ class NamedMap(abc.ABC, Generic[K, V]):
             verify_interval_seconds=verify_interval_seconds,
         )
         return await view._start()
+
+    async def reconcile(
+        self,
+        keys: Iterable[K],
+        predicate: Filter | None = None,
+        *,
+        max_entries: int,
+        max_bytes: int,
+    ) -> tuple[MapEntry[K, V], ...]:
+        """Read matching source rows in first-request order without opening a view.
+
+        Coalesce serialized key identities, retain mapped nulls, omit absent or
+        excluded rows, and bypass near caches. Both capacity limits are positive.
+        One deadline covers every batch or a single full-scan fallback. No partial
+        result is returned on failure; concurrent changes can be visible between
+        batches. Supported predicates match those accepted by continuous views.
+        """
+        from ._source_query import reconcile
+
+        return await reconcile(self, keys, predicate, max_entries, max_bytes)
 
     async def _view_extract(self, processor: ExtractorProcessor[E], predicate: Filter) -> QueryIterator[MapEntry[K, E]]:
         """Read-only processor stream. Do not purge near readers as a mutating invoke_all would."""
