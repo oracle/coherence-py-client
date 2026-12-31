@@ -64,6 +64,18 @@ def _children(node: dict[str, Any], name: str) -> tuple[str, list[Any]]:
     return kind, values
 
 
+def _validate_proposals(node: dict[str, Any], name: str) -> None:
+    if name == "processor.VersionedPut" and node.get("value") is None:
+        raise ValueError("A versioned put requires a non-null proposal")
+    if name == "processor.VersionedPutAll":
+        holder = node.get("entries")
+        entries = holder.get("entries") if isinstance(holder, dict) else None
+        if not isinstance(entries, list) or any(
+            not isinstance(entry, dict) or entry.get("value") is None for entry in entries
+        ):
+            raise ValueError("A versioned put-all requires non-null proposals")
+
+
 def validate_control(payload: bytes) -> None:
     """Validate the exact encoded document without invoking application decoders."""
     pending = [(json.loads(payload), "root", 0)]
@@ -74,6 +86,7 @@ def validate_control(payload: bytes) -> None:
         if depth >= _MAX_DEPTH or remaining < 0:
             raise ValueError("JSON control limit exceeded")
         name = _alias(node, expected)
+        _validate_proposals(node, name)
         for field in _REQUIRED.get(name, ()):
             pending.append((node.get(field), field, depth + 1))
         if name in _OPTIONAL_FILTER and node.get("filter") is not None:

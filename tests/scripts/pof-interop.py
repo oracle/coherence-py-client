@@ -74,6 +74,7 @@ from tests.repair_queries import pof_repair_keys, repair_queries
 from tests.unit.pof_manifest import load_manifest
 from tests.vector_controls import vector_controls
 from tests.verified_expiry import verified_expiry
+from tests.versioned_controls import versioned_controls
 from tests.view_changes import view_changes
 from tests.view_indexes import view_indexes
 from tests.view_mutations import view_mutations
@@ -748,6 +749,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(processor_branches(session, writer, service))
                                 runner.run(conditional_guards(session, writer, service))
                                 runner.run(nested_arithmetic(session, writer, service))
+                                runner.run(versioned_controls(session, writer, service))
                                 runner.run(query_close(session, service))
                                 runner.run(filtered_pages(session, writer, service, numbered_pages))
                                 runner.run(between_controls(session, service))
