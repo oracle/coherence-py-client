@@ -76,6 +76,9 @@ class Serializer(ABC):
         """Decode a result returned by a server operation."""
         return self.deserialize(value)
 
+    def _serialize_index(self, extractor: object) -> bytes:
+        return self.serialize_control(extractor)
+
     def serialize_control(self, control: object, *, query: bool = False) -> bytes:
         """Serialize a server operation separately from application values."""
         from .aggregator import EntryAggregator
@@ -181,6 +184,11 @@ class JSONSerializer(Serializer):
     def serialize_control(self, control: object, *, query: bool = False) -> bytes:
         frame = super().serialize_control(control, query=query)
         _json_controls.validate_control(frame[len(MAGIC_BYTE) :])
+        return frame
+
+    def _serialize_index(self, extractor: object) -> bytes:
+        frame = super().serialize_control(extractor)
+        _json_controls.validate_control(frame[len(MAGIC_BYTE) :], root="extractor")
         return frame
 
     def _to_json_from_object(self, obj: object) -> str:
@@ -326,6 +334,14 @@ class PofSerializer(Serializer):
         from ._pof_controls import encode_control
 
         return encode_control(control, self._context, query=query)
+
+    def _serialize_index(self, extractor: object) -> bytes:
+        from .ai import BinaryQuantIndex
+        from .extractor import ValueExtractor
+
+        if not isinstance(extractor, (ValueExtractor, BinaryQuantIndex)):
+            raise _pof.UnsupportedType(f"Unsupported POF index extractor {type(extractor).__name__}")
+        return self.serialize_control(extractor)
 
     def deserialize_result(self, value: bytes) -> Any:
         from ._pof_controls import ResultReader

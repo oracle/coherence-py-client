@@ -921,7 +921,7 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            extractor=self._serializer.serialize_control(extractor),
+            extractor=self._serializer._serialize_index(extractor),
         )
         r.sorted = ordered
 
@@ -935,7 +935,7 @@ class RequestFactory:
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            extractor=self._serializer.serialize_control(extractor),
+            extractor=self._serializer._serialize_index(extractor),
         )
 
         return r
@@ -1512,7 +1512,7 @@ class RequestFactoryV1:
     def add_index_request(
         self, extractor: ValueExtractor[T, E], ordered: bool = False, comparator: Optional[Comparator] = None
     ) -> Dispatcher:
-        request = IndexRequest(add=True, extractor=self._serializer.serialize_control(extractor), sorted=ordered)
+        request = IndexRequest(add=True, extractor=self._serializer._serialize_index(extractor), sorted=ordered)
         if comparator is not None:
             request.comparator = self._serializer.serialize_control(comparator)
         named_cache_request = self._create_named_cache_request(request, NamedCacheRequestType.Index)
@@ -1523,7 +1523,7 @@ class RequestFactoryV1:
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
             IndexRequest(
                 add=False,
-                extractor=self._serializer.serialize_control(extractor),
+                extractor=self._serializer._serialize_index(extractor),
             ),
             NamedCacheRequestType.Index,
         )

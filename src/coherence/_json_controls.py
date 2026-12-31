@@ -12,6 +12,8 @@ from typing import Any
 # Only follow fields that the server interprets as controls. In particular,
 # values, keys, parameters and custom control fields are opaque to this check.
 _REQUIRED = {
+    "processor.ExtractorProcessor": ("extractor",),
+    "extractor.KeyExtractor": ("extractor",),
     "processor.ConditionalPut": ("filter",),
     "processor.ConditionalPutAll": ("filter",),
     "processor.ConditionalRemove": ("filter",),
@@ -31,6 +33,9 @@ _REQUIRED = {
 _OPTIONAL_FILTER = {"aggregator.GroupAggregator", "filter.MapEventFilter", "filter.CacheEventFilter"}
 # Element kind, minimum and (where fixed) maximum length.
 _ARRAYS: dict[str, tuple[str, int, int | None]] = {
+    "extractor.ChainedExtractor": ("extractor", 1, None),
+    "extractor.MultiExtractor": ("extractor", 1, None),
+    "extractor.ComparisonValueExtractor": ("extractor", 2, 2),
     "processor.CompositeProcessor": ("processor", 1, None),
     "aggregator.CompositeAggregator": ("aggregator", 0, None),
     "filter.AllFilter": ("filter", 0, None),
@@ -53,6 +58,12 @@ def _alias(node: Any, expected: str) -> str:
     kind = "processor" if name == "NullEntryProcessor" else name.partition(".")[0]
     if expected != "root" and kind in _KINDS and kind != expected:
         raise ValueError(f"Invalid JSON {expected} control: {alias}")
+    if expected == "extractor" and name in (
+        "extractor.UniversalUpdater",
+        "extractor.CompositeUpdater",
+        "extractor.PofUpdater",
+    ):
+        raise ValueError("Expected a JSON extractor, got an updater")
     return name
 
 
@@ -90,9 +101,9 @@ def _validate_bean(node: dict[str, Any], name: str) -> None:
             raise ValueError("Invalid JavaBean property path or getter prefix")
 
 
-def validate_control(payload: bytes) -> None:
+def validate_control(payload: bytes, *, root: str = "root") -> None:
     """Validate the exact encoded document without invoking application decoders."""
-    pending = [(json.loads(payload), "root", 0)]
+    pending = [(json.loads(payload), root, 0)]
     remaining = _MAX_CONTROLS
     while pending:
         node, expected, depth = pending.pop()
@@ -102,6 +113,10 @@ def validate_control(payload: bytes) -> None:
         name = _alias(node, expected)
         _validate_proposals(node, name)
         _validate_bean(node, name)
+        if name == "extractor.UniversalExtractor":
+            prop = node.get("name")
+            if not isinstance(prop, str) or not prop.strip():
+                raise ValueError("Expected a JSON extractor name")
         for field in _REQUIRED.get(name, ()):
             pending.append((node.get(field), field, depth + 1))
         if name in _OPTIONAL_FILTER and node.get("filter") is not None:

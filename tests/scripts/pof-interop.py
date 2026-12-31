@@ -72,6 +72,7 @@ from tests.query_controls import query_filters
 from tests.query_options import query_options
 from tests.read_bundles import read_bundles
 from tests.repair_queries import pof_repair_keys, repair_queries
+from tests.required_extractors import required_extractors
 from tests.unit.pof_manifest import load_manifest
 from tests.vector_controls import vector_controls
 from tests.verified_expiry import verified_expiry
@@ -751,6 +752,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(nested_arithmetic(session, writer, service))
                                 runner.run(versioned_controls(session, writer, service))
                                 runner.run(bean_paths(session, storage, service))
+                                runner.run(required_extractors(session, writer, service))
                                 runner.run(query_close(session, service))
                                 runner.run(filtered_pages(session, writer, service, numbered_pages))
                                 runner.run(between_controls(session, service))

@@ -372,6 +372,8 @@ def _control(value: Any, query: bool) -> wire.UserType:
     if cls is f.SemiLiteEventFilter:
         return _record(88, f.MapEventFilter(value.mask, value.filter), _SemiLiteEventTransformer())
     if cls is ConditionalExtractor:
+        if not isinstance(value.extractor, ValueExtractor) or not isinstance(value.filter, f.Filter):
+            raise wire.UnsupportedType("Conditional index requires a filter and an extractor")
         return _record(190, value.filter, value.extractor, _flag(value.forwardIndex), wire.Compact(True))
     if cls in (f.PriorityFilter, p.PriorityProcessor):
         kind, delegate = (87, value.filter) if cls is f.PriorityFilter else (103, value.processor)
@@ -414,6 +416,8 @@ def _control(value: Any, query: bool) -> wire.UserType:
                 _require_materialized(step)
         return _record(50 if cls is ChainedExtractor else 54, _ObjectArray(value.extractors))
     if cls is ExtractorProcessor:
+        if not isinstance(value.extractor, ValueExtractor):
+            raise wire.UnsupportedType("Extraction requires a POF extractor")
         return _record(95, value.extractor)
     if isinstance(value, EntryProcessor):
         return _processor(value)
