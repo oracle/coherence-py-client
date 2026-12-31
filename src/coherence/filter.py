@@ -698,6 +698,8 @@ class MapEventFilter(Filter, Generic[K, V]):
         :param filter: the filter used for evaluating event values
         """
         super().__init__()
+        if type(mask) is not int or not 0 < mask <= 0x3F:
+            raise ValueError("Invalid event mask")
         self.mask: int = mask
         self.filter = filter
 

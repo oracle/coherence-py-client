@@ -177,3 +177,26 @@ others. Distinct notifications remain distinct. Each callback receives fresh
 decoded event data, so changing a key or value in one callback does not change
 another callback's event. Internal near-cache and view invalidations run before
 user callbacks. This does not provide durable replay across a disconnection.
+
+A key listener with priming=True receives the current mapping after its
+subscription is acknowledged, including when another listener already owns that
+key. A rejected subscription discards its queued priming callbacks. Restoration
+uses the flags of the remaining owners. Synthetic and priming flags remain
+independent.
+
+A priming listener can also use Filters.for_keys(Filters.always(), keys).
+The key set is limited to 1,024 distinct serialized keys and 16 MiB of key frames.
+Each key registration is acknowledged under one deadline. This is not an atomic
+snapshot. A failure can leave earlier keys registered. Removing the same
+listener and selector detaches those registrations and is retryable. Keep the
+selector object for removal. Its serialized keys are frozen at registration.
+Direct and overlapping key-set registrations have independent lifetimes.
+
+Listener owners are tracked by object identity, including unhashable subclasses.
+Event masks must be integer combinations of the six supported bits, with at
+least one bit set. Booleans, negative values and unsupported bits are rejected
+before registration.
+
+Priming registrations carry full values even when requested as lite. The full
+route remains while a priming owner is active. Repeat priming requests target
+the new owner without installing a second full subscription.

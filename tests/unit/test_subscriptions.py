@@ -463,7 +463,7 @@ async def test_eof_retries_rejected_restore_and_fences_old_cache(wire: Wire) -> 
             assert init.type == MapListenerRequest.RequestType.INIT
             wire.respond(init)
         restore = await wire.next()
-        assert restore.lite and restore.priming and (not wire.version or restore.synchronous)
+        assert not restore.lite and restore.priming and (not wire.version or restore.synchronous)
         wire.respond(restore)
         filt = await wire.next()
         assert filt.filterId == first.filterId and not filt.lite

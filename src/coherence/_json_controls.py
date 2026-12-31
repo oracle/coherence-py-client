@@ -111,6 +111,10 @@ def validate_control(payload: bytes, *, root: str = "root") -> None:
         if depth >= _MAX_DEPTH or remaining < 0:
             raise ValueError("JSON control limit exceeded")
         name = _alias(node, expected)
+        if name in ("filter.MapEventFilter", "filter.CacheEventFilter"):
+            mask = node.get("mask")
+            if type(mask) is not int or not 0 < mask <= 0x3F:
+                raise ValueError("Invalid event mask")
         _validate_proposals(node, name)
         _validate_bean(node, name)
         if name == "extractor.UniversalExtractor":

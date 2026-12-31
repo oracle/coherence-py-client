@@ -67,6 +67,7 @@ from tests.pof_tagged import tagged_controls
 from tests.pof_temporal import temporal_controls
 from tests.pof_types import Key, NewAccount, boxed_key_context, new_context, register_key
 from tests.pof_uniform import edited_accounts, uniform_controls
+from tests.priming_owners import priming_owners
 from tests.processor_branches import processor_branches
 from tests.processor_controls import processor_controls, register_item
 from tests.projected_views import projected_views
@@ -759,6 +760,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(required_extractors(session, writer, service))
                                 runner.run(composite_results(session, writer, service))
                                 runner.run(listener_delivery(session, writer, service))
+                                runner.run(priming_owners(session, writer, service))
                                 runner.run(local_view_queries(session, writer, service))
                                 runner.run(view_outcomes(session, writer, service))
                                 runner.run(query_close(session, service))
