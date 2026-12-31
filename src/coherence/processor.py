@@ -73,6 +73,14 @@ class EntryProcessor(ABC, Generic[R]):
 
 
 @dataclass(frozen=True, slots=True)
+class _TimedValue:
+    """Key and value frozen for one admitted proposed write with expiry."""
+
+    key: bytes
+    frame: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class _PreparedPut(EntryProcessor[Any]):
     """One fully encoded row of a preflighted view write batch."""
 
@@ -333,6 +341,7 @@ class ConditionalPut(EntryProcessor[V]):
         super().__init__()
         self.filter = filter
         self.value = value
+        self._view_record = False
         self.return_ = return_value
 
 

@@ -470,6 +470,7 @@ class NamedMap(abc.ABC, Generic[K, V]):
         self,
         predicate: Filter,
         *,
+        record: bool = False,
         max_entries: int = 10_000,
         max_dirty_keys: int = 1_000,
         max_bytes: int = 64 * 1024 * 1024,
@@ -480,11 +481,16 @@ class NamedMap(abc.ABC, Generic[K, V]):
         """Admit matching proposed scalar values regardless of previous membership.
 
         Use identity comparisons on strings or signed 32-bit integers, with
-        optional key guards joined by AND. Removal checks current membership.
+        optional key guards joined by AND. Use record=True for direct JSON
+        fields or explicitly typed binary POF properties on POF storage.
+        Removal checks current membership.
         """
+        if type(record) is not bool:
+            raise TypeError("record must be a bool")
         view = ProposedView(
             self,
             predicate,
+            _record=record,
             max_entries=max_entries,
             max_dirty_keys=max_dirty_keys,
             max_bytes=max_bytes,

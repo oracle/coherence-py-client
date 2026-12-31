@@ -39,7 +39,7 @@ class Transport:
         self.rows: asyncio.Queue[Any] = asyncio.Queue()
         self.cancel = MagicMock()
         self.done = MagicMock(return_value=False)
-        self.cache = MagicMock(active=True)
+        self.cache = MagicMock(active=True, _default_expiry=0)
         session = self.cache.session = self.cache._session
         session._serializer = serializer
         session.options.request_timeout_seconds = 5

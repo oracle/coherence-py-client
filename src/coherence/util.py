@@ -66,7 +66,7 @@ from .messages_pb2 import (
     TruncateRequest,
     ValuesRequest,
 )
-from .processor import EntryProcessor, _PreparedPut
+from .processor import EntryProcessor, _PreparedPut, _TimedValue
 from .proxy_service_messages_v1_pb2 import InitRequest, ProxyRequest
 from .serialization import Serializer, _BulkKeys
 
@@ -570,6 +570,14 @@ def _execution_filter(serializer: Serializer, predicate: Filter, *, view_query: 
     return serializer.serialize_control(predicate, query=view_query)
 
 
+def _put_value(serializer: Serializer, key: bytes, value: Any) -> bytes:
+    if isinstance(value, _TimedValue):
+        if value.key != key:
+            raise ValueError("View target changed after preflight")
+        return value.frame
+    return serializer.serialize(value)
+
+
 def _invoke_parts(serializer: Serializer, key: Any, processor: EntryProcessor[Any]) -> tuple[bytes, bytes]:
     frame = serializer.serialize_key(key)
     if isinstance(processor, _PreparedPut):
@@ -593,12 +601,13 @@ class RequestFactory:
         return self._serializer
 
     def put_request(self, key: K, value: V, ttl: int = -1) -> PutRequest:
+        frame = self._serializer.serialize_key(key)
         p = PutRequest(
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            key=self._serializer.serialize_key(key),
-            value=self._serializer.serialize(value),
+            key=frame,
+            value=_put_value(self._serializer, frame, value),
             ttl=ttl,
         )
         return p
@@ -1088,10 +1097,11 @@ class RequestFactoryV1:
         return self._unary(named_cache_request, CacheIdTransformer(self._serializer))
 
     def put_request(self, key: K, value: V, ttl: int = 0) -> UnaryDispatcher[Optional[V]]:
+        frame = self._serializer.serialize_key(key)
         request: NamedCacheRequest = self._create_named_cache_request(
             V1PutRequest(
-                key=self._serializer.serialize_key(key),  # Serialized key
-                value=self._serializer.serialize(value),  # Serialized value
+                key=frame,  # Serialized key
+                value=_put_value(self._serializer, frame, value),  # Serialized value
                 ttl=ttl,
             ),
             NamedCacheRequestType.Put,

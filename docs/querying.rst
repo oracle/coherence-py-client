@@ -404,11 +404,33 @@ The second can open an account with a positive balance.
         decisions = await orders.put_all([("west-42", 8), ("east-42", 5)])
         assert decisions == (True, False)
 
-For proposals, use one or more equality or order comparisons on
-``Extractors.identity()`` joined by AND, optionally with key conditions.
-Use one scalar type throughout, either strings in Java UTF-16 order or
-signed 32-bit integers (``int`` for JSON and ``pof.Int32`` for POF).
-An invalid proposal, including ``None``, raises ``ValueError`` locally.
+For scalar proposals, combine comparisons and ``is_in`` on
+``Extractors.identity()`` with AND or OR. Use one scalar type throughout,
+either strings in Java UTF-16 order or signed 32-bit integers
+(``int`` for JSON and ``pof.Int32`` for POF). Join optional key guards
+with AND outside the value expression. For instance, use
+``allowed_values.And(allowed_keys)``. Mixing key and value tests in
+a disjunction raises an error.
+
+Use ``record=True`` to test direct fields in the serialized proposal.
+For JSON, use plain records with string or signed 32-bit integer fields.
+
+.. code-block:: python
+
+    rule = Filters.greater("score", 2).And(Filters.equals("team", "east"))
+    async with await cache.proposed_view(rule, record=True) as scores:
+        result = await scores.put_returning("a", {"score": 4, "team": "east"})
+        if result.was_member:
+            print(result.previous)
+
+For a registered POF record on POF storage, use a single property index
+and an explicit field type, for example ``Extractors.pof(0, pof.Int32)``.
+Use the same schema across clients. Supported field types are ``str``,
+``pof.Int32`` and ``pof.Int64``. The declared width disambiguates compact
+integers. All referenced fields must be present, non-null and compatible,
+even in a disjunction. Missing or incompatible properties fail locally.
+The client checks the serialized proposal that will be submitted.
+An invalid proposal, including ``None``, raises an error locally.
 Proposed views omit arbitrary processors because their output might
 violate the value rule.
 
@@ -421,9 +443,23 @@ The view limits the number of targets and total encoded key and processor
 bytes using ``max_entries`` and ``max_bytes``. It submits one guarded put
 at a time under a shared deadline. Each entry is atomic. Other writers
 can intervene between entries. Closing or reloading the view stops later
-rows from being submitted. Conditional writes use the storage processor's
-normal expiry semantics. They cannot specify an expiry or guarantee that
-the previous expiry survives.
+rows from being submitted.
+
+Use ``put_returning`` or ``remove_returning`` to inspect the previous
+mapping in the same entry operation. ``ViewWriteResult.applied`` records
+the decision. ``was_member`` distinguishes a prior null mapping from an
+absent or excluded row. ``previous`` contains only a prior member's value.
+A valid proposal can replace an excluded row without exposing that value.
+
+``put``, ``put_all`` and ``put_returning`` inherit the source's default
+expiry when ``ttl`` is omitted. Nonzero expiry is available only for
+``put`` and ``put_all`` on proposals without a key guard. Each accepted
+entry then uses one timed put. Positive expiry is in whole milliseconds
+up to 2,147,483,647. Use -1 for no expiry. Other write policies reject
+nonzero expiry before dispatch, including inherited defaults previously
+ignored. Use ``ttl=0`` explicitly for normal processor expiry. A processor
+cannot guarantee that a previous timer survives. There is no second write
+to set a timer.
 
 Use ``invoke(key, processor)`` or ``invoke_all(processor)`` on a key or
 current-entry view to process present matches. For all three policies,
@@ -450,6 +486,17 @@ There is no batch rollback. The view withdraws the affected generation
 and reloads without replaying the write. Use ``await view.wait_ready()``
 before reading again. A reload can include later changes by another
 writer. Closing the view prevents new writes and leaves the cache open.
+
+Use ``view.make_read_only()`` to permanently stop new writes through all
+aliases of that writer. ``view.read_only`` stays true across recovery.
+Admitted operations may finish. Other views and the source remain independent.
+
+Use ``keys = await full.to_keys()`` and ``full = await keys.to_values()``
+to switch between key-only and full views. Each opens a new read-only
+view with the same predicate and limits. The old view closes only after
+the new subscriptions are acknowledged and the new image is ready.
+If opening fails, the original view remains open. Recreate local indexes
+and change subscriptions on the new view.
 
 Keys-only views
 ~~~~~~~~~~~~~~~

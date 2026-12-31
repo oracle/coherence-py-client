@@ -15,6 +15,7 @@ from ._expiry import CacheServiceInfo as CacheServiceInfo
 from ._expiry import VerifiedV1Expiry as VerifiedV1Expiry
 from ._repair import ViewCapacityError as ViewCapacityError
 from ._view_write import ViewWriteError as ViewWriteError
+from ._view_write import ViewWriteResult as ViewWriteResult
 from .aggregator import Aggregators as Aggregators
 from .bundle import ReadBundler as ReadBundler
 from .bundle import ReadResult as ReadResult
