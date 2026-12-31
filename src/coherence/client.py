@@ -48,6 +48,7 @@ from ._messaging import Messaging
 from ._near import NearCache
 from ._pof_query import decode_record, record_mode
 from ._processor_result import processor_decoder
+from ._query_keys import query_keys
 from .aggregator import AverageAggregator, EntryAggregator, PriorityAggregator, SumAggregator
 from .bundle import ReadBundler
 from .cache_service_messages_v1_pb2 import MapEventMessage, NamedCacheResponse, ResponseType
@@ -1715,18 +1716,20 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     ) -> QueryIterator[V]:
         if by_page and comparator is None and filter is None:
             return _PagedStream(self, _scalar_deserializer)
+        request = self._request_factory.entries_request(filter, comparator)
+        codec = self._request_factory.serializer
+        frames = query_keys(codec, request.filter)
+        if frames == ():
+            return _EmptyStream()
+        if frames is not None:
+            return _Stream(codec, self._client_stub.entrySet(request), _query_producer(codec, frames, "values"))
         if isinstance(filter, (KeyAssociatedFilter, PartitionedFilter)):
-            # Retain the key until duplicate callbacks have been eliminated. Two
-            # distinct keys with equal values must still produce two rows.
-            request = self._request_factory.entries_request(filter, comparator)
-            return _partition_rows(
-                self._request_factory.serializer, self._client_stub.entrySet(request), _scalar_deserializer
-            )
-        else:
-            r = self._request_factory.values_request(filter, comparator)
-            stream = self._client_stub.values(r)
+            return _partition_rows(codec, self._client_stub.entrySet(request), _scalar_deserializer)
+        from .messages_pb2 import ValuesRequest
 
-            return _Stream(self._request_factory.serializer, stream, _scalar_producer)
+        values = ValuesRequest()
+        values.ParseFromString(request.SerializeToString())
+        return _Stream(codec, self._client_stub.values(values), _scalar_producer)
 
     @_pre_call_cache
     async def _view_extract(self, processor: ExtractorProcessor[E], predicate: Filter) -> QueryIterator[MapEntry[K, E]]:
@@ -1736,12 +1739,22 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def _view_entries(self, filter: Filter) -> QueryIterator[MapEntry[K, V]]:
         request = self._request_factory.entries_request(filter, None)
-        return _Stream(self._request_factory.serializer, self._client_stub.entrySet(request), _view_entry_producer)
+        codec = self._request_factory.serializer
+        frames = query_keys(codec, request.filter)
+        if frames == ():
+            return _EmptyStream()
+        producer = _view_entry_producer if frames is None else _query_producer(codec, frames, "entries", retain=True)
+        return _Stream(codec, self._client_stub.entrySet(request), producer)
 
     @_pre_call_cache
     async def _view_key_frames(self, predicate: Filter) -> QueryIterator[bytes]:
         request = self._request_factory.keys_request(predicate)
-        return _Stream(self._request_factory.serializer, self._client_stub.keySet(request), _key_frame_producer)
+        codec = self._request_factory.serializer
+        frames = query_keys(codec, request.filter)
+        if frames == ():
+            return _EmptyStream()
+        producer = _key_frame_producer if frames is None else _query_producer(codec, frames, "frames")
+        return _Stream(codec, self._client_stub.keySet(request), producer)
 
     @_pre_call_cache
     async def keys(self, filter: Optional[Filter] = None, by_page: bool = False) -> QueryIterator[K]:
@@ -1749,7 +1762,13 @@ class NamedCacheClient(_NearCacheClient[K, V]):
             return _PagedStream(self, _key_deserializer, True)
         else:
             r = self._request_factory.keys_request(filter)
+            codec = self._request_factory.serializer
+            frames = query_keys(codec, r.filter)
+            if frames == ():
+                return _EmptyStream()
             stream = self._client_stub.keySet(r)
+            if frames is not None:
+                return _Stream(codec, stream, _query_producer(codec, frames, "keys"))
             if isinstance(filter, (KeyAssociatedFilter, PartitionedFilter)):
                 return _partition_rows(self._request_factory.serializer, stream, _key_deserializer, keys_only=True)
 
@@ -1763,7 +1782,13 @@ class NamedCacheClient(_NearCacheClient[K, V]):
             return _PagedStream(self, _entry_deserializer)
         else:
             r = self._request_factory.entries_request(filter, comparator)
+            codec = self._request_factory.serializer
+            frames = query_keys(codec, r.filter)
+            if frames == ():
+                return _EmptyStream()
             stream = self._client_stub.entrySet(r)
+            if frames is not None:
+                return _Stream(codec, stream, _query_producer(codec, frames, "entries"))
             if isinstance(filter, (KeyAssociatedFilter, PartitionedFilter)):
                 return _partition_rows(self._request_factory.serializer, stream, _entry_deserializer)
 
@@ -3289,6 +3314,25 @@ async def _scalar_producer(serializer: Serializer, stream: grpc.Channel.unary_st
     async for item in stream:
         return _scalar_deserializer(serializer, item)
     raise StopAsyncIteration
+
+
+def _query_producer(codec: Serializer, frames: tuple[bytes, ...], mode: str, *, retain: bool = False) -> Any:
+    keys = _BulkKeys(codec, frames)
+
+    async def produce(serializer: Serializer, stream: Any) -> Any:
+        async for item in stream:
+            if mode == "frames":
+                keys.check(item.value)
+                return item.value
+            if mode == "keys":
+                return keys.decode(item.value)
+            entry: MapEntry[Any, Any] = MapEntry._from_wire(
+                serializer, item.key, item.value, retain_value=retain, keys=keys
+            )
+            return entry.value if mode == "values" else entry
+        raise StopAsyncIteration
+
+    return produce
 
 
 def _bulk_producer(

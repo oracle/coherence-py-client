@@ -74,6 +74,7 @@ from tests.processor_controls import processor_controls, register_item
 from tests.projected_views import projected_views
 from tests.query_close import query_close
 from tests.query_controls import query_filters
+from tests.query_membership import query_membership
 from tests.query_options import query_options
 from tests.read_bundles import read_bundles
 from tests.repair_queries import pof_repair_keys, repair_queries
@@ -763,6 +764,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(listener_delivery(session, writer, service))
                                 runner.run(priming_owners(session, writer, service))
                                 runner.run(control_roles(session, writer, service))
+                                runner.run(query_membership(session, writer, service))
                                 runner.run(local_view_queries(session, writer, service))
                                 runner.run(view_outcomes(session, writer, service))
                                 runner.run(query_close(session, service))

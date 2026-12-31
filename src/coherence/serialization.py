@@ -302,24 +302,29 @@ class _BulkKeys:
     def __init__(self, codec: Serializer, frames: Iterable[bytes] | None) -> None:
         self._codec = codec
         self._remaining = None
-        if isinstance(codec, JSONSerializer) and frames is not None:
+        if frames is not None:
             self._remaining = {codec._key_identity(f) for f in frames}
         self._seen: set[bytes] = set()
 
-    def decode(self, frame: bytes) -> Any:
+    def check(self, frame: bytes) -> bytes:
         codec = self._codec
-        if not isinstance(codec, JSONSerializer):
-            return codec.deserialize_key(frame)
         identity = codec._key_identity(frame)
+        label = codec.format.upper()
         if self._remaining is not None:
             if identity not in self._remaining:
-                raise ValueError("Unexpected or duplicate JSON bulk reply key")
+                raise ValueError(f"Unexpected or duplicate {label} bulk reply key")
             self._remaining.remove(identity)
         elif identity in self._seen:
-            raise ValueError("Duplicate JSON bulk reply key")
+            raise ValueError(f"Duplicate {label} bulk reply key")
         else:
             self._seen.add(identity)
-        return codec._checked_key(frame, identity)
+        return identity
+
+    def decode(self, frame: bytes) -> Any:
+        identity = self.check(frame)
+        if isinstance(self._codec, JSONSerializer):
+            return self._codec._checked_key(frame, identity)
+        return self._codec.deserialize_key(frame)
 
 
 class PofSerializer(Serializer):
