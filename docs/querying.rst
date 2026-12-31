@@ -143,8 +143,8 @@ discards the attempted page. After a short page, ``next()`` returns an empty
 list until ``page()`` or ``previous()`` succeeds. Going before page zero or
 beyond the signed Java integer offset range raises ``ValueError``.
 
-Query one partition
--------------------
+Query selected partitions
+--------------------------
 
 Use ``predicate.associated_with(key)`` or
 ``Filters.associated_with(predicate, key)`` as the outermost filter for
@@ -164,8 +164,34 @@ The query does not change where keys are stored. Use the same anchor type
 you would use for a lookup, including numeric widths in POF. See
 :doc:`pof-support` for custom key routing.
 
-Association restrictions cannot be nested, combined with ``for_keys``,
+If you know the service's partition count and the IDs you want, use
+``predicate.in_partitions(partition_count, ids)`` or
+``Filters.in_partitions(predicate, partition_count, ids)``. Supply the
+configured count for the cache service. Member count and the number of
+partitions you want to read are different quantities.
+
+.. code-block:: python
+
+    async def selected_orders(cache, service_partition_count):
+        open_orders = Filters.equals("status", "open")
+        scope = open_orders.in_partitions(service_partition_count, [0, 2])
+        async for entry in await cache.entries(scope):
+            yield entry
+
+The count must be an integer from 1 through 65,535. The filter copies
+the IDs at construction. Each must be a unique integer from zero through
+the count minus one. An empty iterable selects nothing. The client can
+check those bounds locally but cannot verify your service configuration.
+Use ``Filters.always()`` to read all entries in the chosen partitions.
+The masks in a ``QueryRecorder`` result describe a completed query.
+
+Use one partition restriction as the outermost filter on ``keys``,
+``entries`` or ``values``. It cannot be nested, combined with ``for_keys``,
 or used for events, continuous views, processors or aggregations.
+A partition can move between members. Separate calls can observe
+different states during redistribution or writes and provide no snapshot
+or stable row order.
+
 Some v0 proxies repeat matching rows. For these partition queries only,
 v0 remembers each returned key frame until the iterator is discarded
 and streams values through the entries RPC so equal values from different

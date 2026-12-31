@@ -36,6 +36,8 @@ def test_pager_requires_a_backing_predicate() -> None:
     bad_order: Any = "bad"
     with pytest.raises(ValueError):
         NamedMap.key_pager(cache, 1, associated)
+    with pytest.raises(ValueError):
+        NamedMap.key_pager(cache, 1, Filters.always().in_partitions(257, []))
     with pytest.raises(TypeError):
         NamedMap.value_pager(cache, 1, comparator=bad_order)
 
