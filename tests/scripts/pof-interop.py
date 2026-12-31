@@ -51,6 +51,7 @@ from tests.near_invalidation import java_writer, near_invalidation
 from tests.near_lifecycle import near_lifecycle
 from tests.near_present import near_present
 from tests.near_readers import near_readers
+from tests.near_refresh import near_refresh
 from tests.numeric_aggregates import comparator_extrema, historical_double_max, numeric_aggregates
 from tests.path_controls import path_controls
 from tests.pof_arrays import array_controls
@@ -674,6 +675,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                     try:
                         for service in ("pof", "java"):
                             runner.run(encoded_near(framed, peer, service))
+                            runner.run(near_refresh(framed, peer, service))
                     finally:
                         runner.run(peer.close())
                 finally:

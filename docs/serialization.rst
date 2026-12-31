@@ -240,9 +240,10 @@ from cache keys.
 POF near caching
 ~~~~~~~~~~~~~~~~
 
-POF supports invalidating near caches on v0 and v1. Set
+POF supports invalidating and refreshing near caches on v0 and v1. Set
 ``NearCacheOptions(mode="invalidate", high_units=1000)`` and pass it
-through ``CacheOptions``. Update mode remains unsupported for POF.
+through ``CacheOptions``. For full-event refresh use ``mode="refresh"``.
+The legacy JSON ``update`` mode remains unsupported for POF.
 
 Forwarding encoded values
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -439,10 +440,11 @@ Encoded reads and writes have the following behavior.
 * ``get_all`` streams typed keys and frames, omitting missing entries.
   ``put_all`` accepts a dictionary of typed keys to frames.
 * Encoded reads bypass the near cache by default. To cache frames with
-  typed keys, set ``encoded=True`` on the invalidating near cache when
+  typed keys, set ``encoded=True`` on the near cache when
   opening the handle. See :doc:`caches` for an example and byte accounting.
   Writes through either API invalidate affected entries. Encoded writes
-  require a handle without full listeners or active views. For independent
+  require a handle without typed full listeners or active views. The internal
+  encoded refresh listener accepts unregistered value frames. For independent
   forwarding, use a separate session. The parent cache controls release,
   destruction and recovery.
 

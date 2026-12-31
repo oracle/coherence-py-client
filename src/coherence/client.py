@@ -1277,7 +1277,18 @@ class _NearCacheClient(NamedCache[K, V]):
                     COH_LOG.exception("Near cache disabled after an unreadable listener key")
                     return
                 near.revoke(identity)
-                if near.options.mode != "update" or event.type == MapEventType.ENTRY_DELETED:
+                if near.options.mode == "refresh":
+                    if (
+                        event.type != MapEventType.ENTRY_UPDATED
+                        or event.priming
+                        or event._transformed
+                        or event.expired
+                        or self._near_token() is None
+                    ):
+                        near.evict(identity)
+                    else:
+                        await near.refresh(identity, event._new_value_bytes)
+                elif near.options.mode != "update" or event.type == MapEventType.ENTRY_DELETED:
                     # A public full subscription can share this route. Ignore its values.
                     near.evict(identity)
                 elif await near.contains_key(identity):
@@ -1289,11 +1300,12 @@ class _NearCacheClient(NamedCache[K, V]):
 
             listener = _InternalListener[K, V](synchronous=True)
             listener.on_any(callback)
+            listener._frames_only = near.options.encoded
             listener._on_lite_gap = self._invalidate_near_cache
             if near.options.mode in ("present", "auto"):
                 near.listen_present(self._events_manager, listener)
             else:
-                await self.add_map_listener(listener, lite=near.options.mode != "update")
+                await self.add_map_listener(listener, lite=near.options.mode not in ("update", "refresh"))
             if not near.disabled:
                 self._near_cache_listener = listener
 
@@ -1360,9 +1372,14 @@ class _NearCacheClient(NamedCache[K, V]):
         # the legacy update mode's default for either result.
         missing = cast(V, object()) if near.options.mode != "update" else None
 
-        async def fetch() -> Optional[V]:
+        async def fetch() -> V | PofFrame | None:
             if not self.active or self._session.closed:
                 raise RuntimeError("Cache released during read")
+            if near.options.mode == "refresh":
+                # Retain the exact received frame, even if re-encoding a
+                # decoded value would change its representation.
+                frame = await self.encoded()._get_remote(key)
+                return missing if frame is None else frame
             return await self._get_remote(key, missing)
 
         async with asyncio.timeout(self._events_manager._timeout()):
@@ -1378,9 +1395,11 @@ class _NearCacheClient(NamedCache[K, V]):
         if near is None or near.options.encoded:
             return await self._get_all_remote(keys)
 
-        async def fetch(missing: set[K]) -> AsyncIterator[MapEntry[K, V]]:
+        async def fetch(missing: set[K]) -> AsyncIterator[MapEntry[K, V] | MapEntry[K, PofFrame]]:
             if not self.active or self._session.closed:
                 raise RuntimeError("Cache released during bulk read")
+            if near.options.mode == "refresh":
+                return await self.encoded()._get_all_remote(missing)
             return await self._get_all_remote(missing)
 
         async with asyncio.timeout(self._events_manager._timeout()):
@@ -2724,11 +2743,15 @@ class Session:
         if near_options is not None:
             if near_options.encoded and self.format != "pof":
                 raise OperationNotSupportedError("Encoded near caching requires a POF session")
+            if near_options.mode == "refresh" and self.format != "pof":
+                raise OperationNotSupportedError("Full frame refresh requires a POF session")
             if near_options.mode != "update":
                 if self._protocol_version not in (0, 1) or self.format not in ("json", "pof"):
                     raise OperationNotSupportedError("Invalidating near caches require v0 or v1 with JSON or POF")
             elif self.format == "pof":
-                raise OperationNotSupportedError("POF near caches require mode='invalidate', 'present' or 'auto'")
+                raise OperationNotSupportedError(
+                    "POF near caches require mode='refresh', 'invalidate', 'present' or 'auto'"
+                )
 
         async with self._lock:
             if self._closed:

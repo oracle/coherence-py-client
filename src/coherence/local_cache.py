@@ -23,7 +23,7 @@ class NearCacheOptions:
         high_units: int = 0,
         high_units_memory: int = 0,
         prune_factor: float = 0.80,
-        mode: Literal["update", "invalidate", "present", "auto"] = "update",
+        mode: Literal["update", "refresh", "invalidate", "present", "auto"] = "update",
         *,
         encoded: bool = False,
     ) -> None:
@@ -45,11 +45,12 @@ class NearCacheOptions:
          cache will be pruned down by the percentage defined by the
          prune_factor parameter
         :param mode: "update" refreshes resident values on full events (v1 JSON).
+         "refresh" uses full events for resident POF frames on v0 and v1.
          "invalidate" evicts on all-entry events. "present" uses per-key
-         invalidation, and "auto" selects "present". All three require a
+         invalidation, and "auto" selects "present". All modes except "update" require a
          positive entry or byte limit.
         :param encoded: Cache POF frames for encoded() reads instead of typed
-         values. Requires a POF session and an invalidation mode.
+         values. Requires a POF session and refresh or invalidation.
         :param prune_factor: the prune factor defines the target cache
          size after exceeding the high_units or high_units_memory
          high-water mark
@@ -57,12 +58,12 @@ class NearCacheOptions:
         super().__init__()
         if high_units < 0 or high_units_memory < 0:
             raise ValueError("values for high_units and high_units_memory must be positive")
-        if mode not in ("update", "invalidate", "present", "auto"):
-            raise ValueError("mode must be 'update', 'invalidate', 'present' or 'auto'")
+        if mode not in ("update", "refresh", "invalidate", "present", "auto"):
+            raise ValueError("mode must be 'update', 'refresh', 'invalidate', 'present' or 'auto'")
         if not isinstance(encoded, bool):
             raise TypeError("encoded must be a boolean")
         if encoded and mode == "update":
-            raise ValueError("Encoded near caching requires mode='invalidate', 'present' or 'auto'")
+            raise ValueError("Encoded near caching requires mode='refresh', 'invalidate', 'present' or 'auto'")
         if mode != "update" and not (high_units > 0 or high_units_memory > 0):
             raise ValueError(f"{mode} mode requires a positive high_units or high_units_memory")
         if ttl is None and high_units == 0 and high_units_memory == 0:
@@ -89,7 +90,7 @@ class NearCacheOptions:
         return self._encoded
 
     @property
-    def mode(self) -> Literal["update", "invalidate", "present", "auto"]:
+    def mode(self) -> Literal["update", "refresh", "invalidate", "present", "auto"]:
         """How to handle changes observed by the near cache."""
         return self._mode
 

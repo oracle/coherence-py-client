@@ -31,7 +31,7 @@ provide. Neither label indicates a new Python method.
      - Value comparators, ``top_values_by``, streamed batches and numbered pages
      - Entry ordering and returned anchors need a server contract.
    * - Cache a working set
-     - Invalidate all or present keys. Auto selects present keys.
+     - Invalidate all or present keys, or refresh resident entries.
      - Logical and listener-free modes require explicit acceptance of stale reads.
    * - Read values through a key view
      - Local membership and predicate-scoped source operations
@@ -117,7 +117,7 @@ Near-cache freshness
 `Java CachingMap`_, `C++ CachingMap`_ and `.NET CompositeCache`_ distinguish
 all-key, present-key, logical and no-listener strategies. Their automatic
 selection starts with present keys. Python's ``auto`` stays in that mode.
-See :doc:`caches` for the separate v1 JSON handle refresh option. Independent
+See :doc:`caches` for the v1 JSON and v0/v1 POF handle refresh options. Independent
 readers always invalidate. An acknowledgement permits a fresh fill. It
 cannot recover changes missed while disconnected.
 

@@ -223,6 +223,18 @@ from the server with ``NearCacheOptions.mode``.
 * ``"update"`` is the default. With v1 and JSON, a full listener refreshes
   resident entries on update and removes them on delete. For compatibility,
   v0 ignores this configuration for JSON. POF clients reject update mode.
+* ``"refresh"`` on v0 and v1 POF waits for a full all-entry subscription.
+  Set a positive entry or byte limit. Full events cost more network
+  bandwidth than lite invalidation but can save the next remote read.
+  For example, use ``NearCacheOptions(mode="refresh", high_units=500)``.
+  Only updates of resident keys replace the stored frame and restart
+  the local TTL. The server expiry is independent. Inserts, deletes,
+  priming or transformed events, missing payloads, malformed frames and
+  oversized replacements evict the entry. A typed hit decodes the frame
+  on the reader. On decode failure the client drops the frame and fetches
+  from the server once. A remote decode error reaches the caller.
+  A typed null stays out of the cache. With ``encoded=True`` a framed
+  null is cacheable. Some proxies omit the payload for a null update.
 * ``"invalidate"`` works with JSON or POF on v0 and v1. The client waits
   for an acknowledged all-entry lite subscription before returning the
   cache. An insert, update, deletion or server expiry evicts the key.
@@ -240,7 +252,7 @@ from the server with ``NearCacheOptions.mode``.
    person = await cache.get("ada")
    print(cache.near_cache_stats.invalidations)
 
-All invalidation modes keep serialized keys and values. A local hit decodes a
+Refresh and all invalidation modes keep serialized keys and values. A local hit decodes a
 fresh value, so changing the result cannot change later reads. Use keys
 with a stable serialized identity. A Python set or dictionary can collapse
 equal keys such as ``True`` and ``1`` before the client receives them.
@@ -249,7 +261,7 @@ stay out of the typed near cache. In these modes, ``get_or_default`` returns
 the default only for a missing mapping.
 
 For encoded POF reads, reserve the front for the original serialized frames
-when creating the cache. Use a POF session with any invalidation mode on v0 or v1.
+when creating the cache. Use a POF session with refresh or any invalidation mode on v0 or v1.
 
 .. code-block:: python
 
@@ -292,7 +304,7 @@ stream completes successfully.
 Local writes and entry processors bypass the affected keys until the
 operation finishes. An error or cancellation evicts uncertain entries.
 Operations with unbounded targets, such as a filtered processor, clear
-the entire front. Invalidate mode evicts the affected keys even on a
+the entire front. Refresh and invalidate modes evict the affected keys even on a
 failed conditional write. A streaming processor stays fenced until completion,
 cancellation or timeout.
 
@@ -300,8 +312,8 @@ The existing statistics object keeps cumulative counters across these
 clears. Resident size and bytes drop to zero. Reads that bypass local
 lookup do not count as hits or misses. Changes on another client can
 precede their notifications, so a local read may temporarily lag the
-backing cache. If the client cannot decode a listener key, invalidate
-mode clears the front and bypasses it until you release and reacquire
+backing cache. If the client cannot decode a listener key, each
+serialized mode clears the front and bypasses it until you release and reacquire
 the handle.
 
 A near cache is configured via `NearCacheOptions` which provides several
@@ -317,7 +329,7 @@ options for controlling how entries will be cached locally.
        (defaults to `0.80` meaning the prune operation would retain 80% of
        the entries)
     - `high_units_memory` - limits the sum of resident key and value bytes.
-      Invalidate mode counts the serialized key and value including framing.
+      Refresh and invalidation count the serialized key and value including framing.
       Python object overhead, temporary buffers and pending requests are
       excluded. Update mode estimates the in-memory size of each entry.
       A replacement releases its old allocation before admission. An entry
