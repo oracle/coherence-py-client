@@ -61,6 +61,7 @@ Processors,invoke_accessor invoke_mutator script,Excluded,Excluded,No arbitrary 
 Aggregators,top_values_by group_by_multi,Yes,Yes,Comparator-ranked values and ordered tuple labels
 Aggregators,count,Wire,Wire,Integer result
 Aggregators,max min sum average distinct top group_by priority reduce,Yes,Yes,See aggregate results and precision limits
+Aggregators,decimal_min decimal_max,Yes,Yes,POF only. Java BigDecimal comparison returns Decimal or None.
 Aggregators,long_sum long_min long_max double_sum double_average double_min double_max,Yes,Yes,POF only. Int64 or Float64 results. See Java issue 256 for historical DoubleMax behavior.
 Aggregators,record,Yes,Yes,Standalone EXPLAIN and TRACE return typed query plans for filtered queries
 Aggregators,script,Excluded,Excluded,No supported script result contract

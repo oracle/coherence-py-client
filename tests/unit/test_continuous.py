@@ -157,6 +157,8 @@ async def test_unsupported_definition(source: Any) -> None:
     with patch("coherence.continuous.ProxyServiceStub") as stub:
         for unsupported in (
             Aggregators.top(5),
+            Aggregators.decimal_min("weight"),
+            Aggregators.decimal_max("weight"),
             Aggregators.long_sum("weight"),
             Aggregators.double_max("weight"),
             Aggregators.min("weight", InverseComparator()),

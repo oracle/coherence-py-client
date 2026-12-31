@@ -275,6 +275,10 @@ Result and control limits
   returned ``2**61``. Use care above 53 bits of integer precision.
   Use ``long_sum`` to retain that low bit. Decimal aggregate results decode
   as ``Decimal``. Use ``pof.BigDecimal`` for a decimal cache value.
+* ``decimal_min`` and ``decimal_max`` compare numbers after the same Java
+  decimal conversion and return ``Decimal`` or ``None``. They require POF,
+  including in priority, composite and grouped requests. See
+  :doc:`aggregation` for scale, precision and tie behavior.
 * The explicit Long and Double operations in :doc:`aggregation` return
   ``pof.Int64`` and ``pof.Float64`` respectively, or ``None`` when no
   non-null values match. These result types also apply inside composite,

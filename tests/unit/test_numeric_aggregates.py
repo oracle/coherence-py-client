@@ -2,9 +2,10 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Compare aggregate requests and results with Java NumericFixtures."""
+"""Compare aggregate requests and results with Java NumericFixtures and DecimalFixtures."""
 
 import json
+from decimal import Decimal, localcontext
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ from coherence import Comparator, Extractors
 from coherence.aggregator import EntryAggregator
 from coherence.cache_service_messages_v1_pb2 import ExecuteRequest
 from coherence.comparator import ChainedComparator, ExtractorComparator, InverseComparator, SafeComparator
-from coherence.pof import Float64, Int64, UnsupportedType
+from coherence.pof import BigDecimal, Float64, Int64, UnsupportedType
 from coherence.serialization import JSONSerializer, PofSerializer
 from tests.unit.test_pof_controls import factories, unpack
 
@@ -50,8 +51,51 @@ def test_java_numeric_frames() -> None:
     assert codec.deserialize_result(frames["averageResult"]) == Float64(-0.75)
 
 
-@pytest.mark.parametrize("agent", PRIMITIVES.values(), ids=PRIMITIVES.keys())
-def test_primitive_controls_require_pof(agent: EntryAggregator[Any]) -> None:
+DECIMAL_EXTREMA = {"min": A.decimal_min(IDENTITY), "max": A.decimal_max(IDENTITY)}
+
+
+def test_java_decimal_frames() -> None:
+    path = Path(__file__).parents[1] / "fixtures/pof/DecimalFixtures.hex"
+    frames = {name: bytes.fromhex(data) for name, data in (line.split() for line in path.read_text().splitlines())}
+    codec = PofSerializer()
+    v0, v1 = factories(codec)
+    controls = {**DECIMAL_EXTREMA, "sum": A.sum(IDENTITY), "average": A.average(IDENTITY)}
+    expected = {"large": "9007199254740993.00", "total": "9007199254740993.01", "third": "0.33333333"}
+    assert frames.keys() == controls.keys() | expected.keys()
+    for name, agent in controls.items():
+        assert v0.aggregate_request(agent).aggregator == frames[name]
+        assert unpack(v1.aggregate_request(agent), ExecuteRequest()).agent == frames[name]
+    with localcontext() as context:
+        context.prec = 3
+        for name, number in expected.items():
+            result = codec.deserialize_result(frames[name])
+            assert isinstance(result, Decimal) and result.as_tuple() == Decimal(number).as_tuple()
+            stored = codec.deserialize(frames[name])
+            assert isinstance(stored, BigDecimal) and stored.value.as_tuple() == result.as_tuple()
+
+
+@pytest.mark.parametrize("factory", [A.decimal_min, A.decimal_max])
+def test_decimal_extractor(factory: Any) -> None:
+    encode = PofSerializer().serialize_control
+    assert encode(factory("order.amount")) == encode(factory(Extractors.extract("order.amount")))
+    with pytest.raises(TypeError, match="extractor"):
+        factory(None)
+    agent = factory("amount")
+    agent.extractor = None
+    with pytest.raises(UnsupportedType, match="extractor"):
+        encode(A.priority(agent))
+
+
+@pytest.mark.parametrize("factory,alias", [(A.sum, "BigDecimalSum"), (A.average, "BigDecimalAverage")])
+def test_json_decimal_defaults(factory: Any, alias: str) -> None:
+    assert json.loads(JSONSerializer().serialize_control(factory(IDENTITY))[1:])["@class"] == "aggregator." + alias
+
+
+POF_ONLY = {**PRIMITIVES, **DECIMAL_EXTREMA}
+
+
+@pytest.mark.parametrize("agent", POF_ONLY.values(), ids=POF_ONLY.keys())
+def test_numeric_controls_require_pof(agent: EntryAggregator[Any]) -> None:
     for control in (agent, A.group_by(IDENTITY, agent), A.priority(agent), A.count().and_then(agent)):
         for factory in factories(JSONSerializer()):
             with pytest.raises(TypeError, match="requires a POF session"):
