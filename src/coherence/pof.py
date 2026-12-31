@@ -239,43 +239,42 @@ class PofFrame:
         return self.data
 
     def property(self, path: int | Sequence[int]) -> PofFrame | None:
-        """Read an indexed application property as an independent frame.
+        """Read a record field, collection or array slot as an independent frame.
 
-        An omitted leaf returns None. Explicit null and compact constants
-        retain their original encoding. All parent records must exist.
+        Uniform slots regain their declared type. Missing fields and sparse
+        holes return None. A tagged null remains a complete frame.
         """
         indexes = _pof._property_path(path)
-        _, value, end = _pof._FrameReader(self.data, framed=True).locate(indexes)
-        if value == end:
-            return None
-        return PofFrame(_pof._MARKER + self.data[value:end])
+        slot = _pof._FrameReader(self.data, framed=True).locate(indexes)
+        data = slot.framed(self.data)
+        return PofFrame(data) if data is not None else None
 
     def with_property(self, path: int | Sequence[int], replacement: PofFrame | None) -> PofFrame:
-        """Insert or replace a property locally, or remove it with None.
+        """Replace a slot locally. Only record fields and sparse positions allow insertion or removal.
 
-        Supply the exact field encoding, including its numeric width. This
-        preserves all other bytes and never changes the original or the cache.
+        Pass None to remove a field or leave a hole. Uniform replacements must
+        carry the declared type. All parents must exist and lengths stay fixed.
         """
         if replacement is not None and not isinstance(replacement, PofFrame):
             raise TypeError("Expected a PofFrame or None")
         indexes = _pof._property_path(path)
-        start, value, end = _pof._FrameReader(self.data, framed=True).locate(indexes)
+        slot = _pof._FrameReader(self.data, framed=True).locate(indexes)
         data = memoryview(self.data)
         if replacement is None:
-            if start == end:
+            if not slot.indexed:
+                raise PofError("Cannot remove a dense element")
+            if slot.start == slot.end:
                 return self
-            return PofFrame(b"".join((data[:start], data[end:])))
+            return PofFrame(b"".join((data[: slot.start], data[slot.end :])))
 
-        # Reuse an existing index verbatim. Only insertion needs a new packed index.
-        index = _pof._Writer()
-        if start == end:
-            index.packed(indexes[-1])
-        payload = memoryview(replacement.data)[len(_pof._MARKER) :]
-        total = len(data) - (end - value) + len(index.data) + len(payload)
+        # An existing index is part of the unchanged prefix.
+        index = _pof._packed_bytes(indexes[-1]) if slot.start == slot.end else b""
+        payload = _pof._slot_payload(replacement.data, slot.tag)
+        total = len(data) - (slot.end - slot.value) + len(index) + len(payload)
         if total > _pof._MAX_BYTES + len(_pof._MARKER):
             raise _pof.LimitError("POF byte limit exceeded")
-        # Revalidate the combined depth and item count with the normal frame reader.
-        return PofFrame(b"".join((data[:value], index.data, payload, data[end:])))
+        # Validate combined depth and item budgets before returning any edit.
+        return PofFrame(b"".join((data[: slot.value], index, payload, data[slot.end :])))
 
 
 def encode_graph(root: GraphRecord) -> PofFrame:

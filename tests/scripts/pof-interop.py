@@ -23,7 +23,7 @@ from coherence.comparator import SafeComparator
 from coherence.event import MapEvent, MapListener
 from coherence.filter import LikeFilter, MapEventFilter
 from coherence.serialization import proxy
-from tests import pof_evolution, pof_frames, pof_hierarchy, pof_opaque
+from tests import pof_evolution, pof_frames, pof_hierarchy, pof_nested_edits, pof_opaque
 from tests.aggregate_results import aggregate_results
 from tests.aggregation_controls import aggregation_controls
 from tests.association import associated_queries, register_routes, routed_keys
@@ -589,6 +589,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                 for source in ("InteropBarriers", "InteropReferenceCache", "RecoveryCommands")
             ),
             Path("tests/fixtures/pof/TypedMember.java"),
+            Path("tests/fixtures/pof/NestedReadback.java"),
             member,
             *(
                 src
@@ -612,6 +613,10 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
             ["java", "-cp", cp, "grpc.client.interop.OpaqueFixtures", *pof_opaque.edits()], check=True, timeout=60
         )
         print("verified 10 opaque POF edits with Java")
+        subprocess.run(
+            ["java", "-cp", cp, "grpc.client.interop.NestedReadback", *pof_nested_edits.edits()], check=True, timeout=60
+        )
+        print("verified nested POF edit and restoration with Java")
         print("verified local POF property edits with Java for evolution, future fields, uniform values and hierarchy")
         verify_controls(
             subprocess.check_output(["java", "-cp", cp, "grpc.client.interop.ControlFixtures"], text=True, timeout=60)
