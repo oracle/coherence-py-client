@@ -77,6 +77,8 @@ class ViewSubscription(AsyncIterator[ViewChange[K, E]]):
         *,
         key: K | None = None,
         match: Callable[..., bool] | None = None,
+        staging_pending: int | None = None,
+        staging_bytes: int | None = None,
     ) -> None:
         if key is not None and match is not None:
             raise ValueError("Specify either key or match")
@@ -89,6 +91,14 @@ class ViewSubscription(AsyncIterator[ViewChange[K, E]]):
         self._budget = view._max_bytes if max_bytes is None else max_bytes
         if any(type(n) is not int or n < 1 for n in (self._limit, self._budget)):
             raise ValueError("View change limits must be positive integers")
+        self._stage: deque[_Notice] = deque()
+        self._stage_size = 0
+        self._stage_limit = staging_pending
+        self._stage_budget = staging_bytes
+        self._drain_handle: asyncio.Handle | None = None
+        if staging_pending is not None or staging_bytes is not None:
+            if match is None or any(type(n) is not int or n < 1 for n in (staging_pending, staging_bytes)):
+                raise ValueError("Staging needs a match predicate and two positive staging limits")
         self._queue: deque[_Notice] = deque()
         self._bytes = 0
         self._wake = asyncio.Event()
@@ -109,6 +119,11 @@ class ViewSubscription(AsyncIterator[ViewChange[K, E]]):
         self._started = True
 
     def _clear(self) -> None:
+        if self._drain_handle is not None:
+            self._drain_handle.cancel()
+            self._drain_handle = None
+        self._stage.clear()
+        self._stage_size = 0
         self._queue.clear()
         self._bytes = 0
 
@@ -152,6 +167,40 @@ class ViewSubscription(AsyncIterator[ViewChange[K, E]]):
         return None
 
     def _offer(self, item: _Notice) -> None:
+        if not self._current(item.generation):
+            return
+        if self._stage_limit is None:
+            self._select(item)
+            return
+        assert self._stage_budget is not None
+        if len(self._stage) >= self._stage_limit or self._stage_size + item.size > self._stage_budget:
+            self._finish(ViewCapacityError("View change staging capacity exceeded"))
+            return
+        self._stage.append(item)
+        self._stage_size += item.size
+        if self._drain_handle is None:
+            self._drain_handle = asyncio.get_running_loop().call_soon(self._drain)
+
+    def _drain(self) -> None:
+        # No caller code during publication. A reset discards both queues and
+        # cancels this handle even if the current predicate causes the gap.
+        handle = self._drain_handle
+        for _ in range(64):
+            if self._drain_handle is not handle:
+                return
+            if not self._stage:
+                self._drain_handle = None
+                return
+            item = self._stage.popleft()
+            self._stage_size -= item.size
+            self._select(item)
+        if self._drain_handle is handle:
+            self._drain_handle = asyncio.get_running_loop().call_soon(self._drain)
+
+    def _select(self, item: _Notice) -> None:
+        if item.kind == ViewChangeKind.SYNCHRONIZED:
+            self._push(item)
+            return
         key = item.key
         assert key is not None
         if not self._current(item.generation) or (self._key is not None and key != self._key):
@@ -188,7 +237,7 @@ class ViewSubscription(AsyncIterator[ViewChange[K, E]]):
             self._offer(_Notice(ViewChangeKind.INSERT, generation, key, new=_value_frame(row)))
             if not self._current(generation):
                 return
-        self._push(_Notice(ViewChangeKind.SYNCHRONIZED, generation))
+        self._offer(_Notice(ViewChangeKind.SYNCHRONIZED, generation))
 
     def _decode(self, item: _Notice) -> ViewChange[K, E]:
         query = self._view._query

@@ -16,10 +16,11 @@ from dataclasses import dataclass
 from enum import StrEnum
 from inspect import isawaitable, iscoroutine
 from itertools import groupby
-from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, Self, TypeVar, cast
 from weakref import WeakSet
 
 from . import _pof
+from ._local_query import local_filter, local_order
 from ._repair import RepairQuery, ViewCapacityError, _row_size, _value_frame, _ViewRow
 from ._view_write import Proposal, ViewWriteError, decision, mutation
 from .aggregator import EntryAggregator
@@ -650,7 +651,73 @@ class _ViewBase(Generic[K, V]):
                 await manager._discard_listener(listener, remove)
 
 
-class CacheView(_ViewBase[K, V]):
+class _ValueView(_ViewBase[K, V], Generic[K, V, E]):
+    """Reads shared by full, projected and extracted images."""
+
+    def _entries_for(self, identities: Iterable[bytes]) -> tuple[MapEntry[K, E | None], ...]:
+        self._require_ready()
+        generation = self._generation
+        rows = [(k, self._image[k]) for k in identities if k in self._image]
+        result: list[MapEntry[K, E | None]] = []
+        for k, row in rows:
+            if isinstance(row, MapEntry):
+                # Full views retain MapEntry[K, V] and expose V as their result type.
+                result.append(deepcopy(cast(MapEntry[K, E | None], row)))
+            else:
+                key = self._query.event_key(k)[0]
+                result.append(MapEntry(key, None if row is None else self._query._serializer.deserialize(row)))
+        self._require_ready()
+        if generation != self._generation:
+            raise ConnectionError("View generation retired during local lookup")
+        return tuple(result)
+
+    async def lookup(self, key: K) -> MapEntry[K, E | None] | None:
+        """Return a detached local entry, including a mapped null, or None on absence."""
+        rows = await self.get_all((key,))
+        return rows[0] if rows else None
+
+    async def get_all(self, keys: Iterable[K]) -> tuple[MapEntry[K, E | None], ...]:
+        """Read one committed image in first serialized-key order. Misses are omitted."""
+        self._require_ready()
+        generation = self._generation
+        identities = dict.fromkeys(self._query._identity(k) for k in keys)
+        if generation != self._generation:
+            raise ConnectionError("View generation retired during key selection")
+        return self._entries_for(identities)
+
+    async def select_local(
+        self,
+        predicate: Filter | None = None,
+        *,
+        order_by: ValueExtractor[Any, Any] | None = None,
+        reverse: bool = False,
+    ) -> tuple[MapEntry[K, E | None], ...]:
+        """Apply supported filters and Java scalar ordering locally to detached rows."""
+
+        async def rows() -> tuple[MapEntry[K, E | None], ...]:
+            return self._entries_for(self._image)
+
+        match = local_filter(predicate) if predicate is not None else None
+        order = local_order(order_by) if order_by is not None else None
+        return await self._select(rows, match, order, reverse)
+
+    async def select_indexed(self, first: ViewRange[K], *others: ViewRange[K]) -> tuple[MapEntry[K, E | None], ...]:
+        """Intersect local ranges from this generation, retaining the first range's order."""
+        ranges = (first, *others)
+        for bound in ranges:
+            if not isinstance(bound, ViewRange) or bound.index._active() is not self:
+                raise ValueError("Expected a range from an index on this view")
+        ordered = first._identities()
+        selected = set(ordered)
+        for other in others:
+            selected.intersection_update(other._identities())
+        rows = self._entries_for(k for k in ordered if k in selected)
+        for bound in ranges:
+            bound.index._active()
+        return rows
+
+
+class CacheView(_ValueView[K, V, V]):
     """A read-only, eventually consistent result created with :meth:`NamedMap.view`.
 
     Reads use the last published image while changes are rechecked on the server.
@@ -658,11 +725,13 @@ class CacheView(_ViewBase[K, V]):
     result is available. Capacity or exhausted recovery failures are terminal.
     """
 
-    async def index(self, *, max_bytes: int | None = None) -> ViewIndex[K, V]:
+    async def index(self, *, max_bytes: int | None = None, java_strings: bool = False) -> ViewIndex[K, V]:
         """Index the exact stored values of this generation locally."""
-        return ViewIndex(self, max_bytes=max_bytes)
+        return ViewIndex(self, java_strings=java_strings, max_bytes=max_bytes)
 
-    async def index_by(self, extract: Callable[[V | None], E], *, max_bytes: int | None = None) -> ViewIndex[K, E]:
+    async def index_by(
+        self, extract: Callable[[V | None], E], *, max_bytes: int | None = None, java_strings: bool = False
+    ) -> ViewIndex[K, E]:
         """Index a synchronous extraction from each detached local value, including None.
 
         Each call creates an independent index. An extractor failure or overflow
@@ -670,13 +739,15 @@ class CacheView(_ViewBase[K, V]):
         """
         if not callable(extract):
             raise TypeError("Expected a local index extractor")
-        return ViewIndex(self, max_bytes=max_bytes, extract=extract)
+        return ViewIndex(self, java_strings=java_strings, max_bytes=max_bytes, extract=extract)
 
     def changes(
         self,
         *,
         key: K | None = None,
         match: Callable[[K, V | None], bool] | None = None,
+        staging_pending: int | None = None,
+        staging_bytes: int | None = None,
         max_pending: int | None = None,
         max_bytes: int | None = None,
     ) -> ViewSubscription[K, V]:
@@ -685,7 +756,15 @@ class CacheView(_ViewBase[K, V]):
         Select one key or use a synchronous match predicate before charging the queue.
         The queue defaults to the entry limit plus two markers and the view byte limit.
         """
-        return ViewSubscription(self, max_pending, max_bytes, key=key, match=match)
+        return ViewSubscription(
+            self,
+            max_pending,
+            max_bytes,
+            key=key,
+            match=match,
+            staging_pending=staging_pending,
+            staging_bytes=staging_bytes,
+        )
 
     async def get(self, key: K) -> V | None:
         """Return a copy of the local value, or None if the key is absent."""
@@ -933,6 +1012,8 @@ class KeyView(_ViewBase[K, V]):
         *,
         key: K | None = None,
         match: Callable[[K], bool] | None = None,
+        staging_pending: int | None = None,
+        staging_bytes: int | None = None,
         max_pending: int | None = None,
         max_bytes: int | None = None,
     ) -> ViewSubscription[K, None]:
@@ -941,7 +1022,15 @@ class KeyView(_ViewBase[K, V]):
         Select one key or use a synchronous match predicate before charging the queue.
         The queue defaults to the entry limit plus two markers and the view byte limit.
         """
-        return ViewSubscription(self, max_pending, max_bytes, key=key, match=match)
+        return ViewSubscription(
+            self,
+            max_pending,
+            max_bytes,
+            key=key,
+            match=match,
+            staging_pending=staging_pending,
+            staging_bytes=staging_bytes,
+        )
 
     async def select(
         self,
@@ -959,7 +1048,7 @@ class KeyView(_ViewBase[K, V]):
         return tuple(self._query.event_key(frame)[0] for frame in self._image)
 
 
-class ProjectedView(_ViewBase[K, V], Generic[K, V, E]):
+class ProjectedView(_ValueView[K, V, E]):
     """A read-only result of :meth:`NamedMap.projected_view` or :meth:`NamedMap.extracted_view`.
 
     The source predicate determines membership. Only the key and the
@@ -987,19 +1076,21 @@ class ProjectedView(_ViewBase[K, V], Generic[K, V, E]):
         assert isinstance(row, bytes)
         return self._query._serializer.deserialize(row)
 
-    async def index(self, *, max_bytes: int | None = None) -> ViewIndex[K, E]:
+    async def index(self, *, max_bytes: int | None = None, java_strings: bool = False) -> ViewIndex[K, E]:
         """Build a local index over the current projected image.
 
         The separate byte budget defaults to the view's resident limit.
         Create a new index after recovery. No server index is created.
         """
-        return ViewIndex(self, max_bytes=max_bytes)
+        return ViewIndex(self, java_strings=java_strings, max_bytes=max_bytes)
 
     def changes(
         self,
         *,
         key: K | None = None,
         match: Callable[[K, E | None], bool] | None = None,
+        staging_pending: int | None = None,
+        staging_bytes: int | None = None,
         max_pending: int | None = None,
         max_bytes: int | None = None,
     ) -> ViewSubscription[K, E]:
@@ -1008,7 +1099,15 @@ class ProjectedView(_ViewBase[K, V], Generic[K, V, E]):
         Select one key or use a synchronous match predicate before charging the queue.
         The queue defaults to the entry limit plus two markers and the view byte limit.
         """
-        return ViewSubscription(self, max_pending, max_bytes, key=key, match=match)
+        return ViewSubscription(
+            self,
+            max_pending,
+            max_bytes,
+            key=key,
+            match=match,
+            staging_pending=staging_pending,
+            staging_bytes=staging_bytes,
+        )
 
     async def get(self, key: K) -> E | None:
         """Decode a local projection. Use contains_key to distinguish absence from None."""
@@ -1031,11 +1130,29 @@ class ProjectedView(_ViewBase[K, V], Generic[K, V, E]):
         return tuple(MapEntry(self._query.event_key(k)[0], self._decode(row)) for k, row in self._image.items())
 
 
-_Rank = tuple[int, int | float | str]
+@dataclass(frozen=True, slots=True)
+class ViewRange(Generic[K]):
+    """Bounds on one local index for use with select_indexed."""
+
+    index: ViewIndex[K, Any]
+    lower: Any = None
+    upper: Any = None
+    include_lower: bool = True
+    include_upper: bool = True
+
+    def _identities(self) -> tuple[bytes, ...]:
+        return self.index._range(self.lower, self.upper, self.include_lower, self.include_upper)
 
 
-def _rank(value: Any) -> _Rank:
+_Rank = tuple[int, int | float | str | bytes]
+
+
+def _rank(value: Any, java_strings: bool = False) -> _Rank:
     """Order numbers at their actual precision. Distinct frames can have equal ranks."""
+    if java_strings:
+        if type(value) is not str:
+            raise TypeError("Java string ordering requires string projections")
+        return (2, value.encode("utf-16-be"))
     if type(value) in (_pof.Octet, _pof.Int16, _pof.Int32, _pof.Int64, _pof.BigInteger, _pof.Float32, _pof.Float64):
         value = value.value
     if type(value) is str:
@@ -1060,6 +1177,7 @@ class ViewIndex(Generic[K, E]):
         *,
         max_bytes: int | None = None,
         extract: Callable[[Any], E] | None = None,
+        java_strings: bool = False,
     ) -> None:
         if not isinstance(view, (CacheView, ProjectedView)):
             raise TypeError("A local index requires a value view")
@@ -1075,6 +1193,9 @@ class ViewIndex(Generic[K, E]):
         self._buckets: dict[bytes | None, set[bytes]] = {}
         self._order: tuple[tuple[bytes, ...], ...] | None = None
         self._size = 0
+        if type(java_strings) is not bool:
+            raise TypeError("java_strings must be a bool")
+        self._java_strings = java_strings
         self._extract = extract
         # Only extracted properties need their own reverse mapping. Full
         # values and projected results already have old frames in the image.
@@ -1217,6 +1338,12 @@ class ViewIndex(Generic[K, E]):
         self._active()
         return result
 
+    def between(
+        self, lower: E | None = None, upper: E | None = None, *, include_lower: bool = True, include_upper: bool = True
+    ) -> ViewRange[K]:
+        """Describe a local range without reading its keys yet."""
+        return ViewRange(self, lower, upper, include_lower, include_upper)
+
     async def range_keys(
         self,
         lower: E | None = None,
@@ -1230,6 +1357,9 @@ class ViewIndex(Generic[K, E]):
         Use string or numeric projections. A missing bound leaves that end open.
         Null projections are excluded. Use keys(None) for that bucket.
         """
+        return self._decode_keys(self._range(lower, upper, include_lower, include_upper))
+
+    def _range(self, lower: E | None, upper: E | None, include_lower: bool, include_upper: bool) -> tuple[bytes, ...]:
         query = self._active()._query
         if type(include_lower) is not bool or type(include_upper) is not bool:
             raise TypeError("Range inclusion flags must be bools")
@@ -1237,7 +1367,7 @@ class ViewIndex(Generic[K, E]):
         def bound(value: E | None) -> _Rank | None:
             if value is None:
                 return None
-            result = _rank(value)
+            result = _rank(value, self._java_strings)
             query.projection_frame(value)
             self._active()
             return result
@@ -1245,7 +1375,7 @@ class ViewIndex(Generic[K, E]):
         def rank(frame: bytes) -> _Rank:
             value: object = query._serializer.deserialize(frame)
             self._active()
-            return _rank(value)
+            return _rank(value, self._java_strings)
 
         low, high = bound(lower), bound(upper)
         # Cache only references to non-null frames. Sorting decodes each
@@ -1274,7 +1404,7 @@ class ViewIndex(Generic[K, E]):
         keys = []
         for tied in order[start:end]:
             keys.extend(sorted(key for frame in tied for key in self._buckets[frame]))
-        return self._decode_keys(tuple(keys))
+        return tuple(keys)
 
     async def close(self) -> None:
         """Drop only this index. Repeated closes are safe."""
