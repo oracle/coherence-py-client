@@ -6,6 +6,7 @@
 
 import argparse
 import asyncio
+import hashlib
 import importlib.util
 import json
 import os
@@ -63,6 +64,7 @@ from tests.processor_controls import processor_controls, register_item
 from tests.projected_views import projected_views
 from tests.query_close import query_close
 from tests.query_controls import query_filters
+from tests.query_options import query_options
 from tests.read_bundles import read_bundles
 from tests.repair_queries import pof_repair_keys, repair_queries
 from tests.unit.pof_manifest import load_manifest
@@ -566,6 +568,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
         if Path(path).name.startswith("coherence-") and Path(path).name[len("coherence-") :][:1].isdigit()
     ]
     core = core_path.name
+    core_digest = hashlib.sha256(core_path.read_bytes()).hexdigest()
     old_max = historical_double_max(core_path)
     sorted_results = has_sorted_results(deps)
     numbered_pages = has_numbered_pages(deps)
@@ -688,6 +691,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(aggregate_results(session, service))
                                 runner.run(numeric_aggregates(session, service, old_max))
                                 runner.run(comparator_extrema(session, service))
+                                runner.run(query_options(session, service, core_digest))
                                 runner.run(bulk_targets(session, service))
                                 runner.run(extend_controls(session, observer, service))
                         finally:

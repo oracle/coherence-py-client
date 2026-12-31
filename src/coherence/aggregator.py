@@ -16,7 +16,7 @@ from ._pof import Float64, Int64, UnsupportedType
 from ._priority import Schedule as Schedule
 from ._priority import Timeout as Timeout
 from .comparator import Comparator, InverseComparator, SafeComparator, _validate_value_comparator
-from .extractor import ExtractorExpression, Extractors, ValueExtractor
+from .extractor import ExtractorExpression, Extractors, MultiExtractor, ValueExtractor
 from .filter import Filter
 from .serialization import proxy
 
@@ -317,6 +317,13 @@ class TopAggregator(Generic[E, R], EntryAggregator[List[R]]):
         return self
 
 
+def _validate_group_label(label: MultiExtractor) -> None:
+    if len(label.extractors) < 2 or any(
+        not isinstance(x, ValueExtractor) or isinstance(x, MultiExtractor) for x in label.extractors
+    ):
+        raise ValueError("Expected at least two individual group extractors")
+
+
 @proxy("aggregator.GroupAggregator")
 class GroupAggregator(EntryAggregator[R]):
     """The `GroupAggregator` provides an ability to split a subset of entries in a Map into a collection of
@@ -340,7 +347,7 @@ class GroupAggregator(EntryAggregator[R]):
     def __init__(
         self,
         extractor_or_property: ExtractorExpression[T, E],
-        aggregator: EntryAggregator[R],
+        aggregator: EntryAggregator[Any],
         filter: Optional[Filter] = None,
     ):
         """
@@ -707,6 +714,30 @@ class Aggregators:
         return TopAggregator(count)
 
     @staticmethod
+    def top_values_by(
+        extractor: ExtractorExpression[Any, E], comparator: Comparator, count: int
+    ) -> EntryAggregator[list[E]]:
+        """Return up to count extracted values, greatest first under the supplied comparator."""
+        if type(count) is not int or not 1 <= count < 2**31:
+            raise ValueError("Expected a positive signed 32-bit count")
+        _validate_value_comparator(comparator)
+        projection = Extractors.extract(extractor) if isinstance(extractor, str) else extractor
+        if not isinstance(projection, ValueExtractor):
+            raise TypeError("Expected a value extractor")
+        return TopAggregator(count, extractor=projection, comparator=comparator)
+
+    @staticmethod
+    def group_by_multi(
+        aggregator: EntryAggregator[R], *components: ExtractorExpression[Any, Any]
+    ) -> EntryAggregator[list[tuple[tuple[Any, ...], R]]]:
+        """Group by two or more ordered components. Each row holds a tuple label and its aggregate."""
+        if not isinstance(aggregator, EntryAggregator):
+            raise TypeError("Expected a group aggregator")
+        extractor = MultiExtractor([Extractors.extract(x) if isinstance(x, str) else x for x in components])
+        _validate_group_label(extractor)
+        return GroupAggregator(extractor, aggregator)
+
+    @staticmethod
     def group_by(
         extractor_or_property: ExtractorExpression[T, E],
         aggregator: EntryAggregator[Any],
@@ -715,6 +746,9 @@ class Aggregators:
         """
         Return a :class:`coherence.aggregator.GroupAggregator` based on a specified property or method name(s) and an
         :class:`coherence.aggregator.EntryAggregator`.
+
+        Use ``group_by_multi`` for typed compound rows. A multi-extractor here also returns
+        rows, while a single extractor returns a dictionary.
 
         :param extractor_or_property: the extractor or method/property name to provide values for aggregation
         :param aggregator: the underlying :class:`coherence.aggregator.EntryAggregator`

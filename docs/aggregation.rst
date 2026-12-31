@@ -40,7 +40,7 @@ Reducer keys and nullable groups
 --------------------------------
 
 A reducer returns a dictionary of cache keys and projected values. A
-grouping returns a dictionary of labels and child results. A null group
+single-extractor grouping returns a dictionary of labels and child results. A null group
 label or a null projection is represented by ``None``, including when
 Java omits a nullable JSON field. A reducer row must have a key.
 
@@ -58,6 +58,48 @@ integer or combining equal objects with a different JSON field order. A
 client cannot recover the original keys from that response alone. Some
 servers cannot serialize an empty reducer map in JSON. The client reports
 the server error. POF supports empty reducer maps.
+
+Comparing, ranking and grouping by several fields
+--------------------------------------------------------------
+
+Use ``Extractors.compare`` to compare two extractions from the same
+materialized value. With two numeric properties and no comparator, Java
+subtracts the right operand from the left using Java numeric promotion.
+With other operands or an explicit value comparator, test the sign of
+the returned integer. In POF, match the Java width of the comparison
+result when supplying a filter operand.
+
+.. code-block:: python
+
+    from coherence import Aggregators, Extractors, Filters
+    from coherence.comparator import ExtractorComparator
+
+    # JSON accounts with integer balances and limits
+    over = Filters.greater(Extractors.compare("balance", "limit"), 0)
+    names = Aggregators.top_values_by("owner", ExtractorComparator("length()"), 3)
+    longest = await accounts.aggregate(names, filter=over)
+    groups = Aggregators.group_by_multi(Aggregators.count(), "owner", "currency")
+    for (owner, currency), count in await accounts.aggregate(groups):
+        print(owner, currency, count)
+
+``top_values_by`` returns up to the requested positive signed 32-bit
+count of extracted values, greatest first under the comparator. It keeps
+duplicates. Ties have no guaranteed order. The comparator sees each
+extracted value. Java entry comparators need an entire entry and cannot
+be used in this slot.
+
+``group_by_multi`` takes an aggregator and at least two extractors.
+The result is a list of ``(tuple_label, result)`` pairs in unspecified
+row order. Each label follows extractor order, including ``None``
+components. Keeping rows separate preserves labels such as ``(True, "x")``
+and ``(1, "x")`` that Python would merge as dictionary keys. POF
+retains integer widths. A multi-extractor passed to ``group_by`` also
+uses the row format. Single-extractor grouping keeps its dictionary.
+
+JSON clients reading compound groups from POF storage encountered server
+serialization errors on CE 14.1.2-0-10, 15.1.1-0-6, 26.1.0-0-0 and the
+tested 26.10 build. The client propagates these errors and the session
+remains usable. The same queries succeeded on 27.01 snapshot build 86.
 
 Ordering the minimum and maximum
 ---------------------------------

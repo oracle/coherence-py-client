@@ -75,7 +75,6 @@ def test_invalid_aggregations() -> None:
     for value in (
         A.top(0),
         A.sum(None),
-        A.group_by("owner,balance", A.count()),
         A.top(True),
         A.top(-1),
         A.top(2**31),
