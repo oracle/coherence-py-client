@@ -232,25 +232,73 @@ a task after losing its reply.
 Scope and evidence
 ------------------
 
-This assessment compares the linked remote sources with Coherence CE
-27.01 build 86. Its `v0 cache RPCs`_ and `v1 cache requests`_ define
-the available operations. The `registered protocols`_ are cache, queue
-and topic. CacheService protocol 2 adds continuous aggregation, which
-also requires compatible storage members. Check every eligible proxy
-and owner after upgrades or failover. The `JS client`_ provides a second
-v0/v1 reference for query, view and near-reader behavior. The linked
-Go and JS measurements describe their tested combinations. They do not
-confer Python API support.
+The stock gRPC services in `CE 27.01 build 90`_ lack the four contracts
+tracked in `issue 497`_. The published descriptors list 29 `v0 cache RPCs`_.
+The v1 proxy exposes one bidirectional RPC, ``subChannel``, with cache,
+queue and topic as its `registered protocols`_. The `v1 cache requests`_
+include continuous aggregation at CacheService protocol 2, which also
+requires compatible storage members.
+
+All eight protocol files in ``coherence-grpc-27.01-20261231.011330-90.jar``
+match the `upstream schemas`_ at ``68ea03fc``. The table below describes
+the published interfaces and proxy source. The build 86 measurements
+above apply to that earlier deployment. The `JS client`_ and Go studies
+provide independent examples of client behavior.
+
+.. _extend-grpc-prerequisites:
+
+How to qualify a deployment
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Before proposing a Python implementation, record the upstream contract,
+deployed proxy and storage builds and test results in `issue 497`_. Check
+every eligible route, including after failover. Keep the operation
+disabled on routes that lack the required behavior.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 36 44
+
+   * - Remote operation
+     - What build 90 provides
+     - Evidence needed from a supporting deployment
+   * - Filtered paging and entry ordering
+     - v0 ``entrySet`` streams ``Entry`` rows. The `v1 query handler`_
+       returns ``BinaryKeyAndValue`` rows. Neither returns updated
+       anchors. Unfiltered pages have a separate cookie. The
+       `QueryMap comparator`_ orders values.
+     - Continue forward and backward across tied values using returned
+       state. Check invalid or expired state. Demonstrate key or entry
+       ordering with keys and values that sort in opposite directions.
+   * - Managed triggers
+     - Both listener requests carry trigger bytes. Neither defines an
+       ownership token or a lease. A peer can remove a matching rule.
+     - Install equal rules from two owners. Lose an acknowledgement,
+       reconnect and reconcile the registration or lease. Removing or
+       expiring one owner's rule must leave the other in effect.
+   * - Per-key locking
+     - Neither cache protocol defines lock or unlock requests.
+     - Contend from two clients on present and absent keys. Check
+       immediate, timed and indefinite waits. Cancel during a grant,
+       reject release by a different owner and verify cleanup on loss
+       of the owner.
+   * - Proxy invocation
+     - v0 ``invoke`` takes a key and processor. The `v1 invoke handler`_
+       interprets the agent as an entry processor. The stock proxy
+       registers no InvocationService.
+     - Submit a permitted task to the connected proxy. Verify its
+       result, a denied task, execution failure and loss of the reply
+       without replaying the task.
 
 .. _`PartitionedFilter`: https://github.com/oracle/coherence/blob/e696aa9c434b37dd59a559113251845577bfb635/prj/coherence-core/src/main/java/com/tangosol/util/filter/PartitionedFilter.java
-.. _`Java cache`: https://github.com/oracle/coherence/blob/e696aa9c434b37dd59a559113251845577bfb635/prj/coherence-core-components/src/main/java/com/tangosol/coherence/component/net/extend/RemoteNamedCache.java
+.. _`Java cache`: https://github.com/oracle/coherence/blob/3b107710ff6563c3ddcc439c9fda017f279ebd08/prj/coherence-core-components/src/main/java/com/tangosol/coherence/component/net/extend/RemoteNamedCache.java
 .. _`Java CachingMap`: https://github.com/oracle/coherence/blob/e696aa9c434b37dd59a559113251845577bfb635/prj/coherence-core/src/main/java/com/tangosol/net/cache/CachingMap.java
 .. _`Java view`: https://github.com/oracle/coherence/blob/e696aa9c434b37dd59a559113251845577bfb635/prj/coherence-core/src/main/java/com/tangosol/net/cache/ContinuousQueryCache.java
 .. _`Java bundling`: https://github.com/oracle/coherence/blob/e696aa9c434b37dd59a559113251845577bfb635/prj/coherence-core/src/main/java/com/tangosol/net/cache/BundlingNamedCache.java
-.. _`Java invocation service`: https://github.com/oracle/coherence/blob/e696aa9c434b37dd59a559113251845577bfb635/prj/coherence-core-components/src/main/java/com/tangosol/coherence/component/net/extend/remoteService/RemoteInvocationService.java
-.. _`v0 cache RPCs`: https://github.com/oracle/coherence/blob/e696aa9c434b37dd59a559113251845577bfb635/prj/coherence-grpc/src/main/proto/services.proto
-.. _`v1 cache requests`: https://github.com/oracle/coherence/blob/e696aa9c434b37dd59a559113251845577bfb635/prj/coherence-grpc/src/main/proto/cache_service_messages_v1.proto
-.. _`registered protocols`: https://github.com/oracle/coherence/blob/e696aa9c434b37dd59a559113251845577bfb635/prj/coherence-grpc-proxy-common/src/main/resources/META-INF/services/com.oracle.coherence.grpc.GrpcServiceProtocol
+.. _`Java invocation service`: https://github.com/oracle/coherence/blob/3b107710ff6563c3ddcc439c9fda017f279ebd08/prj/coherence-core-components/src/main/java/com/tangosol/coherence/component/net/extend/remoteService/RemoteInvocationService.java
+.. _`v0 cache RPCs`: https://github.com/oracle/coherence/blob/3b107710ff6563c3ddcc439c9fda017f279ebd08/prj/coherence-grpc/src/main/proto/services.proto
+.. _`v1 cache requests`: https://github.com/oracle/coherence/blob/3b107710ff6563c3ddcc439c9fda017f279ebd08/prj/coherence-grpc/src/main/proto/cache_service_messages_v1.proto
+.. _`registered protocols`: https://github.com/oracle/coherence/blob/3b107710ff6563c3ddcc439c9fda017f279ebd08/prj/coherence-grpc-proxy-common/src/main/resources/META-INF/services/com.oracle.coherence.grpc.GrpcServiceProtocol
 .. _`C++ PartitionSet`: https://github.com/oracle/coherence-cpp-extend-client/blob/7e496a1f9b077fd79966e16470776262f3fd12f8/src/coherence/net/partition/PartitionSet.cpp
 .. _`.NET PartitionSet`: https://github.com/oracle/coherence-dotnet-extend-client/blob/4fc55aab3a87d8834cd73310e4d26e258a1ded8e/src/Coherence/Net/Partition/PartitionSet.cs
 .. _`C++ cache`: https://github.com/oracle/coherence-cpp-extend-client/blob/7e496a1f9b077fd79966e16470776262f3fd12f8/src/coherence/component/net/extend/RemoteNamedCache.cpp
@@ -275,8 +323,8 @@ confer Python API support.
 .. _`JS numeric controls`: https://github.com/oracle/coherence-js-client/blob/c49ad8dd118a163cec81e86c43ecea0feec4f674/POF.md#L570-L596
 .. _`JS client`: https://github.com/oracle/coherence-js-client/blob/c49ad8dd118a163cec81e86c43ecea0feec4f674/README.md
 .. _`Go partition queries`: https://github.com/oracle/coherence-go-client/blob/bf3634009f2e8b249cfec7ee75a657e203f8e447/test/pof/README.md#queries-scoped-to-a-partition
-.. _`v0 listeners`: https://github.com/oracle/coherence/blob/e696aa9c434b37dd59a559113251845577bfb635/prj/coherence-grpc/src/main/proto/messages.proto
-.. _`v1 listeners`: https://github.com/oracle/coherence/blob/e696aa9c434b37dd59a559113251845577bfb635/prj/coherence-grpc/src/main/proto/cache_service_messages_v1.proto
+.. _`v0 listeners`: https://github.com/oracle/coherence/blob/3b107710ff6563c3ddcc439c9fda017f279ebd08/prj/coherence-grpc/src/main/proto/messages.proto
+.. _`v1 listeners`: https://github.com/oracle/coherence/blob/3b107710ff6563c3ddcc439c9fda017f279ebd08/prj/coherence-grpc/src/main/proto/cache_service_messages_v1.proto
 .. _`DoubleMax issue 256`: https://github.com/oracle/coherence/issues/256
 .. _`sorted results`: https://github.com/oracle/coherence/issues/228
 .. _`LimitFilter`: https://github.com/oracle/coherence/issues/248
@@ -285,3 +333,9 @@ confer Python API support.
 .. _`invokeAll failure reporting`: https://github.com/oracle/coherence/issues/253
 .. _`binary key conversion`: https://github.com/oracle/coherence/issues/255
 .. _`empty selection issue 472`: https://github.com/oracle/coherence-py-client/issues/472
+.. _`issue 497`: https://github.com/oracle/coherence-py-client/issues/497
+.. _`CE 27.01 build 90`: https://github.com/oracle/coherence/actions/runs/52863997273/job/163688621546
+.. _`upstream schemas`: https://github.com/oracle/coherence/tree/68ea03fca03270d84c4a82acf3848b96c953a2d3/prj/coherence-grpc/src/main/proto
+.. _`v1 query handler`: https://github.com/oracle/coherence/blob/3b107710ff6563c3ddcc439c9fda017f279ebd08/prj/coherence-grpc-proxy-common/src/main/java/com/oracle/coherence/grpc/proxy/common/cache/NamedCacheProxyProtocol.java#L904-L944
+.. _`v1 invoke handler`: https://github.com/oracle/coherence/blob/3b107710ff6563c3ddcc439c9fda017f279ebd08/prj/coherence-grpc-proxy-common/src/main/java/com/oracle/coherence/grpc/proxy/common/cache/NamedCacheProxyProtocol.java#L593-L632
+.. _`QueryMap comparator`: https://github.com/oracle/coherence/blob/3b107710ff6563c3ddcc439c9fda017f279ebd08/prj/coherence-core/src/main/java/com/tangosol/util/QueryMap.java#L72-L96
