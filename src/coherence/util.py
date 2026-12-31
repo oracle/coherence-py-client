@@ -567,7 +567,7 @@ def _execution_filter(serializer: Serializer, predicate: Filter, *, view_query: 
     if isinstance(predicate, _EVENT_SELECTORS):
         raise ValueError("Event selector requires a standalone listener")
     # Only internal view queries can carry a view's InKeySetFilter.
-    return serializer.serialize_control(predicate, query=view_query)
+    return serializer._serialize_predicate(predicate, query=view_query)
 
 
 def _put_value(serializer: Serializer, key: bytes, value: Any) -> bytes:
@@ -827,10 +827,10 @@ class RequestFactory:
         )
 
         if filter is not None:
-            r.filter = self._serializer.serialize_control(filter, query=True)
+            r.filter = self._serializer._serialize_predicate(filter, query=True)
 
         if comparator is not None:
-            r.comparator = self._serializer.serialize_control(comparator)
+            r.comparator = self._serializer._serialize_comparator(comparator)
 
         return r
 
@@ -842,7 +842,7 @@ class RequestFactory:
         )
 
         if filter is not None:
-            r.filter = self._serializer.serialize_control(filter, query=True)
+            r.filter = self._serializer._serialize_predicate(filter, query=True)
 
         return r
 
@@ -859,10 +859,10 @@ class RequestFactory:
         )
 
         if filter is not None:
-            r.filter = self._serializer.serialize_control(filter, query=True)
+            r.filter = self._serializer._serialize_predicate(filter, query=True)
 
         if comparator is not None:
-            r.comparator = self._serializer.serialize_control(comparator)
+            r.comparator = self._serializer._serialize_comparator(comparator)
 
         return r
 
@@ -948,7 +948,7 @@ class RequestFactory:
         r.sorted = ordered
 
         if comparator is not None:
-            r.comparator = self._serializer.serialize_control(comparator)
+            r.comparator = self._serializer._serialize_comparator(comparator)
 
         return r
 
@@ -1392,9 +1392,9 @@ class RequestFactoryV1:
             raise ValueError(_FILTER_REQUIRED)
         request = QueryRequest()
         if filter is not None:
-            request.filter = self._serializer.serialize_control(filter, query=True)
+            request.filter = self._serializer._serialize_predicate(filter, query=True)
         if comparator is not None:
-            request.comparator = self._serializer.serialize_control(comparator)
+            request.comparator = self._serializer._serialize_comparator(comparator)
         return request
 
     def values_request(
@@ -1539,7 +1539,7 @@ class RequestFactoryV1:
     ) -> Dispatcher:
         request = IndexRequest(add=True, extractor=self._serializer._serialize_index(extractor), sorted=ordered)
         if comparator is not None:
-            request.comparator = self._serializer.serialize_control(comparator)
+            request.comparator = self._serializer._serialize_comparator(comparator)
         named_cache_request = self._create_named_cache_request(request, NamedCacheRequestType.Index)
 
         return self._unary(named_cache_request)

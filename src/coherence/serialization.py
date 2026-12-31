@@ -79,6 +79,22 @@ class Serializer(ABC):
     def _serialize_index(self, extractor: object) -> bytes:
         return self.serialize_control(extractor)
 
+    def _serialize_predicate(self, predicate: object, *, query: bool = False) -> bytes:
+        from .filter import _EVENT_SELECTORS, MapEventFilter
+
+        if isinstance(predicate, (MapEventFilter, *_EVENT_SELECTORS)):
+            raise ValueError("Event selector requires a standalone listener")
+        frame = self.serialize_control(predicate, query=query)
+        if self.format == "json":
+            _json_controls.validate_control(frame[1:], root="filter", query=query)
+        return frame
+
+    def _serialize_comparator(self, comparator: object) -> bytes:
+        frame = self.serialize_control(comparator)
+        if self.format == "json":
+            _json_controls.validate_control(frame[1:], root="comparator")
+        return frame
+
     def serialize_control(self, control: object, *, query: bool = False) -> bytes:
         """Serialize a server operation separately from application values."""
         from .aggregator import EntryAggregator
@@ -103,7 +119,7 @@ class Serializer(ABC):
             if id(item) in seen:
                 continue
             seen.add(id(item))
-            if isinstance(item, _EVENT_SELECTORS) and (query or item is not control):
+            if isinstance(item, (MapEventFilter, *_EVENT_SELECTORS)) and (query or item is not control):
                 raise ValueError("Event selector requires a standalone listener")
             if isinstance(item, (InKeySetFilter, KeyAssociatedFilter, PartitionedFilter, _PageFilter)):
                 if not query or item is not control:
@@ -183,7 +199,7 @@ class JSONSerializer(Serializer):
 
     def serialize_control(self, control: object, *, query: bool = False) -> bytes:
         frame = super().serialize_control(control, query=query)
-        _json_controls.validate_control(frame[len(MAGIC_BYTE) :])
+        _json_controls.validate_control(frame[len(MAGIC_BYTE) :], root="filter" if query else "root", query=query)
         return frame
 
     def _serialize_index(self, extractor: object) -> bytes:
