@@ -27,16 +27,52 @@ A single ``put`` supports a time to live on both protocols. For
 ``put_if_absent``, omitting ``ttl`` or passing ``None`` selects the cache
 handle's default. Passing ``ttl=0`` explicitly selects the server default.
 
-On gRPC v1, ``put_if_absent`` raises ``ValueError`` before sending a request
-if the resulting TTL is nonzero, including ``-1``. Some proxies acknowledge
-a conditional insert without applying its expiry. Protocol negotiation
-does not establish whether the proxy has the
-`conditional expiry fix <https://github.com/oracle/coherence/issues/235>`_.
-The guard applies to JSON and POF sessions, including on fixed servers.
+On gRPC v1, nonzero TTLs (including ``-1`` for no expiry) require
+explicit qualification for ``put_if_absent`` and ``put_all``. This applies
+to JSON, typed POF and encoded POF. Affected proxies can store nulls
+on a `bulk write <https://github.com/oracle/coherence/issues/234>`_
+or ignore the TTL on a
+`conditional insert <https://github.com/oracle/coherence/issues/235>`_.
+Both operations can report success. With no qualification the client
+raises ``ValueError`` before sending the mutation. v0 behavior is unchanged.
+Direct ``put_all`` defaults to zero independently of the handle default.
 
-Use ``ttl=0`` only when the server default is appropriate. If a conditional
-insert requires a specific expiry, use a v0 connection that supports it.
-A separate read followed by a put cannot guarantee atomic insertion.
+.. _verified-v1-expiry:
+
+Qualifying a running proxy
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Qualify each operation independently. First verify the running proxy
+implementation and backing service in an isolated deployment. Check stored
+bytes and absolute expiry for inserts and overwrites. Also check that an
+existing non-null mapping retains both its value and expiry after a
+conditional put, and that a mapped null can be replaced. Obtain each
+verified member's Coherence UUID from the operator as 64 hex digits.
+
+.. code-block:: python
+
+    from coherence import Options, Session, VerifiedV1Expiry
+
+    async def open_orders(verified_uuid):
+        policy = VerifiedV1Expiry(verified_uuid, bulk=True, conditional=True)
+        session = await Session.create(Options(verified_v1_expiry=[policy]))
+        return session, await session.get_cache("orders")
+
+Enable only the operations you verified. The client copies the list at
+construction. Supply a new session configuration when members restart.
+``cache.cache_service_info`` reports the current protocol, member UUID
+(if available), ``bulk_expiry`` and ``conditional_expiry``. These flags
+describe local policy. Never add a member based solely on these diagnostics,
+its version label or its numeric member ID.
+
+The client checks the UUID in the actual cache stream's handshake.
+Reconnection replaces that permission. Unknown members remain blocked.
+A queued request that loses its qualification fails without replay. A
+failure after dispatch can leave writes applied. There is no fallback to
+another protocol or follow-up expiry operation. On a verified v1 proxy
+use ``-1``, zero or a positive whole number of milliseconds up to
+2,147,483,647. A separate read followed by a put cannot guarantee
+atomic insertion.
 
 To give ordinary writes a two-second default expiry, set the option when
 first obtaining the cache.
@@ -157,10 +193,10 @@ change between writes and removals, or a change in expiry closes a batch.
 Each call supplying ``metadata`` runs alone. On v1 it uses its own stream.
 
 Puts use ``put_all``. Omitting ``ttl`` on a bundled put uses the handle's
-configured expiry. Explicit zero requests the service default. Only v0
-accepts positive whole milliseconds through 2,147,483,647 or -1 for no
-expiry. On v1 the client rejects all nonzero bulk TTLs, including inherited
-ones. For preframed POF values use ``cache.encoded().write_bundler(...)``
+configured expiry. Explicit zero requests the service default. Nonzero
+values on v1 require :ref:`bulk qualification <verified-v1-expiry>`,
+including inherited defaults. For a call with metadata the client checks
+the private stream's member before sending the batch. For preframed POF values use ``cache.encoded().write_bundler(...)``
 with the same restrictions on typed full listeners as ``encoded().put_all``.
 
 Removals use a composite processor on explicit keys. The client requires

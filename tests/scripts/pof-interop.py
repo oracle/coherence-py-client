@@ -70,6 +70,7 @@ from tests.read_bundles import read_bundles
 from tests.repair_queries import pof_repair_keys, repair_queries
 from tests.unit.pof_manifest import load_manifest
 from tests.vector_controls import vector_controls
+from tests.verified_expiry import verified_expiry
 from tests.view_changes import view_changes
 from tests.view_indexes import view_indexes
 from tests.view_mutations import view_mutations
@@ -747,6 +748,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(membership(session, service))
                                 runner.run(continuous(session, writer, service, core))
                                 runner.run(conditional_expiry(session, writer, service, storage))
+                                runner.run(verified_expiry(session, writer, service, storage, proxy_member, port))
                                 runner.run(path_controls(session, service, storage))
                                 runner.run(near_invalidation(session, writer, service))
                                 runner.run(near_present(session, writer, service))

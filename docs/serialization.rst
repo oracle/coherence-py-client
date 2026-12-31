@@ -450,7 +450,8 @@ Encoded reads and writes have the following behavior.
 
 .. warning::
 
-   On gRPC v1, ``put_all`` rejects nonzero TTLs (including -1) with
+   On gRPC v1, without :ref:`verified-v1-expiry`, ``put_all`` and
+   ``put_if_absent`` reject nonzero TTLs (including -1) with
    ``ValueError`` before sending JSON, typed POF or encoded values.
    Affected proxies can acknowledge the write while storing nulls
    (`Java #234 <https://github.com/oracle/coherence/issues/234>`_).

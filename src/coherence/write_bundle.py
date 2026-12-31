@@ -99,7 +99,10 @@ class WriteBundler(Generic[K, V]):
         if type(expiry) is not int or not -1 <= expiry < 2**31:
             raise ValueError("TTL must be -1, zero or positive signed 32-bit milliseconds")
         if expiry and isinstance(self._cache, NamedCacheClientV1):
-            raise ValueError("gRPC v1 put_all cannot safely apply a nonzero TTL")
+            if metadata is None:
+                self._cache.cache_service_info._require(expiry, bulk=True)
+            elif not any(m.bulk for m in self._cache.session.options.verified_v1_expiry):
+                raise ValueError("gRPC v1 put_all cannot safely apply a nonzero TTL without a qualified proxy")
         await self._submit(key, value, False, expiry, deadline, metadata)
 
     async def remove(
@@ -262,13 +265,18 @@ class WriteBundler(Generic[K, V]):
             self._worker = None
 
     async def _send(self, private: _Private | None = None) -> None:
-        from .client import OperationNotSupportedError
+        from .client import NamedCacheClientV1, OperationNotSupportedError
 
         self._check()
         batch = self._live()
         if not batch:
             return
         first = batch[0]
+        if first.expiry and isinstance(self._cache, NamedCacheClientV1):
+            # The live stream can change during collection. Private metadata
+            # requests have a different Init and their own stream-local ID.
+            info = private.expiry if private is not None else self._cache.cache_service_info
+            info._require(first.expiry, bulk=True)
         pending = {w.identity for w in batch}
         if len(pending) != len(batch):
             raise ValueError("Duplicate bundled key")
@@ -311,7 +319,9 @@ class WriteBundler(Generic[K, V]):
             await unary(private.rpc, private.request_id, request)
         else:
             factory = cache._request_factory
-            dispatcher: UnaryDispatcher[None] = factory._unary(factory._create_named_cache_request(body, pb.PutAll))
+            dispatcher: UnaryDispatcher[None] = factory._unary(
+                factory._create_named_cache_request(body, pb.PutAll), expiry=factory._qualified(first.expiry, bulk=True)
+            )
             self._sent = True
             await dispatcher.dispatch(cache._stream_handler)
 

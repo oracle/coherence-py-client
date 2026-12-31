@@ -317,11 +317,11 @@ Result and control limits
 * A single ``put`` supports expiry on both protocols. On the five CE lines,
   a v1 bulk write with a positive TTL could store nulls while reporting
   success. Presence and expiry checks alone missed the corruption. The
-  client rejects **all nonzero v1 bulk TTLs**, including -1, before sending
-  any format. Default bulk writes remain available. See
+  client requires :ref:`verified-v1-expiry` for nonzero v1 bulk TTLs,
+  including -1, in every format. Default bulk writes remain available. See
   `Java #234 <https://github.com/oracle/coherence/issues/234>`_.
   The v0 tests verified the stored values as well as expiry.
-* On v1, ``put_if_absent`` rejects a nonzero TTL before serialization,
+* On v1, ``put_if_absent`` requires conditional qualification for a nonzero TTL,
   including ``-1`` and nonzero defaults inherited from the cache handle.
   Explicit ``ttl=0`` selects the server default. Affected proxies accepted
   a conditional insert without applying its TTL. See
