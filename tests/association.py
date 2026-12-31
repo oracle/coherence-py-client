@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from coherence import Extractors, Filters, Session, pof
 from coherence.event import MapEvent, MapListener
+from coherence.filter import Filter
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,41 @@ def register_routes(context: pof.PofContext) -> None:
 ID = 2**53 + 1
 
 
+async def _check_scope(cache: Any, predicate: Filter, expect: dict[Any, Any]) -> None:
+    keys = [k async for k in await cache.keys(predicate)]
+    assert len(keys) == len(expect) and set(keys) == set(expect), (expect, keys)
+    values = [v async for v in await cache.values(predicate)]
+    assert Counter(values) == Counter(expect.values()), (expect, values)
+    entries = [(e.key, e.value) async for e in await cache.entries(predicate)]
+    assert len(entries) == len(expect) and dict(entries) == expect, (expect, entries)
+
+
+async def partition_queries(session: Session, storage: Any, service: str) -> None:
+    """Java's storage member chooses the keys using the service partitioning strategy."""
+    number = pof.Int32 if session.format == "pof" else int
+    name = f"{service}-{uuid4().hex}"
+    cache = await session.get_cache(name)
+    count = 257  # Configured on both S2 services.
+    try:
+        first, a, b, c, _ = storage.request(f"route {name} string plan", "PLAN").split()
+        second, d, _, _, _ = storage.request(f"route {name} integer plan", "PLAN").split()
+        left, right = int(first), int(second)
+        assert left != right and len({a, b, c, d}) == 4
+        matching = {a: number(11), b: number(11)}
+        outside = {d: number(13)}
+        all_rows = {**matching, c: number(3), **outside}
+        await cache.put_all(all_rows)
+        above = Filters.greater(Extractors.identity(), number(10))
+        await _check_scope(cache, above.in_partitions(count, [left]), matching)
+        await _check_scope(cache, Filters.in_partitions(above, count, [right, left]), {**matching, **outside})
+        await _check_scope(cache, Filters.always().in_partitions(count, []), {})
+        await _check_scope(cache, Filters.always().in_partitions(count, set(range(count)) - {left}), outside)
+        await _check_scope(cache, Filters.always().in_partitions(count, range(count)), all_rows)
+    finally:
+        await cache.release()
+    print(f"verified partition queries on v{session._protocol_version} {session.format} to {service}")
+
+
 async def associated_queries(session: Session, storage: Any, service: str) -> None:
     native = session.format == "pof"
     number = pof.Int32 if native else int
@@ -65,12 +101,7 @@ async def associated_queries(session: Session, storage: Any, service: str) -> No
                 if present:
                     await cache.put(key, number(14))
                     expect[key] = number(14)
-                keys = [k async for k in await cache.keys(predicate)]
-                assert len(keys) == len(expect) and set(keys) == set(expect), (expect, keys)
-                values = [v async for v in await cache.values(predicate)]
-                assert Counter(values) == Counter(expect.values()), (kind, expect, values)
-                entries = [(e.key, e.value) async for e in await cache.entries(predicate)]
-                assert len(entries) == len(expect) and dict(entries) == expect, (kind, expect, entries)
+                await _check_scope(cache, predicate, expect)
         finally:
             await cache.release()
     print(f"verified {len(anchors)} associated queries on v{session._protocol_version} {session.format} to {service}")

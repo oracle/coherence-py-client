@@ -65,7 +65,7 @@ from .event import (
     _MapEventsManagerV1,
 )
 from .extractor import Extractors, ValueExtractor
-from .filter import Filter, KeyAssociatedFilter, _ViewKeys
+from .filter import Filter, KeyAssociatedFilter, PartitionedFilter, _ViewKeys
 from .local_cache import CacheStats, NearCacheOptions
 from .messages_pb2 import PageRequest
 from .near import NearReader, _CacheMutation, _ReaderGroup
@@ -1641,11 +1641,11 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     ) -> QueryIterator[V]:
         if by_page and comparator is None and filter is None:
             return _PagedStream(self, _scalar_deserializer)
-        if isinstance(filter, KeyAssociatedFilter):
+        if isinstance(filter, (KeyAssociatedFilter, PartitionedFilter)):
             # Retain the key until duplicate callbacks have been eliminated. Two
             # distinct keys with equal values must still produce two rows.
             request = self._request_factory.entries_request(filter, comparator)
-            return _associated_rows(
+            return _partition_rows(
                 self._request_factory.serializer, self._client_stub.entrySet(request), _scalar_deserializer
             )
         else:
@@ -1676,8 +1676,8 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         else:
             r = self._request_factory.keys_request(filter)
             stream = self._client_stub.keySet(r)
-            if isinstance(filter, KeyAssociatedFilter):
-                return _associated_rows(self._request_factory.serializer, stream, _key_deserializer, keys_only=True)
+            if isinstance(filter, (KeyAssociatedFilter, PartitionedFilter)):
+                return _partition_rows(self._request_factory.serializer, stream, _key_deserializer, keys_only=True)
 
             return _Stream(self._request_factory.serializer, stream, _key_producer)
 
@@ -1690,8 +1690,8 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         else:
             r = self._request_factory.entries_request(filter, comparator)
             stream = self._client_stub.entrySet(r)
-            if isinstance(filter, KeyAssociatedFilter):
-                return _associated_rows(self._request_factory.serializer, stream, _entry_deserializer)
+            if isinstance(filter, (KeyAssociatedFilter, PartitionedFilter)):
+                return _partition_rows(self._request_factory.serializer, stream, _entry_deserializer)
 
             return _Stream(self._request_factory.serializer, stream, _entry_producer)
 
@@ -3125,21 +3125,21 @@ class _PagedStream(_V0Iterator[T]):
         raise StopAsyncIteration
 
 
-def _associated_rows(
+def _partition_rows(
     serializer: Serializer,
     stream: grpc.Channel.unary_stream,
     decode: Callable[[Serializer, Any], T],
     *,
     keys_only: bool = False,
 ) -> _Stream[T]:
-    """Some v0 proxies repeat matching rows for a KeyAssociatedFilter."""
+    """Some v0 proxies repeat matching rows for partition-restricted queries."""
     seen: set[bytes] = set()
 
     async def next_unique(codec: Serializer, rows: grpc.Channel.unary_stream) -> T:
         async for row in rows:
             frame = row.value if keys_only else row.key
             if not frame:
-                raise ValueError("Missing key in associated query")
+                raise ValueError("Missing key in partition query")
             if frame not in seen:
                 seen.add(frame)
                 return decode(codec, row)

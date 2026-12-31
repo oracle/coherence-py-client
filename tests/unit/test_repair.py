@@ -229,6 +229,7 @@ async def test_invalid_predicates_fail_before_rpc(wire: Transport) -> None:
         PagingFilter(),
         Filters.for_keys(Filters.always(), ["a"]),
         Filters.always().associated_with("a"),
+        Filters.always().in_partitions(257, [0]),
         MapEventFilter(7),
         Filters.like(Extractors.key("next()"), "%"),
         Filters.regex("user.next()", ".*"),

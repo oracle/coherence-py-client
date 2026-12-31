@@ -281,6 +281,22 @@ class _SemiLiteEventTransformer:
     pass
 
 
+def _partition_set(parts: f._PartitionSet) -> wire.UserType:
+    # Even a small count has an explicit Integer tag at property zero.
+    size = wire.Int32(parts.count)
+    # PartitionSet chooses the representation by cardinality. A sparse set
+    # stores gaps from zero, a dense set stores signed 64-bit words.
+    ids = parts.ids
+    if not ids:
+        return _record(171, size)
+    if len(ids) == parts.count:
+        return _record(171, size, wire.Compact(wire.Int32(3)))
+    if len(ids) < parts.count >> 5:
+        gaps = tuple(current - previous for current, previous in zip(ids, (0, *ids[:-1]), strict=True))
+        return _record(171, size, wire.Compact(wire.Int32(1)), wire.Int32Array(gaps))
+    return wire.UserType(171, 0, ((0, size), (1, wire.Compact(wire.Int32(2))), (3, wire.Int64Array(parts.words))))
+
+
 def _control(value: Any, query: bool) -> wire.UserType:
     # Match exact builders. An unsupported subclass can carry additional state.
     cls = type(value)
@@ -329,6 +345,11 @@ def _control(value: Any, query: bool) -> wire.UserType:
             page_fields.append((2, page if value.page > 22 else wire.Compact(page)))
         page_fields.extend(((3, value.comparator), (4, None), (5, None)))
         return wire.UserType(78, 0, tuple(page_fields))
+    if cls is f.PartitionedFilter:
+        if not query:
+            raise ValueError("PartitionedFilter is query-only and must be outermost")
+        value._validate()
+        return _record(202, value.filter, value.partitions)
     if cls is f.KeyAssociatedFilter:
         if not query:
             raise ValueError("KeyAssociatedFilter is query-only and must be outermost")
@@ -467,6 +488,8 @@ class _ControlWriter(_ObjectWriter):
             wire._Writer.write(self, _manipulator(value), depth)
         elif type(value) in _pof_ai._DISTANCES:
             wire._Writer.write(self, _record(_pof_ai._DISTANCES[type(value)]), depth)
+        elif type(value) is f._PartitionSet:
+            wire._Writer.write(self, _partition_set(value), depth)
         elif type(value) is _SemiLiteEventTransformer:
             wire._Writer.write(self, _record(120), depth)
         elif type(value) is f._ExtractorEventTransformer:

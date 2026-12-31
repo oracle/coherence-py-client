@@ -28,6 +28,10 @@ class Filter(ABC):
         """
         super().__init__()
 
+    def in_partitions(self, partition_count: int, ids: Iterable[int]) -> PartitionedFilter:
+        """Query this predicate in the specified service partitions. An empty selection matches nothing."""
+        return PartitionedFilter(self, partition_count, ids)
+
     def associated_with(self, key: K) -> KeyAssociatedFilter[K]:
         """Query this predicate only in the partition of the supplied anchor key."""
         return KeyAssociatedFilter(self, key)
@@ -422,6 +426,83 @@ class _PageFilter(Filter):
         self.comparator = order
 
 
+def _validate_partition_predicate(predicate: Filter, ancestors: tuple[int, ...] = ()) -> None:
+    if id(predicate) in ancestors or not isinstance(predicate, Filter):
+        raise ValueError("Expected a backing query predicate")
+    if isinstance(
+        predicate,
+        (
+            KeyAssociatedFilter,
+            PartitionedFilter,
+            InKeySetFilter,
+            _PageFilter,
+            MapEventFilter,
+            ValueChangeEventFilter,
+            _EventProjection,
+        ),
+    ):
+        raise ValueError("Cannot nest event or query-only restrictions in a partition query")
+    if isinstance(predicate, (NotFilter, PriorityFilter)):
+        _validate_partition_predicate(predicate.filter, ancestors + (id(predicate),))
+    elif isinstance(predicate, ArrayFilter):
+        for part in predicate.filters:
+            _validate_partition_predicate(part, ancestors + (id(predicate),))
+
+
+@proxy("net.partition.PartitionSet")
+@dataclass(frozen=True)
+class _PartitionSet:
+    count: int
+    ids: tuple[int, ...]
+
+    @property
+    def words(self) -> tuple[int, ...]:
+        # Java numbers bits from the low end of each signed long.
+        bits = [0] * ((self.count + 63) // 64)
+        for index in self.ids:
+            word, bit = divmod(index, 64)
+            bits[word] |= 1 << bit
+        return tuple(x - (1 << 64) if x >= (1 << 63) else x for x in bits)
+
+    def __deepcopy__(self, memo: dict[int, object]) -> _PartitionSet:
+        # The JSON fields below are a wire representation of immutable state.
+        return self
+
+    def __getstate__(self) -> dict[str, Any]:
+        tail = self.count % 64
+        return {
+            "bits": list(self.words),
+            "markedCount": len(self.ids),
+            "partitionCount": self.count,
+            "tailMask": (1 << tail) - 1 if tail else -1,
+        }
+
+
+@proxy("util.filter.PartitionedFilter")
+class PartitionedFilter(Filter):
+    """Query a set of service partitions by zero-based ID. Supply the service's actual partition count."""
+
+    def __init__(self, filter: Filter, partition_count: int, ids: Iterable[int]) -> None:
+        super().__init__()
+        if type(partition_count) is not int or not 1 <= partition_count <= 65535:
+            raise ValueError("Expected a service partition count in [1, 65535]")
+        seen: set[int] = set()
+        for index in ids:
+            if type(index) is not int or not 0 <= index < partition_count:
+                raise ValueError("Partition ID outside the service partition range")
+            if index in seen:
+                raise ValueError("Duplicate partition ID")
+            seen.add(index)
+        self.filter = filter
+        self.partitions = _PartitionSet(partition_count, tuple(sorted(seen)))
+        self._validate()
+
+    def _validate(self) -> None:
+        if type(self.partitions) is not _PartitionSet:
+            raise ValueError("Invalid partition set")
+        _validate_partition_predicate(self.filter)
+
+
 @proxy("filter.KeyAssociatedFilter")
 @mappings({"host_key": "hostKey"})
 class KeyAssociatedFilter(Filter, Generic[K]):
@@ -434,18 +515,7 @@ class KeyAssociatedFilter(Filter, Generic[K]):
         self._validate()
 
     def _validate(self) -> None:
-        def check(predicate: Filter, ancestors: tuple[int, ...]) -> None:
-            if id(predicate) in ancestors or not isinstance(predicate, Filter):
-                raise ValueError("KeyAssociatedFilter requires a backing query predicate")
-            if isinstance(predicate, (KeyAssociatedFilter, InKeySetFilter, MapEventFilter)):
-                raise ValueError("Cannot nest event or query-only restrictions in KeyAssociatedFilter")
-            if isinstance(predicate, NotFilter):
-                check(predicate.filter, ancestors + (id(predicate),))
-            elif isinstance(predicate, ArrayFilter):
-                for part in predicate.filters:
-                    check(part, ancestors + (id(predicate),))
-
-        check(self.filter, ())
+        _validate_partition_predicate(self.filter)
         if self.host_key is None or isinstance(self.host_key, Filter):
             raise ValueError("KeyAssociatedFilter requires an anchor key")
         try:
@@ -733,6 +803,11 @@ class _EncodedEventFilter:
 
 
 class Filters:
+    @staticmethod
+    def in_partitions(filter: Filter, partition_count: int, ids: Iterable[int]) -> PartitionedFilter:
+        """Snapshot partition IDs for an outermost keys, entries or values query."""
+        return PartitionedFilter(filter, partition_count, ids)
+
     @staticmethod
     def associated_with(filter: Filter, key: K) -> KeyAssociatedFilter[K]:
         """Use as the outermost filter of an entries, keys or values query."""

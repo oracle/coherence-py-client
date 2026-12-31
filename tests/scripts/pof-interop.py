@@ -27,7 +27,7 @@ from coherence.serialization import proxy
 from tests import pof_evolution, pof_frames, pof_hierarchy, pof_map_deltas, pof_nested_edits, pof_opaque
 from tests.aggregate_results import aggregate_results
 from tests.aggregation_controls import aggregation_controls
-from tests.association import associated_queries, register_routes, routed_keys
+from tests.association import associated_queries, partition_queries, register_routes, routed_keys
 from tests.balanced_indexes import balanced_indexes, ownership, wait_for_balance
 from tests.bulk_targets import bulk_targets
 from tests.cache_views import cache_views
@@ -751,6 +751,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(read_bundles(session, writer, service))
                                 runner.run(subscription_recovery(session, writer, service))
                                 runner.run(associated_queries(session, storage, service))
+                                runner.run(partition_queries(session, storage, service))
                                 runner.run(event_metadata(session, writer, service))
                                 runner.run(event_projection(session, writer, service))
                                 runner.run(repair_queries(session, writer, service))

@@ -179,9 +179,6 @@ def test_only_standalone_recorder_and_supported_filters() -> None:
     class LimitFilter(Filter):
         pass
 
-    class PartitionedFilter(Filter):
-        pass
-
     invalid = Aggregators.record()
     invalid.type["enum"] = "other"
     for factory in factories(PofSerializer()):
@@ -195,10 +192,13 @@ def test_only_standalone_recorder_and_supported_filters() -> None:
         for keys in (set(), {"a"}):
             with pytest.raises(UnsupportedType):
                 factory.aggregate_request(Aggregators.record(), keys=keys)
-        for predicate in (LimitFilter(), PartitionedFilter()):
-            with pytest.raises(UnsupportedType):
-                factory.aggregate_request(Aggregators.record(), filter=predicate)
-        for selector in (Filters.always().associated_with("a"), Filters.for_keys(Filters.always(), {"a"})):
+        with pytest.raises(UnsupportedType):
+            factory.aggregate_request(Aggregators.record(), filter=LimitFilter())
+        for selector in (
+            Filters.always().associated_with("a"),
+            Filters.for_keys(Filters.always(), {"a"}),
+            Filters.always().in_partitions(257, [1]),
+        ):
             with pytest.raises(ValueError, match="query-only"):
                 factory.aggregate_request(Aggregators.record(), filter=selector)
     with pytest.raises(UnsupportedType):

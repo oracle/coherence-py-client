@@ -25,11 +25,11 @@ provide. Neither label indicates a new Python method.
      - Python today
      - Decision
    * - Query a subset of partitions
-     - One anchor via ``associated_with``
-     - Client addition for explicit partition IDs
+     - ``associated_with`` or ``in_partitions``
+     - Outermost query scope. Supply the service partition count for explicit IDs.
    * - Rank values or page results
-     - Value comparators, streamed batches and numbered pages
-     - Additional value controls fit. Entry ordering and returned anchors need a server contract.
+     - Value comparators, ``top_values_by``, streamed batches and numbered pages
+     - Entry ordering and returned anchors need a server contract.
    * - Cache a working set
      - Invalidate all or present keys. Auto selects present keys.
      - Logical and listener-free modes require explicit acceptance of stale reads.
@@ -68,7 +68,7 @@ explicit service-sized set. The C++ and .NET clients include
 `C++ PartitionSet`_ and `.NET PartitionSet`_ representations. A partition
 set alone does not establish filter support.
 
-The `Go partition queries`_ demonstrate an outermost partition restriction on
+Python ``in_partitions`` and the `Go partition queries`_ restrict
 keys, entries and values. Require the actual service partition count, reject
 duplicates and out-of-range IDs, and let an empty set select nothing. Avoid
 hard-coding the test cluster's 257 partitions. On v0, retain one row per
@@ -76,22 +76,17 @@ wire key and derive values from entries to keep equal values at different
 keys. Never deduplicate by value. Separate requests during redistribution
 do not form a snapshot.
 
-**Value controls.** Python already offers extraction, value sorting, top-N,
-grouping, priority controls and :doc:`aggregation`. The following additions
-can use existing operations. The `Go query controls`_ show the Java encodings and result types.
-Check the result inside groups and composite results as well.
+**Value controls.** Python and the `Go query controls`_ share the Java
+encodings for comparison, ranking and compound groups. See :doc:`aggregation`.
 
-* Comparison of two extracted values is available in `C++`_ and `.NET`_.
+* ``Extractors.compare`` compares two extracted values as in `C++`_ and `.NET`_.
   Natural numeric comparison can return a promoted difference. An explicit
-  comparator returns an integer whose sign carries the ordering. Keep ties
-  when ranking extracted values. Python already accepts value comparators
-  on ``min`` and ``max``. These return the selected value or null.
-* Python's POF group result uses hashable keys and rejects a list-valued
-  multi-extractor. A compound result needs ordered components, including
-  nulls, and distinct numeric widths. A sequence of key/result pairs avoids
-  collapsing keys under Python equality. Go observed JSON-to-POF compound
-  grouping errors on 14.1.2-0-10, 15.1.1-0-6, 26.1.0-0-0 and 26.10.
-  The same combination passed on 27.01 build 86.
+  comparator returns an integer whose sign carries the ordering.
+  ``Aggregators.top_values_by`` retains ties up to the requested count.
+* ``Aggregators.group_by_multi`` preserves ordered components, nulls and POF
+  numeric widths in a sequence of label/result pairs. Python and Go observed
+  JSON-to-POF compound grouping errors on 14.1.2-0-10, 15.1.1-0-6, 26.1.0-0-0
+  and the tested 26.10 build. The same queries passed on 27.01 build 86.
 * The default sum and average use decimal arithmetic. Java's conversion of primitive
   inputs through double can lose low bits above 53 bits. The
   `Go numeric fixtures`_ and `JS numeric controls`_ use the same

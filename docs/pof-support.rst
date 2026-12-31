@@ -67,7 +67,8 @@ For a custom class or storage serializer, verify that the proxy and
 storage service have the required class and serialization configuration.
 
 Use ``Filters.associated_with(predicate, key)`` to scope a query to a
-partition. See :doc:`querying` for the additional v0 key storage and
+partition or ``predicate.in_partitions(count, ids)`` for explicit IDs.
+See :doc:`querying` for the additional v0 key storage and
 value-query traffic.
 
 Query filters and projections
@@ -227,9 +228,10 @@ Related Java controls
   unsupported. Single-stream batches and unfiltered ``by_page=True`` use
   separate query paths.
 * Java ``PartitionedFilter`` (type 202) selects an explicit partition set.
-  Python reads partition masks in diagnostics only. Use ``associated_with``
-  for the partition of one anchor key or ``for_keys`` for explicit keys
-  in an ordinary query. Neither selector is supported for recording.
+  ``in_partitions`` encodes the actual service count and selected IDs as an
+  empty, sparse, dense or full Java ``PartitionSet`` (type 171). These inputs
+  are separate from the diagnostic masks returned by ``QueryRecorder``.
+  Recording does not accept this filter, ``associated_with`` or ``for_keys``.
 * Portable processor and aggregator results are limited to the mapped
   controls in the support table. The client rejects unsupported builders
   before dispatch. It does not retry with JSON or load classes from the wire.
