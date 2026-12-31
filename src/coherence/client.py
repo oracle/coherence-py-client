@@ -42,6 +42,8 @@ from pymitter import EventEmitter
 
 from . import queue_service_messages_v1_pb2 as queue_pb
 from ._aggregate_result import aggregate_decoder
+from ._expiry import UNVERIFIED, CacheServiceInfo, VerifiedV1Expiry
+from ._expiry import snapshot as _expiry_snapshot
 from ._messaging import Messaging
 from ._near import NearCache
 from ._pof_query import decode_record, record_mode
@@ -300,6 +302,15 @@ class NamedMap(abc.ABC, Generic[K, V]):
     """
 
     _events_manager: _MapEventsManager[K, V]
+
+    @property
+    def cache_service_info(self) -> CacheServiceInfo:
+        """Diagnostic snapshot. A reconnect can change the member before the next write."""
+        if not self.active or self.session.closed:
+            raise RuntimeError("Cache is closed")
+        if isinstance(self, NamedCacheClientV1):
+            return self._stream_handler._expiry
+        return CacheServiceInfo(0, None, True, True)
 
     def read_bundler(self, *, max_size: int, delay_millis: int) -> ReadBundler[K, V]:
         """Combine overlapping reads into remote GetAll calls, bypassing near caches."""
@@ -775,8 +786,8 @@ class NamedMap(abc.ABC, Generic[K, V]):
         Copies all mappings from the specified map to this map
 
         :param map: the map to copy from
-        :param ttl: the time to live for the map entries. Only v0 supports nonzero bulk expiry.
-        :raises ValueError: if a nonzero TTL is requested on v1, where proxies can store nulls
+        :param ttl: the time to live for the map entries. Nonzero bulk expiry on v1 requires qualification.
+        :raises ValueError: if a nonzero TTL is requested on an unqualified v1 proxy.
         """
 
     @abc.abstractmethod
@@ -1097,7 +1108,7 @@ class NamedCache(NamedMap[K, V]):
         :param value: the value to be associated with the specified key
         :param ttl: the expiry time in millis (optional).  If not specified, it will default to the default
           ttl defined in the cache options provided when the cache was obtained.
-        :raises ValueError: on gRPC v1 if the explicit or inherited TTL is nonzero.
+        :raises ValueError: on unqualified gRPC v1 proxies if the explicit or inherited TTL is nonzero.
           Pass zero to use the server's default expiry.
         :return: resolving to the previous value associated with specified key, or `None` if there was no mapping for
          key. A `None` return can also indicate that the map previously associated `None` with the specified key
@@ -1134,7 +1145,12 @@ class EncodedCache(Generic[K]):
     def _v1(self, cache: NamedCacheClientV1[K, Any]) -> RequestFactoryV1:
         # Use the cache ID negotiated by the most recent successful restore.
         return RequestFactoryV1(
-            cache.name, cache.cache_id, cache.session.scope, self._serializer, cache._events_manager._timeout
+            cache.name,
+            cache.cache_id,
+            cache.session.scope,
+            self._serializer,
+            cache._events_manager._timeout,
+            expiry=lambda: cache.cache_service_info,
         )
 
     async def near(self, options: NearCacheOptions | None = None) -> NearReader[K, PofFrame]:
@@ -1210,8 +1226,23 @@ class EncodedCache(Generic[K]):
             reply = await cache._client_stub.put(put)
             return PofFrame(reply.value) if reply.value else None
 
+    async def put_if_absent(self, key: K, value: PofFrame, ttl: int | None = None) -> PofFrame | None:
+        """Insert a frame when absent or mapped to null, returning the previous frame when supplied."""
+        await self._before_write()
+        cache = self._cache
+        expiry = cache._default_expiry if ttl is None else ttl
+        if isinstance(cache, NamedCacheClientV1):
+            request: UnaryDispatcher[PofFrame | None] = self._v1(cache).put_if_absent_request(key, value, expiry)
+            with _CacheMutation(cache, (key,)):
+                await request.dispatch(cache._stream_handler)
+                return request.result()
+        put = self._v0.put_if_absent_request(key, value, expiry)
+        with _CacheMutation(cache, (key,)):
+            reply = await cache._client_stub.putIfAbsent(put)
+            return PofFrame(reply.value) if reply.value else None
+
     async def put_all(self, entries: dict[K, PofFrame], ttl: int = 0) -> None:
-        """Write a batch with no previous-value results. Nonzero bulk expiry requires v0."""
+        """Write a batch without previous values. Nonzero v1 expiry requires explicit qualification."""
         await self._before_write()
         cache = self._cache
         if isinstance(cache, NamedCacheClientV1):
@@ -1785,7 +1816,12 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
         self._cache_id: int = 0
         self._serializer: Serializer = serializer
         self._request_factory: RequestFactoryV1 = RequestFactoryV1(
-            cache_name, self._cache_id, session.scope, serializer, lambda: session.options.request_timeout_seconds
+            cache_name,
+            self._cache_id,
+            session.scope,
+            serializer,
+            lambda: session.options.request_timeout_seconds,
+            expiry=lambda: self.cache_service_info,
         )
         self._emitter: EventEmitter = EventEmitter()
         self._internal_emitter: EventEmitter = EventEmitter()
@@ -2297,6 +2333,7 @@ class Options:
         channel_options: Optional[Sequence[Tuple[str, Any]]] = None,
         tls_options: Optional[TlsOptions] = None,
         pof_context: Optional[PofContext] = None,
+        verified_v1_expiry: Sequence[VerifiedV1Expiry] | None = None,
     ) -> None:
         """
         Construct a new :func:`coherence.client.Options`
@@ -2325,6 +2362,8 @@ class Options:
         :param tls_options: Optional TLS configuration.
         :param pof_context: Classic portable class registrations for ``ser_format="pof"``. The session
             takes a snapshot when created.
+        :param verified_v1_expiry: Explicitly qualified live proxy UUIDs and operations.
+            Omit to reject nonzero v1 bulk and conditional expiry.
         """
         self._address = os.getenv(Options.ENV_SERVER_ADDRESS, address)
 
@@ -2339,6 +2378,7 @@ class Options:
         self._scope = scope
         self._ser_format = ser_format
         self._pof_context = pof_context
+        self._verified_v1_expiry = _expiry_snapshot(verified_v1_expiry)
 
         if channel_options is not None:
             self._channel_options = channel_options
@@ -2400,6 +2440,11 @@ class Options:
         :return: the serialization format used by this session.
         """
         return self._ser_format
+
+    @property
+    def verified_v1_expiry(self) -> tuple[VerifiedV1Expiry, ...]:
+        """Operator-provided qualifications, frozen when options were constructed."""
+        return self._verified_v1_expiry
 
     @property
     def pof_context(self) -> Optional[PofContext]:
@@ -3326,6 +3371,7 @@ class StreamHandler:
         self._observers: dict[int, ResponseObserver] = dict()
         self._background_tasks: Set[Task[Any]] = set()
         self._closed: bool = False
+        self._expiry = UNVERIFIED
         self._ensure_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
         self._write_task: Optional[Task[None]] = None
@@ -3341,6 +3387,7 @@ class StreamHandler:
         self._session._emitter.off(SessionLifecycleEvent.RECONNECTED.value, self._on_reconnect)
 
     def _retire(self) -> None:
+        self._expiry = UNVERIFIED
         if self._events_manager._closed and not self._closed:
             self._closed = True
             self._detach()
@@ -3375,6 +3422,7 @@ class StreamHandler:
 
     # noinspection PyUnresolvedReferences
     async def close(self) -> None:
+        self._expiry = UNVERIFIED
         if self._closed:
             return
         self._closed = True
@@ -3404,12 +3452,15 @@ class StreamHandler:
                     stream = self._proxy_stub.subChannel()
 
                     try:
-                        await _initialize_subchannel(self._session, stream)
+                        response = await _initialize_subchannel(self._session, stream)
                         if self._closed or generation != self._events_manager._generation:
                             raise ConnectionError("Cache stream closed")
                     except BaseException:
                         stream.cancel()
                         raise
+                    self._expiry = CacheServiceInfo._v1(
+                        response.init.proxyMemberUuid, self._session.options.verified_v1_expiry
+                    )
                     self._stream = stream
                     # A reader belongs to exactly one stream. An old reader may
                     # still be unwinding when the replacement handshake finishes.
@@ -3428,8 +3479,17 @@ class StreamHandler:
 
         async def write() -> None:
             # A queued continuation can be closed while the write lock is held.
-            if proxy_request.id not in self._observers:
+            observer = self._observers.get(proxy_request.id)
+            if observer is None:
                 return
+            # A nonzero TTL is bound to the exact Init that admitted it.
+            # Recheck after waiting for the write lock, before sending bytes.
+            if (
+                isinstance(observer, UnaryDispatcher)
+                and observer._expiry is not None
+                and observer._expiry is not self._expiry
+            ):
+                raise ConnectionError("CacheService expiry qualification changed before dispatch")
             if self._closed or stream is not self._stream:
                 raise ConnectionError("Cache stream closed")
             self._log_message(proxy_request)

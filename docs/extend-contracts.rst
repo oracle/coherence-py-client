@@ -207,8 +207,8 @@ batches in admission order, isolates metadata and waits for a complete
 set of removal confirmations. See :doc:`caches` for deadline, expiry and
 failure semantics. Use ordinary ``put`` or ``remove`` for prior values.
 
-Python rejects nonzero v1 bulk and conditional expiry even on newer
-proxies. A version label cannot establish `bulk expiry`_ or
+Python requires :ref:`verified-v1-expiry` for nonzero bulk and conditional
+expiry on v1. A version label cannot establish `bulk expiry`_ or
 `conditional expiry`_ support. Check `invokeAll failure reporting`_ on
 v0 and `binary key conversion`_ for multi-key v1 POF puts to Java storage.
 Build 86 contains the latter two fixes. Neither provides rollback.

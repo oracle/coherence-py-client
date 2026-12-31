@@ -18,6 +18,7 @@ from google.protobuf.message import Message
 
 from . import cache_service_messages_v1_pb2 as pb
 from ._cache_rpc import read_response, unary
+from ._expiry import CacheServiceInfo
 from ._messaging import pack, timeout, unpack
 from .common_messages_v1_pb2 import BinaryKeyAndValue, CollectionOfBytesValues
 from .messages_pb2 import GetAllRequest
@@ -81,6 +82,7 @@ class _Private:
     rpc: Any
     request_id: int
     target: int
+    expiry: CacheServiceInfo
 
 
 @asynccontextmanager
@@ -94,7 +96,8 @@ async def _private_cache(cache: NamedCacheClientV1[Any, Any], headers: _Headers)
         init = await _initialize_subchannel(cache.session, rpc)
         ensure = pb.NamedCacheRequest(type=pb.EnsureCache, message=pack(pb.EnsureCacheRequest(cache=cache.name)))
         target = await unary(rpc, init.id + 1, ensure, CacheIdTransformer(cache._serializer))
-        yield _Private(rpc, init.id + 2, target)
+        info = CacheServiceInfo._v1(init.init.proxyMemberUuid, cache.session.options.verified_v1_expiry)
+        yield _Private(rpc, init.id + 2, target, info)
     finally:
         rpc.cancel()
 

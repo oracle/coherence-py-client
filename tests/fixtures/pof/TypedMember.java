@@ -34,14 +34,41 @@ public final class TypedMember {
         if (line.startsWith("recovery ")) {
             return "INTEROP RECOVERY " + new RecoveryCommands(factory).execute(line);
         }
+        if ("expiry-peer".equals(line)) {
+            // Identify the member and implementation independently of the client handshake.
+            try {
+                var type = Class.forName("com.oracle.coherence.grpc.proxy.common.cache.NamedCacheProxyProtocol");
+                var uuid = com.tangosol.net.CacheFactory.getCluster().getLocalMember().getUuid().toByteArray();
+                try (var bytes = type.getResourceAsStream("NamedCacheProxyProtocol.class")) {
+                    var digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes.readAllBytes());
+                    return "INTEROP EXPIRY-PEER " + HexFormat.of().formatHex(uuid) + " "
+                            + HexFormat.of().formatHex(digest);
+                }
+            } catch (Exception e) {
+                throw new IllegalStateException(e);
+            }
+        }
         String[] args = line.split(" ");
-        if (line.matches("expiry (pof|java)-[a-f0-9]+ [a-z]+")) {
+        if (line.matches("(expiry|stored) (pof|java)-[a-f0-9]+ [a-z]+")) {
             NamedCache<Binary, Binary> cache = factory.ensureCache(args[1], NullImplementation.getClassLoader());
             var context = cache.getCacheService().getBackingMapManager().getContext();
             var map = (ConfigurableCacheMap) context.getBackingMapContext(args[1]).getBackingMap();
             var entry = map.getCacheEntry(context.getKeyToInternalConverter().convert(args[2]));
             if (entry == null) {
                 throw new AssertionError("Missing backing entry " + args[2]);
+            }
+            if ("stored".equals(args[0])) {
+                var actual = ExternalizableHelper.getUndecorated((Binary) entry.getValue());
+                var serializer = cache.getCacheService().getSerializer();
+                Object value = ExternalizableHelper.fromBinary(actual, serializer);
+                if (value != null && !(value instanceof Integer)) {
+                    throw new AssertionError("Unexpected stored type " + value.getClass());
+                }
+                if (!actual.equals(ExternalizableHelper.toBinary(value, serializer))) {
+                    throw new AssertionError("Unexpected stored bytes " + actual);
+                }
+                return "INTEROP STORED " + Base.getSafeTimeMillis() + " " + entry.getExpiryMillis() + " "
+                        + value + " " + HexFormat.of().formatHex(actual.toByteArray());
             }
             return "INTEROP EXPIRY " + Base.getSafeTimeMillis() + " " + entry.getExpiryMillis();
         }

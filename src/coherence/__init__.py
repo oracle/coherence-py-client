@@ -11,6 +11,8 @@ import logging
 from typing import Final
 
 # expose these symbols in top-level namespace
+from ._expiry import CacheServiceInfo as CacheServiceInfo
+from ._expiry import VerifiedV1Expiry as VerifiedV1Expiry
 from ._repair import ViewCapacityError as ViewCapacityError
 from ._view_write import ViewWriteError as ViewWriteError
 from .aggregator import Aggregators as Aggregators

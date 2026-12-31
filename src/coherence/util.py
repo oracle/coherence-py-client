@@ -18,6 +18,7 @@ from google.protobuf.any_pb2 import Any as GrpcAny
 from google.protobuf.wrappers_pb2 import BoolValue, BytesValue, Int32Value
 
 from ._aggregate_result import aggregate_decoder
+from ._expiry import UNVERIFIED, CacheServiceInfo
 from ._pof_query import decode_record, record_mode
 from .aggregator import EntryAggregator, RecordType
 from .cache_service_messages_v1_pb2 import EnsureCacheRequest, ExecuteRequest, IndexRequest, KeyOrFilter, KeysOrFilter
@@ -311,7 +312,9 @@ class UnaryDispatcher(ResponseObserver, Dispatcher, ScalarResultProducer[T]):
         transformer: Optional[ResponseTransformer[T]] = None,
         *,
         cache_id: int,
+        expiry: CacheServiceInfo | None = None,
     ):
+        self._expiry = expiry
         ResponseObserver.__init__(self, request)
         Dispatcher.__init__(self, timeout)
         self._transformer = transformer
@@ -965,8 +968,16 @@ class RequestIdGenerator:
 class RequestFactoryV1:
 
     def __init__(
-        self, cache_name: str, cache_id: int, scope: str, serializer: Serializer, timeout: Callable[[], float]
+        self,
+        cache_name: str,
+        cache_id: int,
+        scope: str,
+        serializer: Serializer,
+        timeout: Callable[[], float],
+        *,
+        expiry: Callable[[], CacheServiceInfo] | None = None,
     ) -> None:
+        self._expiry = expiry or (lambda: UNVERIFIED)
         self._cache_name: str = cache_name
         self._cache_id: int = cache_id
         self._scope: str = scope
@@ -1026,11 +1037,30 @@ class RequestFactoryV1:
         return ProxyRequest(id=2, init=init_request)
 
     def _unary(
-        self, request: NamedCacheRequest, transformer: ResponseTransformer[T] | None = None
+        self,
+        request: NamedCacheRequest,
+        transformer: ResponseTransformer[T] | None = None,
+        *,
+        expiry: CacheServiceInfo | None = None,
     ) -> UnaryDispatcher[T]:
+        if expiry is not None and expiry is not self._expiry():
+            raise ConnectionError("CacheService expiry qualification changed during serialization")
         return UnaryDispatcher(
-            self.request_timeout, self.create_proxy_request(request), transformer, cache_id=request.cacheId
+            self.request_timeout,
+            self.create_proxy_request(request),
+            transformer,
+            cache_id=request.cacheId,
+            expiry=expiry,
         )
+
+    def _qualified(self, ttl: int | None, *, bulk: bool) -> CacheServiceInfo | None:
+        # oracle/coherence#234 and #235. An unqualified proxy can acknowledge
+        # null writes or ignore the requested expiry. Check before encoding.
+        if ttl is None or ttl == 0:
+            return None
+        info = self._expiry()
+        info._require(ttl, bulk=bulk)
+        return info
 
     def ensure_request(self, cache_name: str) -> UnaryDispatcher[int]:
         cache_request = EnsureCacheRequest(cache=cache_name)
@@ -1080,10 +1110,7 @@ class RequestFactoryV1:
         )
 
     def put_if_absent_request(self, key: K, value: V, ttl: int = 0) -> UnaryDispatcher[Optional[V]]:
-        # oracle/coherence#235: affected v1 proxies acknowledge the write but
-        # ignore its expiry. Negotiation does not identify a patched server.
-        if ttl is not None and ttl != 0:
-            raise ValueError("gRPC v1 put_if_absent cannot safely apply a nonzero TTL")
+        permission = self._qualified(ttl, bulk=False)
         request: NamedCacheRequest = self._create_named_cache_request(
             V1PutRequest(
                 key=self._serializer.serialize_key(key),  # Serialized key
@@ -1093,13 +1120,10 @@ class RequestFactoryV1:
             NamedCacheRequestType.PutIfAbsent,
         )
 
-        return self._unary(request, BytesValueTransformer(self._serializer))
+        return self._unary(request, BytesValueTransformer(self._serializer), expiry=permission)
 
     def put_all_request(self, kv_map: dict[K, V], ttl: Optional[int] = 0) -> Dispatcher:
-        # oracle/coherence#234: the non-default v1 expiry path can acknowledge a
-        # successful batch while storing nulls, regardless of the value format.
-        if ttl is not None and ttl != 0:
-            raise ValueError("gRPC v1 put_all cannot safely apply a nonzero TTL. Use individual put calls with TTL.")
+        permission = self._qualified(ttl, bulk=True)
         request: NamedCacheRequest = self._create_named_cache_request(
             V1PutAllRequest(
                 entries=list(
@@ -1111,7 +1135,7 @@ class RequestFactoryV1:
             NamedCacheRequestType.PutAll,
         )
 
-        return self._unary(request)
+        return self._unary(request, expiry=permission)
 
     def clear_request(self) -> Dispatcher:
         named_cache_request = NamedCacheRequest(
