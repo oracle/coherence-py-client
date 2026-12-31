@@ -43,7 +43,7 @@ class NearReader(Generic[K, V]):
     ) -> None:
         if options is None:
             options = NearCacheOptions(mode="invalidate", high_units=1000, ttl=60000)
-        if options.mode == "update":
+        if options.mode in ("update", "refresh"):
             raise ValueError("Independent near readers require mode='invalidate', 'present' or 'auto'")
         if options.encoded and not encoded:
             raise ValueError("Use encoded().near() for framed POF reads")

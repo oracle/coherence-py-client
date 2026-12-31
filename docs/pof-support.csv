@@ -27,7 +27,7 @@ NamedMap,read_bundler,Yes,Yes,Bounded remote GetAll with typed results and expli
 EncodedCache,read_bundler,Yes,Yes,Bounded remote GetAll with original POF frames and explicit presence
 NamedMap,near,Yes,Yes,Independent invalidating typed readers
 EncodedCache,near,Yes,Yes,Independent invalidating POF frame readers
-NamedMap,near_cache_stats,Yes,Yes,POF invalidate mode only
+NamedMap,near_cache_stats,Yes,Yes,POF refresh and invalidation modes
 NamedMap,clear truncate release destroy,Yes,Yes,No value result
 NamedMap,encoded,Yes,Yes,POF-only value facade
 NamedCache,put put_if_absent,Yes,Yes,Default expiry. See TTL restrictions below.

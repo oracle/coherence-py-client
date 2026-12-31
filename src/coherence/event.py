@@ -131,6 +131,7 @@ class MapEvent(Generic[K, V]):
         self._expired: bool | None = response.expired if isinstance(response, MapEventMessage) else None
         self._synthetic: bool = response.synthetic
         self._priming: bool = response.priming
+        self._transformed = response.transformationState == response.TRANSFORMED
 
     @property
     def expired(self) -> bool | None:
@@ -392,6 +393,7 @@ class _InternalListener(MapListener[K, V]):
     """Ordered client state updates only. Never issue an RPC from this callback."""
 
     _on_lite_gap: Callable[[], None] | None = None
+    _frames_only: bool = False
 
 
 @dataclass(frozen=True)
@@ -573,7 +575,14 @@ class _MapEventsManager(Generic[K, V], ABC):
                 self._recovery = None
 
     def _has_full_listener(self) -> bool:
-        return any(not group.options[0] for groups in (self._key_map, self._filter_map) for group in groups.values())
+        # A full encoded refresh listener consumes only opaque frames. It
+        # does not impose a typed value contract on encoded writes.
+        return any(
+            not lite and not (isinstance(listener, _InternalListener) and listener._frames_only)
+            for groups in (self._key_map, self._filter_map)
+            for group in groups.values()
+            for listener, lite in group.listeners.items()
+        )
 
     def _group_for_event(self, event: MapEvent[K, V]) -> Optional[_ListenerGroup[K, V]]:
         try:
