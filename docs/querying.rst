@@ -595,6 +595,42 @@ ascending serialized key bytes, so distinct keys survive equal sort ranks.
             reverse=True,
         )
 
+Local lookups and filter expressions
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Full, projected and extracted views provide two presence-aware reads.
+``await view.lookup(key)`` returns a detached entry for a match, including
+a null value. An absent key returns ``None``. ``await view.get_all(keys)``
+reads one committed image. It omits misses and returns the first occurrence
+of each serialized key in request order. Use a list when distinct keys
+compare equal in Python. A set may discard one before the call.
+
+Use ``select_local`` to reuse filters against the resident values.
+For example, to find scores above 10 for a subset of JSON string keys
+and put the highest scores first, use the following query.
+
+.. code-block:: python
+
+    score = Extractors.extract("score")
+    keys = Filters.is_in(Extractors.key(), {"a", "b", "c"})
+    rows = await view.select_local(
+        keys.And(Filters.greater(score, 10)), order_by=score, reverse=True
+    )
+
+Use identity, key or a direct public field on a dictionary or an object
+with stored attributes. A null record has null fields. A missing field
+on a non-null record raises an error. Methods and nested paths are
+unsupported. Supported predicates include constant and logical filters,
+comparisons, null tests, membership and ranges. Each comparison requires
+the same scalar type on both sides. Use Python signed 64-bit integers,
+POF Int32 or Int64, or strings. Null sorts first ascending and last descending.
+It fails ordered tests and membership. Strings use Java UTF-16 ordering.
+Ties use ascending serialized keys in either direction. Expressions allow
+64 levels and 65,536 nodes and membership operands combined.
+
+Unsupported expressions raise locally. For arbitrary Python logic use
+``select`` with callbacks. For fresh storage results use the source methods.
+
 .. _local-projection-indexes:
 
 Local view indexes
@@ -703,6 +739,27 @@ even after the view recovers. Call ``await view.wait_ready()``, then
 call ``index()`` or ``index_by()`` again to build a replacement. Closing the view closes all
 its indexes.
 
+
+Intersecting local index ranges
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Pass ``java_strings=True`` to ``index`` or ``index_by`` to order string
+buckets by Java UTF-16 code units. Existing indexes retain Python ordering.
+Use ``between`` to describe a range with the same bounds as ``range_keys``.
+All ranges must belong to the same view and live generation.
+The first range determines the order of the detached results.
+
+.. code-block:: python
+
+    async with (
+        await view.index_by(lambda row: row["amount"]) as amount,
+        await view.index_by(lambda row: row["status"], java_strings=True) as status,
+    ):
+        rows = await view.select_indexed(
+            amount.between(100, 200, include_upper=False),
+            status.between("open", "open"),
+        )
+
 Following local changes
 ~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -771,6 +828,20 @@ during replay. Overflow discards the queue, detaches just that consumer and
 raises ``ViewCapacityError`` on its next read. A new subscription begins with
 a fresh replay. Closing a subscription or cancelling its pending read also
 detaches only that consumer. Use one reader per subscription.
+
+Staging a change predicate
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+By default a synchronous ``changes(match=...)`` predicate runs during
+publication and only selected changes count against the delivery queue.
+To defer evaluation until after publication, supply both
+``staging_pending`` and ``staging_bytes``. These positive limits cover
+the unfiltered input, including replay and its synchronization marker.
+``max_pending`` and ``max_bytes`` still apply separately to selected
+changes. Allow room for the initial image and markers. A gap drops both
+queues. Exceeding either budget ends only that subscription with
+``ViewCapacityError``. Keep predicates short because they run on the
+event loop in both modes.
 
 Recovery and periodic reconciliation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

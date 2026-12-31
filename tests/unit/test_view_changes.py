@@ -392,3 +392,60 @@ async def test_reentrant_gap_during_selection(source: Source) -> None:
             assert await anext(stream) == ViewChange(Kind.INSERT, 2, "a", new="fresh")
             assert await anext(stream) == ViewChange(Kind.SYNCHRONIZED, 2)
     await source.close_view(view)
+
+
+async def test_separate_staging_and_selected_capacity(source: Source) -> None:
+    view = await ready(source, "no")
+    evaluated = []
+
+    def select(k: Any, v: Any) -> bool:
+        evaluated.append(v)
+        return v == "yes"
+
+    with pytest.raises(ValueError):
+        view.changes(match=select, staging_bytes=4)
+    with pytest.raises(ValueError):
+        view.changes(staging_pending=3, staging_bytes=10)
+    for limits in [dict(staging_pending=1, staging_bytes=1000), dict(staging_pending=5, staging_bytes=1)]:
+        async with view.changes(match=select, **limits) as stream:
+            with pytest.raises(ViewCapacityError, match="staging"):
+                await anext(stream)
+    assert not evaluated and view.ready
+    async with view.changes(match=select, staging_pending=2, staging_bytes=1000, max_pending=1) as stream:
+        assert not evaluated
+        assert (await anext(stream)).kind == Kind.SYNCHRONIZED
+        assert evaluated == ["no"]
+        await commit(source, view, "yes")
+        assert (await anext(stream)).kind == Kind.INSERT
+        await commit(source, view, None)
+        assert (await anext(stream)).kind == Kind.DELETE
+        await commit(source, view, "yes")
+        await commit(source, view, "no")
+        async with asyncio.timeout(1):
+            while not stream.closed:
+                await asyncio.sleep(0)
+        with pytest.raises(ViewCapacityError, match="subscription"):
+            await anext(stream)
+    assert view.ready
+    await source.close_view(view)
+
+
+async def test_retired_staged_rows_discarded(source: Source) -> None:
+    view = await ready(source, "old")
+    seen = []
+
+    def retired(key: Any, value: Any) -> bool:
+        seen.append(value)
+        return True
+
+    async with view.changes(match=retired, staging_pending=4, staging_bytes=1000) as stream:
+        source.manager._emitter.emit(MapLifecycleEvent.TRUNCATED.value, "events")
+        assert (await anext(stream)).kind == Kind.RESET
+        assert seen == []
+        await source.query()
+        source.row("a", "new")
+        source.rows.finish()
+        assert (await anext(stream)).new == "new"
+        assert (await anext(stream)).kind == Kind.SYNCHRONIZED
+        assert seen == ["new"]
+    await source.close_view(view)
