@@ -109,6 +109,8 @@ def _record(type_id: int, *fields: object) -> wire.UserType:
 
 _EXTRACTING_AGGREGATORS: dict[type[Any], int] = {
     a.AverageAggregator: 20,
+    a.DecimalMaxAggregator: 21,
+    a.DecimalMinAggregator: 22,
     a.SumAggregator: 23,
     a.DistinctValuesAggregator: 29,
     a.LongSumAggregator: 38,

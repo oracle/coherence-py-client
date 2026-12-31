@@ -83,9 +83,11 @@ class AbstractComparableAggregator(EntryAggregator[R]):
 
 
 class AbstractDoubleAggregator(EntryAggregator[Decimal]):
-    """Abstract aggregator that processes numeric values extracted from a set of entries in a Map. All the extracted
-    Number objects will be treated as Java `double` values and the result of the aggregator is a Double. If
-    the set of entries is empty, a `None` result is returned."""
+    """Base for the original decimal sum and average aggregators.
+
+    Java converts primitive inputs through double precision. The result is
+    a ``Decimal``, or ``None`` when no non-null inputs qualify.
+    """
 
     def __init__(self, extractor_or_property: ExtractorExpression[T, E]):
         """
@@ -100,7 +102,7 @@ class AbstractDoubleAggregator(EntryAggregator[Decimal]):
         super().__init__(extractor_or_property)
 
 
-class _PrimitiveAggregator(EntryAggregator[R]):
+class _PofNumericAggregator(EntryAggregator[R]):
     """POF numeric operations without stock Java JSON aliases."""
 
     def __init__(self, extractor_or_property: ExtractorExpression[T, E]):
@@ -109,31 +111,39 @@ class _PrimitiveAggregator(EntryAggregator[R]):
         super().__init__(extractor_or_property)
 
 
-class LongSumAggregator(_PrimitiveAggregator[Int64]):
+class DecimalMinAggregator(_PofNumericAggregator[Decimal]):
+    """Return the least numeric value after Java BigDecimal conversion."""
+
+
+class DecimalMaxAggregator(_PofNumericAggregator[Decimal]):
+    """Return the greatest numeric value after Java BigDecimal conversion."""
+
+
+class LongSumAggregator(_PofNumericAggregator[Int64]):
     """Sum Java long values with signed 64-bit wraparound."""
 
 
-class LongMinAggregator(_PrimitiveAggregator[Int64]):
+class LongMinAggregator(_PofNumericAggregator[Int64]):
     """Return the minimum after Java long conversion."""
 
 
-class LongMaxAggregator(_PrimitiveAggregator[Int64]):
+class LongMaxAggregator(_PofNumericAggregator[Int64]):
     """Return the maximum after Java long conversion."""
 
 
-class DoubleSumAggregator(_PrimitiveAggregator[Float64]):
+class DoubleSumAggregator(_PofNumericAggregator[Float64]):
     """Sum Java double values."""
 
 
-class DoubleAverageAggregator(_PrimitiveAggregator[Float64]):
+class DoubleAverageAggregator(_PofNumericAggregator[Float64]):
     """Average Java double values."""
 
 
-class DoubleMinAggregator(_PrimitiveAggregator[Float64]):
+class DoubleMinAggregator(_PofNumericAggregator[Float64]):
     """Return the minimum after Java double conversion."""
 
 
-class DoubleMaxAggregator(_PrimitiveAggregator[Float64]):
+class DoubleMaxAggregator(_PofNumericAggregator[Float64]):
     """Return the maximum after Java double conversion."""
 
 
@@ -627,6 +637,24 @@ class Aggregators:
         :param comparator: server comparator applied to extracted values, defaulting to natural order
         """
         return MinAggregator(extractor_or_property, comparator)
+
+    @staticmethod
+    def decimal_min(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Decimal]:
+        """Return the least number as a ``Decimal``, or ``None`` for no numbers. Requires POF.
+
+        Java compares BigDecimal values after numeric conversion. Use ``pof.BigDecimal``
+        cache values to avoid conversion of primitive numbers through double precision.
+        """
+        return DecimalMinAggregator(extractor_or_property)
+
+    @staticmethod
+    def decimal_max(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Decimal]:
+        """Return the greatest number as a ``Decimal``, or ``None`` for no numbers. Requires POF.
+
+        Java compares BigDecimal values after numeric conversion. Use ``pof.BigDecimal``
+        cache values to avoid conversion of primitive numbers through double precision.
+        """
+        return DecimalMaxAggregator(extractor_or_property)
 
     @staticmethod
     def long_sum(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Int64]:

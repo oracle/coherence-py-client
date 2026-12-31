@@ -126,6 +126,46 @@ identity, properties, no-argument methods or chains. It cannot access a
 cache key or a binary POF path. You can also use ``SafeComparator`` to
 wrap a comparison. A null extraction is skipped before comparison.
 
+Decimal minimum and maximum
+---------------------------
+
+Use ``Aggregators.decimal_min`` and ``Aggregators.decimal_max`` to compare
+numbers as Java ``BigDecimal`` values. Both take a property name or
+extractor and require a POF session. To compare extracted values using
+their natural order or a comparator, use ``min`` and ``max`` instead.
+
+.. code-block:: python
+
+    from decimal import Decimal
+    from coherence import Aggregators, Extractors, pof
+
+    prices = await pof_session.get_cache("prices")
+    await prices.put("a", pof.BigDecimal.from_decimal(Decimal("9007199254740993.00")))
+    await prices.put("b", pof.BigDecimal.from_decimal(Decimal("0.01")))
+    value = Extractors.identity()
+    bounds = Aggregators.decimal_min(value).and_then(Aggregators.decimal_max(value))
+    low, high = await prices.aggregate(bounds, keys={"a", "b"})
+    # low is Decimal("0.01") and high is Decimal("9007199254740993.00")
+
+Java skips nulls and returns a null result when no numbers qualify.
+Python returns ``decimal.Decimal`` or ``None``, including within priority,
+composite and grouped results. The decoder preserves the coefficient
+and scale sent by Java regardless of the Python decimal context. For a
+tie between ``1.20`` and ``1.2``, either scale can win. Reading a stored
+decimal directly still returns ``pof.BigDecimal``.
+
+Java converts ``BigInteger`` inputs exactly. For other non-decimal numbers
+it calls ``doubleValue()`` before constructing a ``BigDecimal``. For example,
+given only ``pof.Int64(2**60 + 1)``, ``max`` preserves that Long while
+``decimal_max`` returns ``Decimal("1152921504606846976")``. Use
+``pof.BigDecimal`` when every digit matters. The existing ``sum`` and
+``average`` use the same conversion. Java also rounds the average, for
+example to ``0.33333333`` for one third on the tested releases.
+
+The stock JSON serializer supports decimal sum and average but lacks
+aliases for decimal minimum and maximum. The latter two fail locally on
+JSON sessions and are unavailable for continuous aggregation.
+
 Choosing numeric arithmetic
 ---------------------------
 

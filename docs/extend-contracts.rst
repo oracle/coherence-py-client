@@ -87,8 +87,10 @@ encodings for comparison, ranking and compound groups. See :doc:`aggregation`.
   numeric widths in a sequence of label/result pairs. Python and Go observed
   JSON-to-POF compound grouping errors on 14.1.2-0-10, 15.1.1-0-6, 26.1.0-0-0
   and the tested 26.10 build. The same queries passed on 27.01 build 86.
-* The default sum and average use decimal arithmetic. Java's conversion of primitive
-  inputs through double can lose low bits above 53 bits. The
+* The default sum and average use decimal arithmetic. On POF sessions,
+  ``decimal_min`` and ``decimal_max`` use Java BigDecimal ordering, matching
+  the `Go decimal fixtures`_. Java's conversion of primitive inputs through
+  double can lose low bits above 53 bits. The
   `Go numeric fixtures`_ and `JS numeric controls`_ use the same
   explicit Long and Double operations as Python. See :doc:`aggregation`
   for the POF API and empty results. Verify older deployments for `DoubleMax issue 256`_
@@ -264,6 +266,7 @@ confer Python API support.
 .. _`C++ CachingMap`: https://github.com/oracle/coherence-cpp-extend-client/blob/7e496a1f9b077fd79966e16470776262f3fd12f8/src/coherence/net/cache/CachingMap.cpp
 .. _`.NET CompositeCache`: https://github.com/oracle/coherence-dotnet-extend-client/blob/4fc55aab3a87d8834cd73310e4d26e258a1ded8e/src/Coherence/Net/Cache/CompositeCache.cs
 .. _`Go query controls`: https://github.com/oracle/coherence-go-client/blob/bf3634009f2e8b249cfec7ee75a657e203f8e447/test/pof/README.md#comparison-ranking-and-compound-groups
+.. _`Go decimal fixtures`: https://github.com/oracle/coherence-go-client/blob/c436844548f8d2d92cd11dc27a2d39ddd2b0c6c3/test/pof/DecimalFixtures.java
 .. _`Go numeric fixtures`: https://github.com/oracle/coherence-go-client/blob/bf3634009f2e8b249cfec7ee75a657e203f8e447/test/pof/NumericFixtures.java
 .. _`Go paging study`: https://github.com/oracle/coherence-go-client/blob/bf3634009f2e8b249cfec7ee75a657e203f8e447/docs/query-paging.md
 .. _`Go view operations`: https://github.com/oracle/coherence-go-client/blob/bf3634009f2e8b249cfec7ee75a657e203f8e447/docs/view-source.md
