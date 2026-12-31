@@ -49,6 +49,7 @@ from tests.filtered_pages import filtered_pages, has_numbered_pages
 from tests.index_transfer import run_transfers
 from tests.json_keys import check_json_keys
 from tests.key_views import key_views
+from tests.listener_delivery import listener_delivery
 from tests.local_view_queries import local_view_queries
 from tests.near_fills import near_fills
 from tests.near_invalidation import java_writer, near_invalidation
@@ -757,6 +758,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(bean_paths(session, storage, service))
                                 runner.run(required_extractors(session, writer, service))
                                 runner.run(composite_results(session, writer, service))
+                                runner.run(listener_delivery(session, writer, service))
                                 runner.run(local_view_queries(session, writer, service))
                                 runner.run(view_outcomes(session, writer, service))
                                 runner.run(query_close(session, service))

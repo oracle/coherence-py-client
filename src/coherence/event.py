@@ -9,6 +9,7 @@ import logging
 from abc import ABC, abstractmethod
 from collections import deque
 from contextvars import Context
+from copy import copy
 from dataclasses import dataclass, field
 from enum import Enum, unique
 from inspect import isawaitable
@@ -189,6 +190,13 @@ class MapEvent(Generic[K, V]):
         :return: the event type
         """
         return self._id
+
+    def _detached(self) -> MapEvent[K, V]:
+        event = copy(self)
+        event._key = None
+        event._new_value = None
+        event._old_value = None
+        return event
 
     @property
     def key(self) -> K:
@@ -611,6 +619,7 @@ class _MapEventsManager(Generic[K, V], ABC):
             groups.append(self._group_for_event(event))
         generation = self._generation
         users: list[MapListener[K, V]] = []
+        recipients: set[int] = set()
         for group in groups:
             if group is not None:
                 missing_transform = (
@@ -619,10 +628,14 @@ class _MapEventsManager(Generic[K, V], ABC):
                     and message.transformationState != message.TRANSFORMED
                 )
                 for listener in tuple(group.listeners):
+                    if id(listener) in recipients:
+                        continue
                     if isinstance(listener, _InternalListener):
+                        recipients.add(id(listener))
                         # Views use only the key and re-query even if the event was not transformed.
                         await listener._emitter.emit_async(event.type.value, event)
                     elif not missing_transform:
+                        recipients.add(id(listener))
                         users.append(listener)
         if not users or generation != self._generation:
             return
@@ -649,7 +662,7 @@ class _MapEventsManager(Generic[K, V], ABC):
                         if self._generation != generation:
                             return
                         try:
-                            result = callback(event)
+                            result = callback(event._detached())
                             if isawaitable(result):
                                 await result
                         except (Exception, asyncio.CancelledError) as error:

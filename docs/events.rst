@@ -170,3 +170,10 @@ removals during rapid reconnects. Check the
 against the actual build you deploy. Optional periodic reconciliation
 can refresh a view after a silent gap. It cannot recover individual
 callbacks. See :doc:`querying` for the cost and availability trade-offs.
+
+Each incoming notification is delivered once to each listener object, even when
+key and filter registrations overlap. Removing one registration preserves the
+others. Distinct notifications remain distinct. Each callback receives fresh
+decoded event data, so changing a key or value in one callback does not change
+another callback's event. Internal near-cache and view invalidations run before
+user callbacks. This does not provide durable replay across a disconnection.
