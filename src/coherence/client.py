@@ -89,7 +89,7 @@ from .util import (
     StreamingDispatcher,
     UnaryDispatcher,
 )
-from .view import CacheView, KeyView, ProjectedView, WritableView
+from .view import CacheView, KeyView, ProjectedView, ProposedView, WritableView
 
 _SPECIFY_EXTRACTOR: Final[str] = "A ValueExtractor must be specified"
 _SPECIFY_MAP_LISTENER: Final[str] = "A MapListener must be specified"
@@ -406,6 +406,62 @@ class NamedMap(abc.ABC, Generic[K, V]):
         The limits, verification and recovery options follow ``view()``.
         """
         view = WritableView(
+            self,
+            predicate,
+            max_entries=max_entries,
+            max_dirty_keys=max_dirty_keys,
+            max_bytes=max_bytes,
+            max_pending_bytes=max_pending_bytes,
+            recovery_timeout_seconds=recovery_timeout_seconds,
+            verify_interval_seconds=verify_interval_seconds,
+        )
+        return await view._start()
+
+    async def updating_view(
+        self,
+        predicate: Filter,
+        *,
+        max_entries: int = 10_000,
+        max_dirty_keys: int = 1_000,
+        max_bytes: int = 64 * 1024 * 1024,
+        max_pending_bytes: int = 8 * 1024 * 1024,
+        recovery_timeout_seconds: float = 30.0,
+        verify_interval_seconds: float = 0,
+    ) -> WritableView[K, V]:
+        """Allow changes only to entries that are present and match at execution time.
+
+        The new value can leave the view. Missing keys cannot be inserted.
+        """
+        view = WritableView(
+            self,
+            predicate,
+            _existing_only=True,
+            max_entries=max_entries,
+            max_dirty_keys=max_dirty_keys,
+            max_bytes=max_bytes,
+            max_pending_bytes=max_pending_bytes,
+            recovery_timeout_seconds=recovery_timeout_seconds,
+            verify_interval_seconds=verify_interval_seconds,
+        )
+        return await view._start()
+
+    async def proposed_view(
+        self,
+        predicate: Filter,
+        *,
+        max_entries: int = 10_000,
+        max_dirty_keys: int = 1_000,
+        max_bytes: int = 64 * 1024 * 1024,
+        max_pending_bytes: int = 8 * 1024 * 1024,
+        recovery_timeout_seconds: float = 30.0,
+        verify_interval_seconds: float = 0,
+    ) -> ProposedView[K, V]:
+        """Admit matching proposed scalar values regardless of previous membership.
+
+        Use identity comparisons on strings or signed 32-bit integers, with
+        optional key guards joined by AND. Removal checks current membership.
+        """
+        view = ProposedView(
             self,
             predicate,
             max_entries=max_entries,
@@ -857,7 +913,10 @@ class NamedMap(abc.ABC, Generic[K, V]):
 
     @abc.abstractmethod
     async def invoke_all(
-        self, processor: EntryProcessor[R], keys: Optional[set[K]] = None, filter: Optional[Filter] = None
+        self,
+        processor: EntryProcessor[R],
+        keys: Optional[set[K] | tuple[K, ...]] = None,
+        filter: Optional[Filter] = None,
     ) -> AsyncIterator[MapEntry[K, R]]:
         """
         Invoke the passed EntryProcessor against the set of entries that are selected by the given Filter,
@@ -1521,7 +1580,10 @@ class NamedCacheClient(_NearCacheClient[K, V]):
 
     @_pre_call_cache
     async def invoke_all(
-        self, processor: EntryProcessor[R], keys: Optional[set[K]] = None, filter: Optional[Filter] = None
+        self,
+        processor: EntryProcessor[R],
+        keys: Optional[set[K] | tuple[K, ...]] = None,
+        filter: Optional[Filter] = None,
     ) -> AsyncIterator[MapEntry[K, R]]:
         r = self._request_factory.invoke_all_request(processor, keys, filter)
         if keys is not None and not r.keys:
@@ -1915,7 +1977,10 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
 
     @_pre_call_cache
     async def invoke_all(
-        self, processor: EntryProcessor[R], keys: Optional[set[K]] = None, filter: Optional[Filter] = None
+        self,
+        processor: EntryProcessor[R],
+        keys: Optional[set[K] | tuple[K, ...]] = None,
+        filter: Optional[Filter] = None,
     ) -> AsyncIterator[MapEntry[K, R]]:
         dispatcher: StreamingDispatcher[MapEntry[K, R]] = self._request_factory.invoke_all_request(
             processor, keys, filter

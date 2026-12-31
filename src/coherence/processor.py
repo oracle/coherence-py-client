@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from abc import ABC
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Generic, List, Optional, TypeVar, Union, cast
 
@@ -68,6 +69,14 @@ class EntryProcessor(ABC, Generic[R]):
          of this processor and the provided filter.
         """
         return ConditionalProcessor(filter, self)
+
+
+@dataclass(frozen=True, slots=True)
+class _PreparedPut(EntryProcessor[Any]):
+    """One fully encoded row of a preflighted view write batch."""
+
+    key: bytes
+    agent: bytes
 
 
 @proxy("processor.ExtractorProcessor")

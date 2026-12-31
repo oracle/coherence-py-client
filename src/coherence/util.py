@@ -64,7 +64,7 @@ from .messages_pb2 import (
     TruncateRequest,
     ValuesRequest,
 )
-from .processor import EntryProcessor
+from .processor import EntryProcessor, _PreparedPut
 from .proxy_service_messages_v1_pb2 import InitRequest, ProxyRequest
 from .serialization import Serializer, _BulkKeys
 
@@ -157,14 +157,19 @@ class KeyValueTransformer(ResponseTransformer[MapEntry[K, V]]):
 
 
 class ValueTransformer(ResponseTransformer[V]):
-    def __init__(self, serializer: Serializer, *, control_result: bool = False):
+    def __init__(self, serializer: Serializer, *, control_result: bool = False, expected_key: bytes | None = None):
         super().__init__(serializer)
+        self._expected_key = expected_key
         self._control_result = control_result
 
     def transform(self, response: NamedCacheResponse) -> V:
         binary_key_value = BinaryKeyAndValue()
         if not response.message.Unpack(binary_key_value):
             raise ValueError("Expected BinaryKeyAndValue for entry value")
+        if self._expected_key is not None and self.serializer._key_identity(
+            binary_key_value.key
+        ) != self.serializer._key_identity(self._expected_key):
+            raise ValueError("Unexpected key in Invoke reply")
         if self._control_result:
             return self.serializer.deserialize_result(binary_key_value.value)
         return self.serializer.deserialize(binary_key_value.value)
@@ -549,6 +554,15 @@ def _execution_filter(serializer: Serializer, predicate: Filter, *, view_query: 
     return serializer.serialize_control(predicate, query=view_query)
 
 
+def _invoke_parts(serializer: Serializer, key: Any, processor: EntryProcessor[Any]) -> tuple[bytes, bytes]:
+    frame = serializer.serialize_key(key)
+    if isinstance(processor, _PreparedPut):
+        if frame != processor.key:
+            raise ValueError("View target changed after preflight")
+        return frame, processor.agent
+    return frame, serializer.serialize_control(processor)
+
+
 class RequestFactory:
     def __init__(self, cache_name: str, scope: str, serializer: Serializer) -> None:
         self._cache_name: str = cache_name
@@ -708,19 +722,20 @@ class RequestFactory:
         return r
 
     def invoke_request(self, key: K, processor: EntryProcessor[R]) -> InvokeRequest:
+        frame, agent = _invoke_parts(self._serializer, key, processor)
         r = InvokeRequest(
             scope=self._scope,
             cache=self._cache_name,
             format=self._serializer.format,
-            processor=self._serializer.serialize_control(processor),
-            key=self._serializer.serialize_key(key),
+            processor=agent,
+            key=frame,
         )
         return r
 
     def invoke_all_request(
         self,
         processor: EntryProcessor[R],
-        keys: Optional[set[K]] = None,
+        keys: Optional[set[K] | tuple[K, ...]] = None,
         filter: Optional[Filter] = None,
         *,
         _view_query: bool = False,
@@ -761,7 +776,7 @@ class RequestFactory:
     def _execution_target(
         self,
         request: InvokeAllRequest | AggregateRequest,
-        keys: set[K] | None,
+        keys: set[K] | tuple[K, ...] | None,
         predicate: Filter | None,
         *,
         view_query: bool = False,
@@ -1207,11 +1222,12 @@ class RequestFactoryV1:
         return self._unary(named_cache_request, IntValueTransformer(self._serializer))
 
     def invoke_request(self, key: K, processor: EntryProcessor[R]) -> UnaryDispatcher[Optional[R]]:
+        frame, agent = _invoke_parts(self._serializer, key, processor)
         named_cache_request: NamedCacheRequest = self._create_named_cache_request(
             ExecuteRequest(
-                agent=self._serializer.serialize_control(processor),
+                agent=agent,
                 keys=KeysOrFilter(
-                    key=self._serializer.serialize_key(key),
+                    key=frame,
                 ),
             ),
             NamedCacheRequestType.Invoke,
@@ -1219,13 +1235,13 @@ class RequestFactoryV1:
 
         return self._unary(
             named_cache_request,
-            ValueTransformer(self._serializer, control_result=True),
+            ValueTransformer(self._serializer, control_result=True, expected_key=frame),
         )
 
     def invoke_all_request(
         self,
         processor: EntryProcessor[R],
-        keys: Optional[set[K]] = None,
+        keys: Optional[set[K] | tuple[K, ...]] = None,
         filter: Optional[Filter] = None,
         *,
         _view_query: bool = False,

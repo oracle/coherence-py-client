@@ -12,6 +12,7 @@ from typing import Final
 
 # expose these symbols in top-level namespace
 from ._repair import ViewCapacityError as ViewCapacityError
+from ._view_write import ViewWriteError as ViewWriteError
 from .aggregator import Aggregators as Aggregators
 from .bundle import ReadBundler as ReadBundler
 from .bundle import ReadResult as ReadResult
@@ -55,6 +56,7 @@ from .util import QueryIterator as QueryIterator
 from .view import CacheView as CacheView
 from .view import KeyView as KeyView
 from .view import ProjectedView as ProjectedView
+from .view import ProposedView as ProposedView
 from .view import ViewIndex as ViewIndex
 from .view import ViewMetrics as ViewMetrics
 from .view import ViewStatus as ViewStatus

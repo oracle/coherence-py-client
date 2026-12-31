@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import math
 from bisect import bisect_left, bisect_right
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from contextvars import Context
 from copy import deepcopy
 from dataclasses import dataclass
@@ -21,12 +21,13 @@ from weakref import WeakSet
 
 from . import _pof
 from ._repair import RepairQuery, ViewCapacityError, _row_size, _value_frame, _ViewRow
+from ._view_write import Proposal, ViewWriteError, decision, mutation
 from .aggregator import EntryAggregator
 from .entry import MapEntry
 from .event import MapEvent, MapLifecycleEvent, _InternalListener, _MapEventsManager
 from .extractor import ValueExtractor
-from .filter import Filter
-from .processor import Processors
+from .filter import Filter, Filters
+from .processor import ConditionalProcessor, EntryProcessor, _PreparedPut
 from .view_changes import ViewChangeKind, ViewSubscription, _Notice
 
 if TYPE_CHECKING:
@@ -708,49 +709,218 @@ class CacheView(_ViewBase[K, V]):
         return deepcopy(tuple(entry for entry in self._image.values() if isinstance(entry, MapEntry)))
 
 
-class WritableView(CacheView[K, V]):
-    """A full view with atomic single-key writes, created by :meth:`NamedMap.writable_view`.
+class _GuardedView(CacheView[K, V]):
+    """Atomic entry operations on a full view. Local reads remain asynchronous."""
 
-    Only a confirmed server response can establish acceptance or rejection.
-    After a failed invocation the outcome may be unknown. The client recovers
-    the local image without repeating the write.
+    _proposal: Proposal | None = None
+    _existing_only = False
+
+    def _put_guard(self, value: V | None) -> Filter:
+        if self._proposal is not None:
+            self._query.source_predicate()
+            self._proposal.validate(value)
+            return self._proposal.guard
+        if self._existing_only:
+            return Filters.present().And(self._query.source_predicate())
+        return self._query.write_guard()
+
+    def _lost_write(self, generation: int, error: BaseException) -> None:
+        if self._generation == generation:
+            self._retire(error if isinstance(error, Exception) else ConnectionError("View write cancelled"))
+
+    async def put(self, key: K, value: V | None) -> bool:
+        """Return the entry-side decision under this view's admission policy."""
+        self._require_ready()
+        return await self._write(key, mutation(self._put_guard(value), value))
+
+    async def remove(self, key: K) -> bool:
+        """Remove only a present entry currently matching the full predicate."""
+        self._require_ready()
+        guard = Filters.present().And(self._query.source_predicate())
+        return await self._write(key, mutation(guard, remove=True))
+
+    async def _write(self, key: K, processor: EntryProcessor[Any]) -> bool:
+        generation = self._generation
+        try:
+            return decision(await self._query._cache.invoke(key, processor))
+        except (Exception, asyncio.CancelledError) as error:
+            self._lost_write(generation, error)
+            raise
+
+    def _target(self, key: K, seen: set[bytes]) -> tuple[K, bytes]:
+        codec = self._query._serializer
+        (frame,) = codec.serialize_keys((key,))
+        owned, identity = self._query.event_key(frame)
+        if identity in seen:
+            raise ValueError("Duplicate view write target")
+        seen.add(identity)
+        return owned, frame
+
+    def _write_timeout(self) -> float:
+        from . import _TIMEOUT_CONTEXT_VAR
+
+        return _TIMEOUT_CONTEXT_VAR.get(self._query._cache.session.options.request_timeout_seconds)
+
+    def _admit(self, generation: int, deadline: float) -> None:
+        self._require_ready()
+        self._check_generation(generation, deadline)
+
+    async def put_all(self, entries: Mapping[K, V | None] | Iterable[tuple[K, V | None]]) -> tuple[bool, ...]:
+        """Validate the batch, then invoke one guarded put per key in order.
+
+        A ViewWriteError carries confirmed decisions up to the failed call.
+        Earlier writes can survive an error. Never retry a batch blindly.
+        """
+        self._require_ready()
+        generation = self._generation
+        deadline = asyncio.get_running_loop().time() + self._write_timeout()
+        pending: list[tuple[K, _PreparedPut]] = []
+        seen: set[bytes] = set()
+        remaining = self._max_bytes
+        decisions: list[bool] = []
+        started = False
+        try:
+            async with asyncio.timeout_at(deadline):
+                for k, v in entries.items() if isinstance(entries, Mapping) else entries:
+                    key, frame = self._target(k, seen)
+                    processor = mutation(self._put_guard(v), v)
+                    payload = self._query._serializer.serialize_control(processor)
+                    remaining -= len(frame) + len(payload)
+                    if remaining < 0 or len(pending) >= self._max_entries:
+                        raise ViewCapacityError("View write batch capacity exceeded")
+                    pending.append((key, _PreparedPut(frame, payload)))
+                    if len(pending) % 64 == 0:
+                        await asyncio.sleep(0)
+                for key, prepared in pending:
+                    self._admit(generation, deadline)
+                    started = True
+                    decisions.append(await self._write(key, prepared))
+        except Exception as error:
+            if not started:
+                raise
+            raise ViewWriteError(decisions=tuple(decisions)) from error
+        return tuple(decisions)
+
+    async def clear(self, *, keys: Iterable[K] | None = None, filter: Filter | None = None) -> tuple[K, ...]:
+        """Remove current matches individually. Return only keys confirmed removed."""
+        rows = await self._process(None, keys, filter)
+        return tuple(row.key for row in rows if row.value is True)
+
+    async def _targets(self, keys: Iterable[K]) -> tuple[tuple[K, ...], set[bytes]]:
+        requested: set[bytes] = set()
+        selected: list[K] = []
+        remaining = self._max_bytes
+        for k in keys:
+            key, frame = self._target(k, requested)
+            remaining -= len(frame)
+            if remaining < 0 or len(selected) >= self._max_entries:
+                raise ViewCapacityError("View write batch capacity exceeded")
+            selected.append(key)
+            if len(selected) % 64 == 0:
+                await asyncio.sleep(0)
+        return tuple(selected), requested
+
+    async def _process(
+        self, processor: EntryProcessor[Any] | None, keys: Iterable[K] | None, extra: Filter | None
+    ) -> tuple[MapEntry[K, Any], ...]:
+        self._require_ready()
+        if keys is not None and extra is not None:
+            raise ValueError("Specify keys or a filter, not both")
+        generation = self._generation
+        deadline = asyncio.get_running_loop().time() + self._write_timeout()
+        results: list[MapEntry[K, Any]] = []
+        started = False
+        try:
+            async with asyncio.timeout_at(deadline):
+                scope = self._query.source_predicate(extra)
+                guard = Filters.present().And(scope)
+                action = mutation(guard, remove=True) if processor is None else ConditionalProcessor(guard, processor)
+                self._query._serializer.serialize_control(action)
+                requested: set[bytes] | None = None
+                targets = None
+                if keys is not None:
+                    targets, requested = await self._targets(keys)
+                    if not targets:
+                        return ()
+
+                self._admit(generation, deadline)
+                started = True
+                # The outer filter limits candidate entries. The processor
+                # rechecks presence and the full scope while holding the entry.
+                stream = await self._query._cache.invoke_all(
+                    action, keys=targets, filter=scope if targets is None else None
+                )
+                seen: set[bytes] = set()
+                try:
+                    async for row in stream:
+                        if results and len(results) % 64 == 0:
+                            await asyncio.sleep(0)
+                        identity = self._query._checked_identity(row.key, row._key_bytes)
+                        if identity in seen or (requested is not None and identity not in requested):
+                            raise ValueError("Unexpected or duplicate view processor key")
+                        seen.add(identity)
+                        if processor is None:
+                            row = MapEntry(row.key, decision(row.value))
+                        results.append(row)
+                finally:
+                    close = getattr(stream, "aclose", None)
+                    if close is not None:
+                        await close()
+        except (Exception, asyncio.CancelledError) as error:
+            if not started:
+                raise
+            self._lost_write(generation, error)
+            if isinstance(error, asyncio.CancelledError):
+                raise
+            raise ViewWriteError(results=tuple(results)) from error
+        return tuple(results)
+
+
+class WritableView(_GuardedView[K, V]):
+    """A key-guarded or current-entry-guarded full view.
+
+    A failed invocation can commit before its reply is lost. The view
+    reconciles the local image without replaying the operation.
     """
+
+    def __init__(self, cache: NamedMap[K, V], predicate: Filter, *, _existing_only: bool = False, **options: Any):
+        super().__init__(cache, predicate, **options)
+        self._existing_only = _existing_only
+        if not _existing_only:
+            self._query.write_guard()
+
+    async def invoke(self, key: K, processor: EntryProcessor[E]) -> E | None:
+        """Run on one present matching entry. A null result cannot confirm a change."""
+        self._require_ready()
+        generation = self._generation
+        guard = Filters.present().And(self._query.source_predicate())
+        if not isinstance(processor, EntryProcessor):
+            raise TypeError("Expected an entry processor")
+        action: EntryProcessor[E] = ConditionalProcessor(guard, processor)
+        try:
+            return await self._query._cache.invoke(key, action)
+        except (Exception, asyncio.CancelledError) as error:
+            self._lost_write(generation, error)
+            raise
+
+    async def invoke_all(
+        self, processor: EntryProcessor[E], *, keys: Iterable[K] | None = None, filter: Filter | None = None
+    ) -> tuple[MapEntry[K, E], ...]:
+        """Process present matches under an optional additional filter or key restriction.
+
+        Only reported rows are returned. A ViewWriteError retains earlier rows.
+        """
+        if not isinstance(processor, EntryProcessor):
+            raise TypeError("Expected an entry processor")
+        return await self._process(processor, keys, filter)
+
+
+class ProposedView(_GuardedView[K, V]):
+    """Validate a proposed scalar independently of the old value and guard its key on storage."""
 
     def __init__(self, cache: NamedMap[K, V], predicate: Filter, **options: Any):
         super().__init__(cache, predicate, **options)
-        self._query.write_guard()  # Reject before subscribing or reading any entries.
-        self._source = cache
-
-    async def put(self, key: K, value: V | None) -> bool:
-        """Insert or replace an entry. Return False if the key fails the guard."""
-        return await self._write(key, value, remove=False)
-
-    async def remove(self, key: K) -> bool:
-        """Return True only for removal of a matching, present entry, including mapped null."""
-        return await self._write(key, None, remove=True)
-
-    async def _write(self, key: K, value: V | None, *, remove: bool) -> bool:
-        self._require_ready()
-        generation = self._generation
-        guard = self._query.write_guard(remove=remove)
-        update = Processors.conditional_remove(guard) if remove else Processors.conditional_put(guard, value)
-        # Both conditional mutations return null. Capture the decision first,
-        # under the same entry lock, without consulting the local image.
-        processor = Processors.nop().when(guard).and_then(update)
-        try:
-            result = await self._source.invoke(key, processor)
-            if (
-                type(result) is not list
-                or len(result) != 2
-                or result[1] is not None
-                or (result[0] is not True and result[0] is not None)
-            ):
-                raise ValueError("Invalid guarded write decision")
-            return result[0] is True
-        except (Exception, asyncio.CancelledError) as error:
-            if self._generation == generation:
-                self._retire(error if isinstance(error, Exception) else ConnectionError("View write cancelled"))
-            raise
+        self._proposal = Proposal(self._query.source_predicate(), pof=self._query._serializer.format == "pof")
 
 
 class KeyView(_ViewBase[K, V]):
