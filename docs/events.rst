@@ -200,3 +200,14 @@ before registration.
 Priming registrations carry full values even when requested as lite. The full
 route remains while a priming owner is active. Repeat priming requests target
 the new owner without installing a second full subscription.
+
+Event selectors describe notifications and cannot be used as entry query
+predicates or conditional processor guards. This applies after JSON encoding,
+including controls returned by custom handlers and selectors nested in
+extractors, comparators or indexes. Valid listener projections keep their event
+selector and use an entry predicate inside it.
+
+Known control children and embedded write target identities are checked before
+dispatch. Ordinary nullable values, optional comparators and application data
+remain valid. Duplicate embedded targets are rejected using serialized key
+identity, including equivalent string escapes.

@@ -14,6 +14,7 @@ from typing import Any
 _REQUIRED = {
     "processor.ExtractorProcessor": ("extractor",),
     "extractor.KeyExtractor": ("extractor",),
+    "comparator.ExtractorComparator": ("extractor",),
     "processor.ConditionalPut": ("filter",),
     "processor.ConditionalPutAll": ("filter",),
     "processor.ConditionalRemove": ("filter",),
@@ -25,7 +26,6 @@ _REQUIRED = {
     "filter.PartitionedFilter": ("filter",),
     "filter.PriorityFilter": ("filter",),
     "filter.LimitFilter": ("filter",),
-    "filter.MapEventTransformerFilter": ("filter",),
     "extractor.ConditionalExtractor": ("filter", "extractor"),
     "aggregator.GroupAggregator": ("aggregator",),
     "aggregator.PriorityAggregator": ("aggregator",),
@@ -44,6 +44,42 @@ _ARRAYS: dict[str, tuple[str, int, int | None]] = {
     "filter.OrFilter": ("filter", 2, 2),
     "filter.XorFilter": ("filter", 2, 2),
     "filter.BetweenFilter": ("filter", 2, 2),
+    "comparator.ChainedComparator": ("comparator", 1, None),
+}
+_EVENTS = {
+    "filter.MapEventFilter",
+    "filter.CacheEventFilter",
+    "filter.ValueChangeEventFilter",
+    "filter.MapEventTransformerFilter",
+}
+_EXTRACTOR_FILTERS = {
+    "filter." + name
+    for name in (
+        "EqualsFilter",
+        "NotEqualsFilter",
+        "GreaterFilter",
+        "GreaterEqualsFilter",
+        "LessFilter",
+        "LessEqualsFilter",
+        "ContainsFilter",
+        "ContainsAllFilter",
+        "ContainsAnyFilter",
+        "InFilter",
+        "IsNullFilter",
+        "IsNotNullFilter",
+        "LikeFilter",
+        "RegexFilter",
+        "ValueChangeEventFilter",
+    )
+}
+_OPTIONAL_COMPARATORS = {
+    "comparator.SafeComparator",
+    "comparator.InverseComparator",
+    "extractor.ComparisonValueExtractor",
+    "aggregator.ComparableMin",
+    "aggregator.ComparableMax",
+    "aggregator.TopNAggregator",
+    "filter.LimitFilter",
 }
 _KINDS = {"processor", "filter", "aggregator", "extractor", "comparator"}
 _MAX_CONTROLS = 100_000
@@ -56,6 +92,10 @@ def _alias(node: Any, expected: str) -> str:
         raise ValueError(f"Invalid JSON {expected} control")
     name = alias.removeprefix("util.")
     kind = "processor" if name == "NullEntryProcessor" else name.partition(".")[0]
+    if expected == "filter" and name in _EVENTS:
+        raise ValueError("Event selector requires a standalone listener")
+    if expected == "event":
+        expected = "filter"
     if expected != "root" and kind in _KINDS and kind != expected:
         raise ValueError(f"Invalid JSON {expected} control: {alias}")
     if expected == "extractor" and name in (
@@ -78,13 +118,26 @@ def _children(node: dict[str, Any], name: str) -> tuple[str, list[Any]]:
 def _validate_proposals(node: dict[str, Any], name: str) -> None:
     if name == "processor.VersionedPut" and node.get("value") is None:
         raise ValueError("A versioned put requires a non-null proposal")
-    if name == "processor.VersionedPutAll":
-        holder = node.get("entries")
-        entries = holder.get("entries") if isinstance(holder, dict) else None
-        if not isinstance(entries, list) or any(
-            not isinstance(entry, dict) or entry.get("value") is None for entry in entries
-        ):
+    if name not in ("processor.VersionedPutAll", "processor.ConditionalPutAll"):
+        return
+    from ._aggregate_result import _json_frame
+    from .serialization import JSONSerializer
+
+    holder = node.get("entries")
+    entries = holder.get("entries") if isinstance(holder, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError("Invalid embedded processor entries")
+    seen: set[bytes] = set()
+    codec = JSONSerializer()
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("key") is None:
+            raise ValueError("Missing embedded processor key")
+        if name == "processor.VersionedPutAll" and entry.get("value") is None:
             raise ValueError("A versioned put-all requires non-null proposals")
+        identity = codec._key_identity(_json_frame(entry["key"], key=True))
+        if identity in seen:
+            raise ValueError("Duplicate embedded processor key")
+        seen.add(identity)
 
 
 def _validate_bean(node: dict[str, Any], name: str) -> None:
@@ -101,9 +154,12 @@ def _validate_bean(node: dict[str, Any], name: str) -> None:
             raise ValueError("Invalid JavaBean property path or getter prefix")
 
 
-def validate_control(payload: bytes, *, root: str = "root") -> None:
+def validate_control(payload: bytes, *, root: str = "root", query: bool = False) -> None:
     """Validate the exact encoded document without invoking application decoders."""
-    pending = [(json.loads(payload), root, 0)]
+    from ._aggregate_result import _Number
+    from .serialization import _key_object
+
+    pending = [(json.loads(payload, object_pairs_hook=_key_object, parse_int=_Number, parse_float=_Number), root, 0)]
     remaining = _MAX_CONTROLS
     while pending:
         node, expected, depth = pending.pop()
@@ -111,12 +167,32 @@ def validate_control(payload: bytes, *, root: str = "root") -> None:
         if depth >= _MAX_DEPTH or remaining < 0:
             raise ValueError("JSON control limit exceeded")
         name = _alias(node, expected)
+        if name in (
+            "filter.InKeySetFilter",
+            "filter.KeyAssociatedFilter",
+            "filter.PartitionedFilter",
+            "filter.LimitFilter",
+        ) and (not query or depth):
+            raise ValueError("Restricted query filter must be outermost in a query")
         if name in ("filter.MapEventFilter", "filter.CacheEventFilter"):
             mask = node.get("mask")
-            if type(mask) is not int or not 0 < mask <= 0x3F:
+            if not isinstance(mask, _Number) or not mask.token.isdecimal() or not 0 < int(mask.token) <= 0x3F:
                 raise ValueError("Invalid event mask")
         _validate_proposals(node, name)
         _validate_bean(node, name)
+        if name in _EXTRACTOR_FILTERS:
+            pending.append((node.get("extractor"), "extractor", depth + 1))
+        elif name.startswith("aggregator.") and "extractor" in node and node["extractor"] is not None:
+            pending.append((node["extractor"], "extractor", depth + 1))
+        if name in _OPTIONAL_COMPARATORS and node.get("comparator") is not None:
+            pending.append((node["comparator"], "comparator", depth + 1))
+        if name == "filter.MapEventTransformerFilter":
+            pending.append((node.get("filter"), "event", depth + 1))
+            pending.append((node.get("transformer"), "transformer", depth + 1))
+        if name == "transformer.ExtractorEventTransformer":
+            for field in ("extractorOld", "extractorNew"):
+                if node.get(field) is not None:
+                    pending.append((node[field], "extractor", depth + 1))
         if name == "extractor.UniversalExtractor":
             prop = node.get("name")
             if not isinstance(prop, str) or not prop.strip():

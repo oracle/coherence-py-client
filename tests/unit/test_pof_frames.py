@@ -19,6 +19,7 @@ from coherence.cache_service_messages_v1_pb2 import NamedCacheRequest, NamedCach
 from coherence.client import NamedCacheClient, NamedCacheClientV1, OperationNotSupportedError
 from coherence.common_messages_v1_pb2 import OptionalValue
 from coherence.event import MapListener
+from coherence.filter import MapEventFilter
 from coherence.pof import PofContext, PofError
 from coherence.serialization import JSONSerializer, PofSerializer, _FrameSerializer
 from coherence.util import RequestFactory, RequestFactoryV1
@@ -46,7 +47,10 @@ def test_java_invalid_frames(vector: dict[str, Any]) -> None:
 
 def supplemental_frames() -> dict[str, bytes]:
     serializer = PofSerializer()
-    frames = {f"Control/{k}": serializer.serialize_control(v, query=True) for k, v in controls().items()}
+    frames = {
+        f"Control/{k}": serializer.serialize_control(v, query=not isinstance(v, MapEventFilter))
+        for k, v in controls().items()
+    }
     for path in sorted((Path(__file__).parents[1] / "fixtures/pof").glob("*Fixtures.hex")):
         if path.stem == "MapDeltaFixtures":
             # Four unlabeled maps followed by three binary deltas.

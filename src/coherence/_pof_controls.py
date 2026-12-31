@@ -309,6 +309,8 @@ def _control(value: Any, query: bool) -> wire.UserType:
         return _record(_EMPTY[cls])
     if isinstance(value, EntryAggregator):
         return _aggregate(value)
+    if cls in (*_COMPARISONS, f.LikeFilter) and not isinstance(value.extractor, ValueExtractor):
+        raise wire.UnsupportedType("Expected a comparison extractor")
     if cls in (f.LikeFilter, f.RegexFilter) and type(value.value) is not str:
         raise wire.UnsupportedType(f"{cls.__name__} requires a string pattern")
     if cls is f.LikeFilter:
@@ -442,6 +444,7 @@ class _ControlWriter(_ObjectWriter):
         super().__init__(context)
         self.query = query
         self._operand = False
+        self._event_child: object | None = None
 
     def _write_operand(self, value: object, depth: int, versionable: bool = False) -> None:
         if versionable:
@@ -503,11 +506,19 @@ class _ControlWriter(_ObjectWriter):
             # Java writes an explicit Boolean at index zero for a shared old/new extractor.
             wire._Writer.write(self, _record(121, True, value.extractorNew), depth)
         elif isinstance(value, _CONTROLS):
-            if isinstance(value, f._EVENT_SELECTORS) and (self.query or depth):
-                raise ValueError("Event selector requires a standalone listener")
-
-            # Only records constructed by the mappings above may use reserved IDs.
-            wire._Writer.write(self, _control(value, self.query and depth == 0), depth)
+            if isinstance(value, (f.MapEventFilter, *f._EVENT_SELECTORS)):
+                if (self.query or depth) and value is not self._event_child:
+                    raise ValueError("Event selector requires a standalone listener")
+            previous = self._event_child
+            mapped = _control(value, self.query and depth == 0)
+            self._event_child = (
+                mapped.properties[0][1] if type(value) in (f._EventProjection, f.SemiLiteEventFilter) else None
+            )
+            try:
+                # Only records constructed by these mappings may use reserved IDs.
+                wire._Writer.write(self, mapped, depth)
+            finally:
+                self._event_child = previous
         elif isinstance(value, _Char):
             self.consume(depth)
             if value.code <= 22 or value.code == 0xFFFF:

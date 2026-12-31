@@ -71,6 +71,6 @@ def verify_controls(java: str) -> None:
     assert inputs.keys() == expected.keys(), expected.keys() ^ inputs.keys()
     serializer = PofSerializer()
     for name, value in inputs.items():
-        encoded = serializer.serialize_control(value, query=True).hex()
+        encoded = serializer.serialize_control(value, query=not isinstance(value, MapEventFilter)).hex()
         assert encoded == expected[name], (name, encoded, expected[name])
     print(f"verified {len(inputs)} POF controls against this CE release")
