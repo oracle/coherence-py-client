@@ -275,7 +275,7 @@ def _manipulator(value: Any) -> wire.UserType:
         if isinstance(value.name, str) and value.name and "(" not in value.name:
             return _record(193, value.name)
     if type(value) is p.PropertyManipulator:
-        if isinstance(value.property_name, str) and value.property_name and "(" not in value.property_name:
+        if p._valid_bean_path(value.property_name):
             return _with_flags(99, [value.property_name], value.useIsPrefix)
     raise wire.UnsupportedType(f"Unsupported POF manipulator {type(value).__name__}")
 

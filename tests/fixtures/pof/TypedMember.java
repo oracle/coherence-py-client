@@ -26,6 +26,28 @@ import java.util.Objects;
 
 /** Java application operations outside the measured codec intervals of the S2 server. */
 public final class TypedMember {
+    public static final class Bean implements com.tangosol.io.pof.PortableObject {
+        private int score;
+        private Bean child;
+
+        public Bean() {}
+        Bean(int score, Bean child) { this.score = score; this.child = child; }
+        public Bean getChild() { return child; }
+        public int getScore() { return score; }
+        public int isScore() { return score + 10; }
+        public void setScore(int value) { score = value; }
+
+        public void readExternal(com.tangosol.io.pof.PofReader reader) throws java.io.IOException {
+            score = reader.readInt(0);
+            child = reader.readObject(1);
+        }
+
+        public void writeExternal(com.tangosol.io.pof.PofWriter writer) throws java.io.IOException {
+            writer.writeInt(0, score);
+            writer.writeObject(1, child);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         LiveMemberFixture.run(TypedMember::exchange);
     }
@@ -49,6 +71,25 @@ public final class TypedMember {
             }
         }
         String[] args = line.split(" ");
+        if ("bean".equals(args[0]) && args.length == 3
+                && args[1].matches("(pof|java)-bean-[a-f0-9-]+")) {
+            if (args[1].startsWith("java-")) {
+                // The S2 Java serializer does not register the test-only portable bean.
+                NamedCache<String, java.util.Map.Entry<Integer, java.util.Map.Entry<Integer, Integer>>> cache =
+                        factory.ensureCache(args[1], TypedMember.class.getClassLoader());
+                if ("seed".equals(args[2])) {
+                    cache.put("a", new java.util.AbstractMap.SimpleEntry<>(4, new java.util.AbstractMap.SimpleEntry<>(2, 3)));
+                }
+                var entry = cache.get("a");
+                return "INTEROP BEAN " + entry.getKey() + " " + entry.getValue().getKey() + " " + entry.getValue().getValue();
+            }
+            NamedCache<String, Bean> cache = factory.ensureCache(args[1], TypedMember.class.getClassLoader());
+            if ("seed".equals(args[2])) {
+                cache.put("a", new Bean(4, new Bean(2, new Bean(3, null))));
+            }
+            Bean bean = cache.get("a");
+            return "INTEROP BEAN " + bean.score + " " + bean.child.score + " " + bean.child.child.score;
+        }
         if (line.matches("(expiry|stored) (pof|java)-[a-f0-9]+ [a-z]+")) {
             NamedCache<Binary, Binary> cache = factory.ensureCache(args[1], NullImplementation.getClassLoader());
             var context = cache.getCacheService().getBackingMapManager().getContext();

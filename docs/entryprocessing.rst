@@ -136,3 +136,22 @@ Supply a non-null versioned value for every proposed update. Use
 ``return_current=True`` to get the current value on a version mismatch.
 An empty proposal map changes no entries, but later processors in a chain
 can still run. An empty outer ``keys=set()`` selects no entries at all.
+
+Explicit JavaBean access
+------------------------
+
+When the service stores Java objects, pass a property manipulator to
+select JavaBean getters and setters explicitly.
+
+.. code-block:: python
+
+    from coherence.processor import PropertyManipulator
+
+    score = PropertyManipulator("Child.Score")
+    updated = await cache.invoke(key, Processors.increment(score, 1))
+
+This follows ``getChild()``, reads ``getScore()`` and writes ``setScore(...)``.
+With ``use_is=True`` only the final getter changes to ``isScore()``. Each
+parent must exist. Use property suffixes separated by dots without empty
+segments, whitespace, commas or parentheses. POF requires a typed numeric
+operand such as ``pof.Int32(1)``.

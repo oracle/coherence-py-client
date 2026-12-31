@@ -212,7 +212,12 @@ class PropertyProcessor(EntryProcessor[R]):
         return CompositeUpdater(ChainedExtractor(steps), CompositeUpdater(parent, leaf))
 
 
+def _valid_bean_path(path: object) -> bool:
+    return isinstance(path, str) and all(path.split(".")) and not any(c.isspace() or c in "()," for c in path)
+
+
 @proxy("processor.PropertyManipulator")
+@mappings({"property_name": "name"})
 class PropertyManipulator(ValueManipulator[V, R]):
     """
     `PropertyManipulator` is a reflection based ValueManipulator implementation based on the JavaBean property name
