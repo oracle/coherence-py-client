@@ -29,6 +29,7 @@ from tests.aggregate_results import aggregate_results
 from tests.aggregation_controls import aggregation_controls
 from tests.association import associated_queries, partition_queries, register_routes, routed_keys
 from tests.balanced_indexes import balanced_indexes, ownership, wait_for_balance
+from tests.bean_paths import bean_paths
 from tests.bulk_targets import bulk_targets
 from tests.cache_views import cache_views
 from tests.comparator_controls import comparator_controls, has_sorted_results
@@ -655,9 +656,8 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
         )
         assert types is not None and key_type is not None
         types.append(key_type)
-        item_type = ET.parse("tests/fixtures/pof/processor-pof-config.xml").find(".//{*}user-type")
-        assert item_type is not None
-        types.append(item_type)
+        for item_type in ET.parse("tests/fixtures/pof/processor-pof-config.xml").findall(".//{*}user-type"):
+            types.append(item_type)
         for route in ET.parse("tests/fixtures/pof/association-pof-config.xml").findall(".//{*}user-type"):
             types.append(route)
         ET.register_namespace("", "http://xmlns.oracle.com/coherence/coherence-pof-config")
@@ -750,6 +750,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(conditional_guards(session, writer, service))
                                 runner.run(nested_arithmetic(session, writer, service))
                                 runner.run(versioned_controls(session, writer, service))
+                                runner.run(bean_paths(session, storage, service))
                                 runner.run(query_close(session, service))
                                 runner.run(filtered_pages(session, writer, service, numbered_pages))
                                 runner.run(between_controls(session, service))

@@ -76,6 +76,20 @@ def _validate_proposals(node: dict[str, Any], name: str) -> None:
             raise ValueError("A versioned put-all requires non-null proposals")
 
 
+def _validate_bean(node: dict[str, Any], name: str) -> None:
+    if name in ("processor.NumberIncrementor", "processor.NumberMultiplier"):
+        manipulator = node.get("manipulator")
+        if not isinstance(manipulator, dict):
+            return
+        node = manipulator
+        name = node.get("@class", "")
+    if name in ("processor.PropertyManipulator", "util.processor.PropertyManipulator"):
+        from .processor import _valid_bean_path
+
+        if not _valid_bean_path(node.get("name")) or type(node.get("useIsPrefix", False)) is not bool:
+            raise ValueError("Invalid JavaBean property path or getter prefix")
+
+
 def validate_control(payload: bytes) -> None:
     """Validate the exact encoded document without invoking application decoders."""
     pending = [(json.loads(payload), "root", 0)]
@@ -87,6 +101,7 @@ def validate_control(payload: bytes) -> None:
             raise ValueError("JSON control limit exceeded")
         name = _alias(node, expected)
         _validate_proposals(node, name)
+        _validate_bean(node, name)
         for field in _REQUIRED.get(name, ()):
             pending.append((node.get(field), field, depth + 1))
         if name in _OPTIONAL_FILTER and node.get("filter") is not None:
