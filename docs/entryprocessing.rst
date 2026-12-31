@@ -57,6 +57,42 @@ mapped null when the filter matches.
 
     await cache.invoke(key, Processors.conditional_put(Filters.always(), None))
 
+Numeric property paths
+----------------------
+
+``Processors.increment`` and ``Processors.multiply`` treat a dotted string
+as a path. They read the nested value and update the leaf on its parent
+in one entry processor. For a JSON entry containing
+``{"child": {"n": 2}, "child.n": 8}``, the following calls change the
+nested number from 2 to 3 and then to 6. The literal key stays at 8.
+
+.. code-block:: python
+
+    current = await cache.invoke(key, Processors.increment("child.n", 1))
+    previous = await cache.invoke(key, Processors.multiply("child.n", 2, post_multiplication=True))
+    assert current == previous == 3
+
+The default result is the new number. Use ``post_increment=True`` or
+``post_multiplication=True`` for the previous number. Pass ``None`` as
+the first argument for whole-value arithmetic. With POF, supply a boxed
+operand such as ``pof.Int32(1)``.
+
+**Migrating literal names.** Older Python clients treated the entire
+dotted string as a single property. To keep that behavior, give the
+processor an explicit extractor and updater.
+
+.. code-block:: python
+
+    from coherence.extractor import CompositeUpdater, UniversalExtractor, UniversalUpdater
+
+    literal = CompositeUpdater(UniversalExtractor("child.n"), UniversalUpdater("child.n"))
+    assert await cache.invoke(key, Processors.increment(literal, 1)) == 9
+
+Empty or whitespace-only path segments fail locally. Supply entries
+whose parent objects already exist. The processor does not create
+missing parents. With a missing parent, Java can reject an increment
+or return zero for a multiplication without updating the entry.
+
 Selecting keys for a processor
 ------------------------------
 

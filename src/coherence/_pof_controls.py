@@ -268,7 +268,8 @@ def _processor(value: Any) -> wire.UserType:
 
 def _manipulator(value: Any) -> wire.UserType:
     if type(value) is CompositeUpdater:
-        if isinstance(value.extractor, ValueExtractor) and type(value.updater) is UniversalUpdater:
+        if isinstance(value.extractor, ValueExtractor) and type(value.updater) in (UniversalUpdater, CompositeUpdater):
+            # Leave both children to the same depth and value budget as the enclosing processor.
             return _record(51, value.extractor, value.updater)
     if type(value) is UniversalUpdater:
         if isinstance(value.name, str) and value.name and "(" not in value.name:
