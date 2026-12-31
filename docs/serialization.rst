@@ -282,9 +282,8 @@ the same byte, item and nesting limits.
 
 A tagged ``RawQuad`` is an opaque 16-byte payload. ``PofFrame`` can carry
 it at the root or in an indexed property. Direct typed decoding raises
-``UnsupportedType``. Python does not convert the payload to a float,
-infer classes by Java reflection or make container elements individually
-addressable through a record property path. Use POF storage for byte-exact
+``UnsupportedType``. Python does not convert the payload to a float or
+infer classes by Java reflection. Use POF storage for byte-exact
 forwarding. Conversion to Java objects requires compatible server mappings.
 
 Reference-enabled record graphs
@@ -321,14 +320,15 @@ unread evolution fields and local property edits do not accept references.
 To change a graph, decode the whole frame, update the fields and encode it
 again. This does not change server configuration.
 
-Local record edits
-~~~~~~~~~~~~~~~~~~
+Local record and sequence edits
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-Use ``property(path)`` on a validated frame to inspect one field without
-a registry. Pass a single index or a sequence of indexes as for
-``PofExtractor``. Each step selects a property of an application record
-(type ID 1000 or higher). Every parent must exist. A missing leaf returns
-``None``. An explicit null returns a frame with bytes ``15 64``.
+Use ``property(path)`` on a validated frame to inspect one slot without
+an application registry. Pass a single index or a sequence of up to 64.
+Each step selects a field of an application record (type ID 1000 or
+higher) or a zero-based element of a collection, array or sparse array.
+Every parent must exist. A missing field or sparse hole returns ``None``.
+An explicit null returns a frame with bytes ``15 64``.
 
 .. code-block:: python
 
@@ -342,13 +342,32 @@ a registry. Pass a single index or a sequence of indexes as for
     omitted = cleared.with_property(0, None)
     assert omitted.property(0) is None
 
-``with_property(path, replacement)`` inserts, replaces or removes the leaf.
-Removing a missing leaf has no effect. Supply a complete frame with the
-width required by the schema. A nested path such as ``[3, 0]`` edits
-property zero inside the record at index three. Collection elements,
-array positions and graph references are unsupported. The result preserves
-all other bytes, including versions and unknown fields, and must fit the
-combined byte, item and nesting limits.
+Use ``with_property(path, replacement)`` to change a leaf. For example,
+``[3, 0]`` selects the first element of a collection at record field 3.
+
+* Supply a complete framed value. Tagged slots retain the exact encoding
+  you choose, including compact constants and explicit nulls.
+* Dense positions allow replacement only. A sparse position must be
+  inside the declared length, including for insertion. Pass ``None`` to
+  remove a field or leave a sparse hole. Removing an absent field or
+  hole has no effect.
+* A uniform element regains its declared type on read. Supply that same
+  type when replacing it, including the numeric width or application
+  type ID. Compact constants and nulls cannot replace uniform elements.
+* A Java byte array exposes ``Octet`` slots. ``Binary`` and maps have
+  no positional indexes. A lone UTF-16 surrogate can be preserved in a
+  character array but cannot be read as a standalone ``Char``.
+
+.. code-block:: python
+
+    amounts = PofFrame(bytes.fromhex("15584202402a"))  # long[] {-1, 42}
+    assert amounts.property(1) == PofFrame(bytes.fromhex("15422a"))
+    updated = amounts.with_property(1, PofFrame(bytes.fromhex("15422b")))
+    assert updated.data.hex() == "15584202402b"
+
+The result preserves other bytes, including versions, unread fields and
+array lengths. The complete edited frame must fit the byte, item and
+nesting limits. Graph references are unsupported in these edits.
 
 These operations are local and leave the original frame unchanged. Writing
 the result with ``encoded().put`` replaces the whole value and can overwrite

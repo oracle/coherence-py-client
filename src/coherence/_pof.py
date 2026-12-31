@@ -1152,6 +1152,40 @@ def _property_path(path: int | Sequence[int]) -> tuple[int, ...]:
     return owned
 
 
+def _packed_bytes(value: int) -> bytes:
+    writer = _Writer()
+    writer.packed(value)
+    return bytes(writer.data)
+
+
+def _slot_payload(frame: bytes, tag: int | None) -> memoryview:
+    """Remove the marker and, only for uniform slots, the matching declaration."""
+    body = memoryview(frame)[len(_MARKER) :]
+    if tag is None:
+        return body
+    declaration = _packed_bytes(tag)
+    if body[: len(declaration)] != declaration:
+        raise PofError(f"Expected uniform POF type {tag}")
+    return body[len(declaration) :]
+
+
+@dataclass(frozen=True, slots=True)
+class _FrameSlot:
+    """Byte offsets into a validated frame. Only records and sparse arrays carry indexes."""
+
+    start: int
+    value: int
+    end: int
+    tag: int | None
+    indexed: bool
+
+    def framed(self, data: bytes) -> bytes | None:
+        if self.value == self.end:
+            return None
+        declaration = b"" if self.tag is None else _packed_bytes(self.tag)
+        return b"".join((_MARKER, declaration, memoryview(data)[self.value : self.end]))
+
+
 class _FrameReader(_Reader):
     """Structural reads never resolve classes or retain application objects."""
 
@@ -1164,36 +1198,65 @@ class _FrameReader(_Reader):
             return _FLOAT128, self.take(16)
         return super().read_value(tag, depth)
 
-    def locate(self, indexes: tuple[int, ...]) -> tuple[int, int, int]:
-        """Return index, value and end offsets in an already validated frame.
-
-        An omitted leaf has three equal offsets at the insertion point.
-        Stop at the selected parent header instead of reading its children twice.
-        """
+    def locate(self, indexes: tuple[int, ...]) -> _FrameSlot:
+        """Follow a path in an already validated frame without re-reading parent subtrees."""
         if not indexes:
             raise PofError("Empty property path")
+        tag: int | None = None
         for depth, wanted in enumerate(indexes):
-            self.consume(depth)
-            if self.packed() < 1000:
-                raise UnsupportedType(f"Expected an application record at depth {depth}")
-            self.packed()  # record version
-            start, found = self._seek_property(wanted, depth)
-            if not found:
-                if depth < len(indexes) - 1:
-                    raise PofError(f"Missing parent property {wanted} at depth {depth}")
-                return start, start, start
-        value = self.pos
-        self.read(len(indexes))
-        return start, value, self.pos
+            parent = self.packed() if tag is None else tag
+            tag, indexed = self._slot_header(parent, wanted, depth)
+            if indexed:
+                start, found = self._seek_index(wanted, depth, tag)
+                if not found:
+                    if depth < len(indexes) - 1:
+                        raise PofError(f"Missing parent at index {wanted} at depth {depth}")
+                    return _FrameSlot(start, start, start, tag, True)
+            else:
+                self._skip_dense(wanted, depth, tag, parent == _UNIFORM_ARRAY)
+                start = self.pos
 
-    def _seek_property(self, wanted: int, depth: int) -> tuple[int, bool]:
-        """Skip earlier siblings. The frame already has strictly increasing indexes."""
+        value = self.pos
+        self.read_value(self.packed() if tag is None else tag, len(indexes))
+        return _FrameSlot(start, value, self.pos, tag, indexed)
+
+    def _slot_header(self, parent: int, wanted: int, depth: int) -> tuple[int | None, bool]:
+        """Return the shared element tag, if any, and whether positions carry explicit indexes."""
+        if parent >= 1000:
+            self.packed()  # version, including when the application tag was shared
+            return None, True
+        if parent in (_UNIFORM_COLLECTION, _UNIFORM_ARRAY, _UNIFORM_SPARSE_ARRAY):
+            tag = self.packed()
+        elif parent in (_COLLECTION, _ARRAY, _SPARSE_ARRAY):
+            tag = None
+        else:
+            raise UnsupportedType(f"Cannot index POF type {parent} at depth {depth}")
+        length = self.packed()
+        if wanted >= length:
+            raise PofError(f"Position {wanted} outside length {length} at depth {depth}")
+        return tag, parent in (_SPARSE_ARRAY, _UNIFORM_SPARSE_ARRAY)
+
+    def _seek_index(self, wanted: int, depth: int, tag: int | None) -> tuple[int, bool]:
+        """Stop before the matching value or at the ordered insertion point."""
         while True:
             start = self.pos
             index = self.packed()
             if index == -1 or index >= wanted:
                 return start, index == wanted
-            self.read(depth + 1)
+            self.read_value(self.packed() if tag is None else tag, depth + 1)
+
+    def _skip_dense(self, count: int, depth: int, tag: int | None, array: bool) -> None:
+        if array and tag == _OCTET:
+            # byte[] is bounded by bytes, not by the item budget.
+            self.pos += count
+            return
+        for _ in range(count):
+            if array and tag == _CHAR:
+                # A sibling may be an unpaired UTF-16 unit. The selected
+                # slot must still make a valid standalone Character.
+                self._character(array=True)
+            else:
+                self.read_value(self.packed() if tag is None else tag, depth + 1)
 
     def _sparse_array(self, depth: int, kind: _ElementType | None) -> object:
         # Opaque sparse keys may contain unhashable values.
