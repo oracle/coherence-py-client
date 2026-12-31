@@ -65,7 +65,7 @@ from .event import (
     _MapEventsManagerV1,
 )
 from .extractor import Extractors, ValueExtractor
-from .filter import Filter, KeyAssociatedFilter
+from .filter import Filter, KeyAssociatedFilter, _ViewKeys
 from .local_cache import CacheStats, NearCacheOptions
 from .messages_pb2 import PageRequest
 from .near import NearReader, _CacheMutation, _ReaderGroup
@@ -1547,7 +1547,10 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     ) -> Optional[R]:
         r = self._request_factory.aggregate_request(aggregator, keys, filter)
         mode = record_mode(aggregator, self._serializer.format)
-        decode = aggregate_decoder(aggregator, self._request_factory.serializer, r.keys if keys is not None else None)
+        selected = filter.frames if isinstance(filter, _ViewKeys) else None
+        decode = aggregate_decoder(
+            aggregator, self._request_factory.serializer, r.keys if keys is not None else selected
+        )
         results = await self._client_stub.aggregate(r)
         if decode is not None:
             return cast(R, decode(results.value))

@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import math
 from bisect import bisect_left, bisect_right
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from contextvars import Context
 from copy import deepcopy
 from dataclasses import dataclass
@@ -21,6 +21,7 @@ from weakref import WeakSet
 
 from . import _pof
 from ._repair import RepairQuery, ViewCapacityError, _row_size, _value_frame, _ViewRow
+from .aggregator import EntryAggregator
 from .entry import MapEntry
 from .event import MapEvent, MapLifecycleEvent, _InternalListener, _MapEventsManager
 from .extractor import ValueExtractor
@@ -110,6 +111,7 @@ class _ViewBase(Generic[K, V]):
         self._max_pending_bytes = max_pending_bytes
         self._recovery_timeout = recovery_timeout_seconds
         self._interval = verify_interval_seconds
+        self._source_reads: set[asyncio.Task[Any]] = set()
         self._manager: _MapEventsManager[K, V] = cache._events_manager
         self._remove = self._query.remove_filter
         self._upsert = self._query.upsert_filter
@@ -263,7 +265,64 @@ class _ViewBase(Generic[K, V]):
     async def __aexit__(self, *args: object) -> None:
         await self.close()
 
+    async def _source_read(self, read: Callable[[], Awaitable[E]]) -> E:
+        from . import _TIMEOUT_CONTEXT_VAR
+
+        self._require_ready()
+        generation = self._generation
+        timeout = _TIMEOUT_CONTEXT_VAR.get(self._query._cache.session.options.request_timeout_seconds)
+        deadline = asyncio.get_running_loop().time() + timeout
+
+        async def run() -> E:
+            self._check_generation(generation, deadline)
+            return await read()
+
+        async with asyncio.timeout_at(deadline):
+            task = asyncio.create_task(run())
+            self._source_reads.add(task)
+            try:
+                result = await task
+            except asyncio.CancelledError:
+                caller = asyncio.current_task()
+                if caller is not None and not caller.cancelling():
+                    self._require_ready()
+                    self._check_generation(generation, deadline)
+                raise
+            finally:
+                self._source_reads.discard(task)
+            self._require_ready()
+            self._check_generation(generation, deadline)
+            return result
+
+    async def get_from_source(self, key: K) -> MapEntry[K, V] | None:
+        """Fetch a matching source entry. A mapped null still has a row."""
+        rows = await self.get_all_from_source((key,))
+        return rows[0] if rows else None
+
+    async def get_all_from_source(self, keys: Iterable[K]) -> tuple[MapEntry[K, V], ...]:
+        """Fetch matching entries in first-request order, coalescing serialized identities."""
+        if keys is None:
+            raise TypeError("Expected an iterable of source keys")
+        return await self._source_read(lambda: self._query.source_entries(keys, None))
+
+    async def entries_from_source(self, filter: Filter | None = None) -> tuple[MapEntry[K, V], ...]:
+        """Fetch source rows matching the frozen predicate and any additional filter."""
+        return await self._source_read(lambda: self._query.source_entries(None, filter))
+
+    async def aggregate_from_source(
+        self, aggregator: EntryAggregator[E], *, keys: Iterable[K] | None = None, filter: Filter | None = None
+    ) -> E | None:
+        """Perform one remote reduction of original values within the frozen predicate."""
+
+        async def reduce() -> E | None:
+            scope = await self._query.source_scope(keys, filter)
+            return await self._query._cache.aggregate(aggregator, filter=scope)
+
+        return await self._source_read(reduce)
+
     def _withdraw(self) -> None:
+        for task in self._source_reads:
+            task.cancel()
         for index in tuple(self._indexes):
             if self._status == ViewStatus.RECOVERING:
                 index._retire(ConnectionError("View index generation retired"))

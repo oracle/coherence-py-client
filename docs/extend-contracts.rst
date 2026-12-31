@@ -152,17 +152,14 @@ In Python, ``key_view()`` holds keys only. Use ``view()`` for local value
 reads or ``extracted_view()`` to keep a server-extracted field.
 See :doc:`view-contracts` for publication and recovery.
 
-A scoped source read can follow `Go view operations`_. Freeze the original
-predicate and intersect it with the requested keys at the server. Bypass
-near readers and leave the key view unchanged. Coalesce repeated serialized
-keys, preserve first-request order and distinguish a missing row from a
-present null. Use bounded chunks under one deadline or a single filtered
-scan if a key cannot be restricted safely. Reject unsolicited and duplicate
-rows. Discard the staged answer on failure, close or generation change.
-Different chunks can observe different source states. For a scoped aggregate
-apply the restriction in **one** server operation. Reject an unrepresentable
-restriction. Expanding the set or combining partial averages can
-change the result.
+Python's ``get_all_from_source()`` follows `Go view operations`_. It uses
+the frozen predicate, bypasses near readers and preserves first-request
+order. A missing row is distinct from a mapped null. Different chunks
+can observe different source states. A failure, close or generation
+change discards the staged answer. The ``aggregate_from_source()`` method
+applies the restriction in **one** server operation. It rejects an
+unrepresentable restriction because expanding the set or combining
+partial averages can change the result.
 
 Extend write paths check proposed entries against the view filter. A
 check on the client cannot protect a concurrent change to the stored value.
