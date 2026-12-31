@@ -155,3 +155,12 @@ With ``use_is=True`` only the final getter changes to ``isScore()``. Each
 parent must exist. Use property suffixes separated by dots without empty
 segments, whitespace, commas or parentheses. POF requires a typed numeric
 operand such as ``pof.Int32(1)``.
+
+Extraction and indexing
+-----------------------
+
+``Processors.extract()`` uses the identity extractor. An extraction step
+must retain a valid extractor even when nested in a larger chain. Missing
+steps and known controls of the wrong kind are rejected before dispatch.
+Use the same extractor or conditional index definition when adding and
+removing an index. An index comparator remains optional.
