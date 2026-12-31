@@ -8,6 +8,7 @@ import asyncio
 import logging
 from abc import ABC, abstractmethod
 from collections import deque
+from collections.abc import Iterator, MutableMapping
 from contextvars import Context
 from copy import copy
 from dataclasses import dataclass, field
@@ -26,8 +27,10 @@ from .cache_service_messages_v1_pb2 import MapEventMessage
 from .extractor import ValueExtractor
 from .filter import (
     _EVENT_SELECTORS,
+    AlwaysFilter,
     Filter,
     Filters,
+    InKeySetFilter,
     MapEventFilter,
     SemiLiteEventFilter,
     _EncodedEventFilter,
@@ -130,8 +133,8 @@ class MapEvent(Generic[K, V]):
         self._new_value_bytes: bytes = response.newValue
         self._old_value_bytes: bytes = response.oldValue
         self._expired: bool | None = response.expired if isinstance(response, MapEventMessage) else None
-        self._synthetic: bool = response.synthetic
-        self._priming: bool = response.priming
+        self._synthetic: bool = response.synthetic or bool(response.id & 8)
+        self._priming: bool = response.priming or bool(response.id & 64)
         self._transformed = response.transformationState == response.TRANSFORMED
 
     @property
@@ -253,6 +256,9 @@ class MapEvent(Generic[K, V]):
     @staticmethod
     def _from_event_id(_id: int) -> MapEventType:
         """Return the MapEventType based on the on-wire value for the event."""
+        if _id & ~0x4F:
+            raise ValueError("Invalid map event flags")
+        _id &= 7
         if _id == 1:
             return MapEventType.ENTRY_INSERTED
         elif _id == 2:
@@ -287,6 +293,8 @@ class MapListener(Generic[K, V]):
         :param priming: if True, request the current value when registering the listener
         """
         self._synchronous: bool = synchronous
+        if type(priming) is not bool or type(synchronous) is not bool:
+            raise TypeError("Listener options must be booleans")
         self._priming: bool = priming
         self._emitter = EventEmitter()
 
@@ -411,6 +419,48 @@ class _EncodedKey:
     frame: bytes
 
 
+class _ListenerOwners(MutableMapping[MapListener[K, V], bool]):
+    """Strong identities, independent of application hash/equality implementations."""
+
+    def __init__(self) -> None:
+        self._entries: dict[int, tuple[MapListener[K, V], bool]] = {}
+
+    def __getitem__(self, key: MapListener[K, V]) -> bool:
+        return self._entries[id(key)][1]
+
+    def __setitem__(self, key: MapListener[K, V], value: bool) -> None:
+        self._entries[id(key)] = key, value
+
+    def __delitem__(self, key: MapListener[K, V]) -> None:
+        del self._entries[id(key)]
+
+    def __iter__(self) -> Iterator[MapListener[K, V]]:
+        return (pair[0] for pair in self._entries.values())
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def copy(self) -> _ListenerOwners[K, V]:
+        result: _ListenerOwners[K, V] = _ListenerOwners()
+        result._entries = self._entries.copy()
+        return result
+
+
+class _KeySetListener(MapListener[K, V]):
+    def __init__(self, owner: MapListener[K, V]) -> None:
+        super().__init__(owner.synchronous, owner.priming)
+        self.owner = owner
+        self._emitter = owner._emitter
+
+
+@dataclass
+class _PrimingSet(Generic[K, V]):
+    owner: MapListener[K, V]
+    selector: InKeySetFilter[K]
+    listener: _KeySetListener[K, V]
+    frames: tuple[bytes, ...]
+
+
 @dataclass
 class _ListenerGroup(Generic[K, V]):
     """One wire registration shared by subscribers with the same key or encoded filter."""
@@ -418,10 +468,14 @@ class _ListenerGroup(Generic[K, V]):
     target: K | _EncodedKey | MapEventFilter[K, V] | _EncodedEventFilter
     filter_id: int
     key_frame: bytes | None = None
-    listeners: dict[MapListener[K, V], bool] = field(default_factory=dict)
+    listeners: _ListenerOwners[K, V] = field(default_factory=_ListenerOwners)
+    request_options: tuple[bool, bool, bool] | None = None
+    installed_options: tuple[bool, bool, bool] | None = None
 
     @property
     def options(self) -> tuple[bool, bool, bool]:
+        if self.request_options is not None:
+            return self.request_options
         return (
             all(self.listeners.values()),
             any(listener.synchronous for listener in self.listeners),
@@ -449,6 +503,9 @@ class _MapEventsManager(Generic[K, V], ABC):
         self._filter_map: dict[object, _ListenerGroup[K, V]] = {}
         self._filter_id_listener_group_map: dict[int, _ListenerGroup[K, V]] = {}
         self._changes = asyncio.Lock()
+        self._set_changes = asyncio.Lock()
+        self._sets: dict[tuple[int, int], _PrimingSet[K, V]] = {}
+        self._prime: tuple[_ListenerGroup[K, V], MapListener[K, V], list[MapEvent[K, V]]] | None = None
         self._lite_gap = False
         self._closed = False
         self._generation = 0
@@ -490,6 +547,7 @@ class _MapEventsManager(Generic[K, V], ABC):
         self._ready.clear()
         for invalidate in tuple(self._gap_handlers):
             invalidate()
+        self._prime = None
         self._callbacks.clear()
         if self._worker is not None and self._worker is not asyncio.current_task():
             self._worker.cancel()
@@ -523,6 +581,7 @@ class _MapEventsManager(Generic[K, V], ABC):
         else:
             self._disconnect()
         self._ready.set()  # wake waiters to report closure
+        self._sets.clear()
         self._key_map.clear()
         self._filter_map.clear()
         self._filter_id_listener_group_map.clear()
@@ -613,6 +672,16 @@ class _MapEventsManager(Generic[K, V], ABC):
 
     async def _deliver(self, message: MapEventResponse | MapEventMessage) -> None:
         event: MapEvent[K, V] = MapEvent(self._named_map, message, self._serializer)
+        if event.priming and self._prime is not None:
+            pending_group, _, pending = self._prime
+            if self._serializer._key_identity(event._key_bytes) == self._serializer._key_identity(
+                pending_group.key_frame or b""
+            ):
+                if len(pending) >= self._MAX_PENDING_EVENTS:
+                    self._lost()
+                    raise ConnectionError("Priming callback capacity exceeded")
+                pending.append(event)
+                return
         groups = [self._filter_id_listener_group_map.get(i) for i in dict.fromkeys(message.filterIds)]
         # A transformed payload belongs to the selected filters. Key listeners receive the original event.
         if self._key_map and message.transformationState != message.TRANSFORMED:
@@ -628,6 +697,8 @@ class _MapEventsManager(Generic[K, V], ABC):
                     and message.transformationState != message.TRANSFORMED
                 )
                 for listener in tuple(group.listeners):
+                    if isinstance(listener, _KeySetListener):
+                        listener = listener.owner
                     if id(listener) in recipients:
                         continue
                     if isinstance(listener, _InternalListener):
@@ -637,6 +708,9 @@ class _MapEventsManager(Generic[K, V], ABC):
                     elif not missing_transform:
                         recipients.add(id(listener))
                         users.append(listener)
+        self._enqueue(event, users, generation)
+
+    def _enqueue(self, event: MapEvent[K, V], users: list[MapListener[K, V]], generation: int) -> None:
         if not users or generation != self._generation:
             return
         if len(self._callbacks) >= self._MAX_PENDING_EVENTS:
@@ -732,6 +806,13 @@ class _MapEventsManager(Generic[K, V], ABC):
     async def _register_filter_listener(
         self, listener: MapListener[K, V], filter: Filter | _EncodedEventFilter | None, lite: bool = False
     ) -> None:
+        if not isinstance(listener, MapListener):
+            raise TypeError("Expected a MapListener")
+        if isinstance(filter, InKeySetFilter) and listener.priming:
+            await self._change_set(listener, filter, lite)
+            return
+        if listener.priming:
+            raise ValueError("Priming requires a key or an unconditional explicit key set")
         if isinstance(filter, _EncodedEventFilter):
             await self._change(listener, filter, lite)
             return
@@ -740,7 +821,35 @@ class _MapEventsManager(Generic[K, V], ABC):
         await self._change(listener, self._event_target(filter), lite)
 
     async def _remove_filter_listener(self, listener: MapListener[K, V], filter: Optional[Filter]) -> None:
+        if isinstance(filter, InKeySetFilter) and listener.priming:
+            await self._change_set(listener, filter, None)
+            return
         await self._change(listener, self._event_target(filter), None)
+
+    async def _change_set(self, listener: MapListener[K, V], selector: InKeySetFilter[K], lite: bool | None) -> None:
+        if lite is not None and type(selector.filter) is not AlwaysFilter:
+            raise ValueError("Priming key sets require an Always predicate")
+        if not isinstance(listener, MapListener):
+            raise TypeError("Expected a MapListener")
+        async with self._set_changes:
+            identity = id(listener), id(selector)
+            registration = self._sets.get(identity)
+            if lite is not None and registration is None:
+                if len(selector.keys) > self._MAX_PENDING_EVENTS:
+                    raise ValueError("Priming key set exceeds 1024 keys")
+                frames = tuple(self._serializer.serialize_keys(selector.keys))
+                identities = [self._serializer._key_identity(frame) for frame in frames]
+                if len(set(identities)) != len(identities) or sum(map(len, frames)) > 16 * 1024 * 1024:
+                    raise ValueError("Duplicate or oversized priming key set")
+                registration = _PrimingSet(listener, selector, _KeySetListener(listener), frames)
+                self._sets[identity] = registration
+            if registration is None:
+                return
+            async with asyncio.timeout(self._timeout()):
+                for frame in registration.frames:
+                    await self._change(registration.listener, _EncodedKey(frame), lite)
+            if lite is None:
+                self._sets.pop(identity, None)
 
     async def _discard_listener(
         self, listener: MapListener[K, V], target: MapEventFilter[K, V] | _EncodedKey | _EncodedEventFilter
@@ -782,6 +891,10 @@ class _MapEventsManager(Generic[K, V], ABC):
         target: K | _EncodedKey | MapEventFilter[K, V] | _EncodedEventFilter,
         lite: bool | None,
     ) -> None:
+        if not isinstance(listener, MapListener):
+            raise TypeError("Expected a MapListener")
+        if lite is not None and type(lite) is not bool:
+            raise TypeError("Expected a boolean lite option")
         await self._wait_ready()
         # Only a single mutation may be outstanding. Event delivery never needs this lock.
         async with self._changes:
@@ -808,13 +921,16 @@ class _MapEventsManager(Generic[K, V], ABC):
                     self._filter_id_listener_group_map[group.filter_id] = group
 
             previous = group.listeners
-            if previous.get(listener) == lite:
+            prime = lite is not None and listener.priming and not is_filter
+            if previous.get(listener) == lite and not prime:
                 return
             updated = previous.copy()
             if lite is None:
                 del updated[listener]
             else:
-                updated[listener] = lite
+                # Priming requires an initial value. Keep the physical route
+                # full until its last priming owner departs; repeats remain lite.
+                updated[listener] = lite and not listener.priming
 
             def forget() -> None:
                 groups.pop(identity, None)
@@ -830,7 +946,10 @@ class _MapEventsManager(Generic[K, V], ABC):
 
                 old_options = group.options
                 group.listeners = updated
-                if previous and group.options == old_options:
+                pending: list[MapEvent[K, V]] = []
+                if prime:
+                    self._prime = group, listener, pending
+                if previous and group.options == old_options and not prime:
                     return
                 # A full registration may be added over a lite one. The server
                 # requires removal before it will return to lite delivery.
@@ -845,13 +964,41 @@ class _MapEventsManager(Generic[K, V], ABC):
                     await self._send(group, False)
                     detached = True
                     group.listeners = updated
-                await self._send(group, True)
+                if not previous or detached:
+                    await self._send(group, True)
+                else:
+                    installed = group.installed_options or old_options
+                    desired = group.options
+                    if (installed[0] and not desired[0]) or (desired[1] and not installed[1] and not prime):
+                        upgrade = copy(group)
+                        upgrade.request_options = (installed[2], desired[1] or installed[1], False)
+                        await self._send(upgrade, True)
+                        group.installed_options = (False, upgrade.options[1], installed[2])
+                    if prime:
+                        refresh = copy(group)
+                        refresh.request_options = (True, desired[1] or installed[1], True)
+                        await self._send(refresh, True)
+                if prime and generation == self._generation:
+                    self._prime = None
+                    owner = listener.owner if isinstance(listener, _KeySetListener) else listener
+                    for event in pending:
+                        if isinstance(owner, _InternalListener):
+                            await owner._emitter.emit_async(event.type.value, event)
+                        else:
+                            self._enqueue(event, [owner], generation)
             except BaseException as error:
                 if previous:
                     group.listeners = previous
                 else:
                     # Keep the original request flags for a compensating remove.
                     forget()
+                if (
+                    prime
+                    and self._generation == generation
+                    and isinstance(error, (TimeoutError, asyncio.CancelledError))
+                ):
+                    # An untagged late prime cannot be assigned to a canceled owner.
+                    self._lost()
                 # A timed out or cancelled write can still be applied remotely.
                 # Reconcile on the same stream only, before accepting another change.
                 if self._generation == generation and (
@@ -865,6 +1012,7 @@ class _MapEventsManager(Generic[K, V], ABC):
                             self._lost()
                 raise
             finally:
+                self._prime = None
                 self._lite_gap = False
 
 
@@ -889,7 +1037,7 @@ class _MapEventsManagerV1(_MapEventsManager[K, V]):
         await self._named_map._ensure_cache()
 
     async def _send(self, group: _ListenerGroup[K, V], subscribe: bool) -> None:
-        lite, sync, priming = group.options
+        lite, sync, priming = group.options if subscribe else (group.installed_options or group.options)
         dispatcher, _, _ = self.request_factory.map_listener_request(
             subscribe,
             lite,
@@ -901,6 +1049,8 @@ class _MapEventsManagerV1(_MapEventsManager[K, V]):
         )
         # Only the completion of this proxy request confirms the change.
         await dispatcher.dispatch(self._named_map._stream_handler)
+        if subscribe:
+            group.installed_options = group.options
 
 
 class _MapEventsManagerV0(_MapEventsManager[K, V]):
@@ -985,12 +1135,12 @@ class _MapEventsManagerV0(_MapEventsManager[K, V]):
     async def _send(self, group: _ListenerGroup[K, V], subscribe: bool) -> None:
         request = self._request_factory.map_listener_request(
             subscribe,
-            group.options[0],
+            (group.options if subscribe else (group.installed_options or group.options))[0],
             key_frame=group.key_frame,
             filter=cast(Filter | _EncodedEventFilter, group.target) if group.filter_id else None,
         )
         request.filterId = group.filter_id
-        request.priming = group.options[2]
+        request.priming = (group.options if subscribe else (group.installed_options or group.options))[2]
         stream = await self._ensure_stream()
         pending = asyncio.get_running_loop().create_future()
         self._pending[request.uid] = pending
@@ -1006,6 +1156,8 @@ class _MapEventsManagerV0(_MapEventsManager[K, V]):
                 self._write_task.add_done_callback(self._write_finished)
                 await asyncio.shield(self._write_task)
                 self._validate(request, await pending)
+                if subscribe:
+                    group.installed_options = group.options
         finally:
             self._pending.pop(request.uid, None)
             if not pending.done():
