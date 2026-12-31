@@ -90,6 +90,7 @@ from .util import (
     UnaryDispatcher,
 )
 from .view import CacheView, KeyView, ProjectedView, ProposedView, WritableView
+from .write_bundle import WriteBundler
 
 _SPECIFY_EXTRACTOR: Final[str] = "A ValueExtractor must be specified"
 _SPECIFY_MAP_LISTENER: Final[str] = "A MapListener must be specified"
@@ -305,6 +306,12 @@ class NamedMap(abc.ABC, Generic[K, V]):
         if not isinstance(self, _NearCacheClient):
             raise OperationNotSupportedError("Bundled reads require a gRPC cache")
         return ReadBundler(self, self._serializer, max_size, delay_millis)
+
+    def write_bundler(self, *, max_size: int, delay_millis: int) -> WriteBundler[K, V]:
+        """Collect concurrent puts and removals in admission order without returning previous values."""
+        if not isinstance(self, _NearCacheClient):
+            raise OperationNotSupportedError("Bundled writes require a gRPC cache")
+        return WriteBundler(self, self._serializer, max_size, delay_millis)
 
     def encoded(self) -> EncodedCache[K]:
         """Access preframed values on a POF cache without changing the typed handle."""
@@ -1120,6 +1127,10 @@ class EncodedCache(Generic[K]):
         """Bundle remote reads and return the original POF value frames."""
         return ReadBundler(self._cache, self._serializer, max_size, delay_millis)
 
+    def write_bundler(self, *, max_size: int, delay_millis: int) -> WriteBundler[K, PofFrame]:
+        """Bundle writes of original POF frames or removals without prior values."""
+        return WriteBundler(self._cache, self._serializer, max_size, delay_millis)
+
     def _v1(self, cache: NamedCacheClientV1[K, Any]) -> RequestFactoryV1:
         # Use the cache ID negotiated by the most recent successful restore.
         return RequestFactoryV1(
@@ -1223,6 +1234,8 @@ class _NearCacheClient(NamedCache[K, V]):
     _released: bool
     _destroyed: bool
 
+    _default_expiry: int
+
     def _init_near_cache(self, cache_options: Optional[CacheOptions], *, legacy_v0: bool) -> None:
         near_options = cache_options.near_cache_options if cache_options is not None else None
         if legacy_v0 and near_options is not None and near_options.mode == "update":
@@ -1233,7 +1246,7 @@ class _NearCacheClient(NamedCache[K, V]):
         self._near_cache: Optional[NearCache[K, V]] = (
             NearCache(self.name, near_options, codec) if near_options is not None else None
         )
-        self._bundlers: WeakSet[ReadBundler[K, Any]] = WeakSet()
+        self._bundlers: WeakSet[ReadBundler[K, Any] | WriteBundler[K, Any]] = WeakSet()
         self._readers = _ReaderGroup()
         self._near_generation = 0
         self._near_cache_listener: Optional[MapListener[K, V]] = None

@@ -411,18 +411,26 @@ class NearCache(LocalCache[Any, Any], Generic[K, V]):
 class Mutation(Generic[K, V]):
     """Fence affected reads from dispatch through completion, even on ambiguous failure."""
 
-    def __init__(self, near: NearCache[K, V] | None, keys: Iterable[K] | None = None):
+    def __init__(
+        self,
+        near: NearCache[K, V] | None,
+        keys: Iterable[K] | None = None,
+        *,
+        identities: tuple[bytes, ...] | None = None,
+    ):
         self._near = near
         self._prior: dict[Any, Any] = {}
         self.unchanged = False
         if near is None:
             return
-        if keys is not None:
-            for key in keys:
+        # Bundlers freeze keys before admission. A later serialization of
+        # a mutable application object could fence a different identity.
+        targets = (near.identity(key) for key in keys) if keys is not None else identities
+        if targets is not None:
+            for identity in targets:
                 if len(self._prior) + len(near._writes) >= near._LIMIT:
                     self._prior.clear()
                     break
-                identity = near.identity(key)
                 self._prior[identity] = near.storage.get(identity)
         if not self._prior:
             # Empty selectors and predicates may address the entire cache.

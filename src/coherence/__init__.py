@@ -64,6 +64,8 @@ from .view import WritableView as WritableView
 from .view_changes import ViewChange as ViewChange
 from .view_changes import ViewChangeKind as ViewChangeKind
 from .view_changes import ViewSubscription as ViewSubscription
+from .write_bundle import WriteBundler as WriteBundler
+from .write_bundle import WriteOutcomeUnknown as WriteOutcomeUnknown
 
 # default logging configuration for coherence
 handler: logging.StreamHandler = logging.StreamHandler()  # type: ignore

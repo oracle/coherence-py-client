@@ -130,6 +130,66 @@ from an absent key. Use values supported by both serializers.
 Closing a bundler cancels pending reads and leaves its source handle open. Releasing
 or destroying the source cache or closing the session retires its bundlers.
 
+Bundling writes and removals
+============================
+
+Use ``cache.write_bundler()`` when concurrent callers need confirmation
+without a previous value. Each call waits for its batch to finish and
+returns ``None``. Removal also succeeds when the key was absent. Use
+ordinary ``put`` and ``remove`` when you need the previous value.
+
+.. code-block:: python
+
+    import asyncio
+
+    async def save_accounts(cache, updates, obsolete):
+        async with cache.write_bundler(max_size=64, delay_millis=2) as writes:
+            await asyncio.gather(*(writes.put(k, v) for k, v in updates))
+            await asyncio.gather(*(writes.remove(k) for k in obsolete))
+
+Each bundler dispatches one batch at a time in admission order. Other
+writers can interleave. ``max_size`` bounds the number of admitted callers
+from 1 through 1,024. Additional calls wait for capacity. Limit the number
+of outstanding tasks because callers retain their serialized arguments
+while waiting. ``delay_millis`` is a positive signed 32-bit collection window
+starting at the first admission. Capacity, a repeated serialized key, a
+change between writes and removals, or a change in expiry closes a batch.
+Each call supplying ``metadata`` runs alone. On v1 it uses its own stream.
+
+Puts use ``put_all``. Omitting ``ttl`` on a bundled put uses the handle's
+configured expiry. Explicit zero requests the service default. Only v0
+accepts positive whole milliseconds through 2,147,483,647 or -1 for no
+expiry. On v1 the client rejects all nonzero bulk TTLs, including inherited
+ones. For preframed POF values use ``cache.encoded().write_bundler(...)``
+with the same restrictions on typed full listeners as ``encoded().put_all``.
+
+Removals use a composite processor on explicit keys. The client requires
+one confirmation per key and successful stream completion. An empty set
+of live callers sends no mutation. The cache and its independent readers
+bypass affected keys while a request is outstanding.
+
+The request timeout includes admission, collection, readiness and the RPC.
+You can set ``deadline`` to an absolute event-loop time. Cancellation or
+timeout before dispatch drops that caller. After dispatch the worker keeps
+waiting for the batch even if one caller leaves. Closing the bundler stops
+the worker and fails pending calls without releasing the cache. Closing
+the session or releasing the cache also retires the worker.
+
+.. warning::
+
+   A failed batch can have partial effects. A missing or invalid confirmation
+   or a transport failure after dispatch raises ``WriteOutcomeUnknown`` and
+   retires that bundler. Queued writes fail without dispatch. A caller that
+   timed out or was cancelled may also have changed storage. The client never
+   replays or rolls back mutations. Check the backing cache before resuming.
+
+   Verify your deployed server before enabling bundling. On affected v1
+   proxies a multi-key POF put including Binary or byte-array keys to Java
+   storage can acknowledge success while writing nulls under different keys
+   (``oracle/coherence#255``). Older v0 proxies can report completion after
+   processor failure (``oracle/coherence#253``). Both fixes were verified on
+   published 27.01 build 86. See :doc:`extend-contracts` for the server issues.
+
 Near Caches
 ===========
 

@@ -43,8 +43,8 @@ provide. Neither label indicates a new Python method.
      - Observe events and projections
      - Managed ownership needs a server contract.
    * - Combine concurrent operations
-     - Read bundling and explicit bulk operations
-     - Client addition for confirmation-only writes and removes
+     - Separate read and write bundlers
+     - Bundled puts and removals confirm completion without prior values.
    * - Hold a key or run a proxy task
      - Entry processors for work confined to entries
      - Remote locks and InvocationService need separate server contracts.
@@ -200,24 +200,12 @@ Concurrent writes and removals
 ------------------------------
 
 `Java bundling`_, `C++ bundling`_ and `.NET bundling`_ can combine writes
-and discard previous values. Python's ``read_bundler()`` handles reads.
-Use ordinary ``put`` and ``remove`` when the previous value matters. A
-preliminary read can race another writer.
-
-A separate opt-in worker could follow the `Go write bundler`_ design.
-
-* Bound collection time and request size. Serialize batches in admission
-  order within one worker. A repeated wire key, different operation or
-  change in expiry starts a new batch. Isolate caller metadata. Other
-  writers can interleave.
-* Confirm a put batch with ``put_all``. For removal, use a supported
-  per-key processor with a defined absent-key result and require all
-  expected replies and terminal success. Never infer prior values.
-* Count queue time against each deadline. Drop cancelled work before
-  dispatch. After dispatch, cancellation or close can leave partial
-  effects. Fence near-cache fills through completion. Retire a failed
-  worker, fail waiting calls and reconcile before submitting more work.
-  Leave the source handle open.
+and discard previous values. Python offers two independent opt-in APIs.
+``read_bundler()`` returns a presence flag and value per caller.
+``write_bundler()`` follows the `Go write bundler`_ design. It serializes
+batches in admission order, isolates metadata and waits for a complete
+set of removal confirmations. See :doc:`caches` for deadline, expiry and
+failure semantics. Use ordinary ``put`` or ``remove`` for prior values.
 
 Python rejects nonzero v1 bulk and conditional expiry even on newer
 proxies. A version label cannot establish `bulk expiry`_ or
