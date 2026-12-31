@@ -280,6 +280,8 @@ Result and control limits
 * ``distinct`` and ``top(n)`` return lists. Distinct order is unspecified.
   ``reduce`` maps cache keys to projections and ``group_by`` maps hashable
   group keys to results, optionally filtered with a predicate on each result.
+  ``group_by_multi`` returns rows of ordered tuple labels and child results.
+  See :doc:`aggregation` for examples of compound groups and ``top_values_by``.
   Empty inputs yield empty containers. ``and_then`` produces an ordered list
   and ``priority`` keeps the wrapped result shape. For example,
   ``Aggregators.count().and_then(Aggregators.sum("balance"))`` returns

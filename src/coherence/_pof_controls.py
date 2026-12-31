@@ -27,6 +27,7 @@ from .comparator import (
 from .extractor import (
     _POF_RESULT_TYPES,
     ChainedExtractor,
+    ComparisonValueExtractor,
     CompositeUpdater,
     ConditionalExtractor,
     IdentityExtractor,
@@ -157,6 +158,8 @@ def _aggregate(value: Any) -> wire.UserType:
             raise wire.UnsupportedType("Expected a positive POF top count")
         if value.comparator is not None and not isinstance(value.comparator, Comparator):
             raise wire.UnsupportedType("Expected a POF top comparator")
+        if value.comparator is not None:
+            _validate_value_comparator(value.comparator)
         size = wire.Int32(n)
         return _record(
             252,
@@ -171,7 +174,7 @@ def _aggregate(value: Any) -> wire.UserType:
         return _record(26, _ObjectArray(value.aggregators))
     if cls is a.GroupAggregator and isinstance(value.aggregator, EntryAggregator):
         if isinstance(value.extractor, MultiExtractor):
-            raise wire.UnsupportedType("POF group keys must be hashable, not multi-extractor lists")
+            a._validate_group_label(value.extractor)
         if value.filter is not None and not isinstance(value.filter, f.Filter):
             raise wire.UnsupportedType("Invalid POF group filter")
         return _record(34, value.extractor, value.aggregator, value.filter)
@@ -367,6 +370,9 @@ def _control(value: Any, query: bool) -> wire.UserType:
         return _record(58, target, value.navigator, wire.Int64(65 + _POF_RESULT_TYPES[value.result_type]))
     if cls is PofUpdater:
         return _record(59, value.navigator)
+    if cls is ComparisonValueExtractor:
+        value._validate()
+        return _record(57, _ObjectArray(value.extractors), value.comparator)
     if cls is KeyExtractor:
         _require_materialized(value.extractor)
         return _record(53, value.extractor)

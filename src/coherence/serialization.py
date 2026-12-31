@@ -501,13 +501,25 @@ class JavaProxyPickler(jsonpickle.Pickler):
         return result
 
     def _flatten_obj(self, obj: Any) -> dict[str, str | dict[str, list[dict[str, Any]]]] | None:
-        from .aggregator import AbstractComparableAggregator, _PrimitiveAggregator
+        from .aggregator import (
+            AbstractComparableAggregator,
+            GroupAggregator,
+            TopAggregator,
+            _PrimitiveAggregator,
+            _validate_group_label,
+        )
         from .comparator import _validate_value_comparator
-        from .extractor import PofExtractor, PofUpdater
+        from .extractor import ComparisonValueExtractor, MultiExtractor, PofExtractor, PofUpdater
         from .filter import InKeySetFilter, KeyAssociatedFilter, SemiLiteEventFilter
         from .processor import ConditionalPutAll, VersionedPutAll
 
-        if isinstance(obj, AbstractComparableAggregator) and obj.comparator is not None:
+        if isinstance(obj, ComparisonValueExtractor):
+            obj._validate()
+        if isinstance(obj, GroupAggregator):
+            label = getattr(obj, "extractor", None)
+            if isinstance(label, MultiExtractor):
+                _validate_group_label(label)
+        if isinstance(obj, (AbstractComparableAggregator, TopAggregator)) and obj.comparator is not None:
             _validate_value_comparator(obj.comparator)
         if isinstance(obj, SemiLiteEventFilter):
             raise TypeError("Semi-lite events require a POF session")

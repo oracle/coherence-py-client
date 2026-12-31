@@ -13,6 +13,7 @@ from typing import Any, Callable, Iterable, Literal
 
 from . import _pof as wire
 from .aggregator import CompositeAggregator, GroupAggregator, PriorityAggregator, ReducerAggregator
+from .extractor import MultiExtractor
 from .serialization import MAGIC_BYTE, PofSerializer, Serializer, _key_number, _key_object
 
 
@@ -20,6 +21,7 @@ from .serialization import MAGIC_BYTE, PofSerializer, Serializer, _key_number, _
 class _Plan:
     kind: Literal["group", "reduce", "composite"]
     children: tuple[_Plan | None, ...] = ()
+    width: int = 0
 
 
 def _plan(agent: object, depth: int = 0) -> _Plan | None:
@@ -28,13 +30,14 @@ def _plan(agent: object, depth: int = 0) -> _Plan | None:
     if isinstance(agent, PriorityAggregator):
         return _plan(agent.aggregator, depth + 1)
     if isinstance(agent, GroupAggregator):
-        return _Plan("group", (_plan(agent.aggregator, depth + 1),))
+        label = agent.extractor
+        width = len(label.extractors) if isinstance(label, MultiExtractor) else 0
+        return _Plan("group", (_plan(agent.aggregator, depth + 1),), width)
     if isinstance(agent, ReducerAggregator):
         return _Plan("reduce")
     if isinstance(agent, CompositeAggregator):
         children = tuple(_plan(a, depth + 1) for a in agent.aggregators)
-        if any(children):
-            return _Plan("composite", children)
+        return _Plan("composite", children)
     return None
 
 
@@ -47,6 +50,12 @@ def aggregate_decoder(agent: object, codec: Serializer, keys: Iterable[bytes] | 
     if isinstance(codec, PofSerializer):
         return lambda frame: _pof_result(frame, codec, plan, expected)
     return lambda frame: _json_result(frame, codec, plan, expected)
+
+
+def _label(key: object, width: int) -> tuple[Any, ...]:
+    if not isinstance(key, list) or len(key) != width:
+        raise ValueError("Invalid compound group label")
+    return tuple(key)
 
 
 def _check_key(key: object, result: dict[Any, Any]) -> None:
@@ -92,6 +101,7 @@ def _json_result(frame: bytes, codec: Serializer, plan: _Plan, expected: frozens
             return [visit(item, child) for item, child in zip(node, shape.children, strict=True)]
         if not isinstance(node, dict) or not isinstance(node.get("entries"), list):
             raise ValueError("Expected aggregate map entries")
+        rows: list[tuple[tuple[Any, ...], Any]] = []
         result: dict[Any, Any] = OrderedDict() if node.get("@ordered") is True else {}
         seen: set[bytes] = set()
         for entry in node["entries"]:
@@ -110,9 +120,12 @@ def _json_result(frame: bytes, codec: Serializer, plan: _Plan, expected: frozens
                     raise ValueError("Non-reproducible JSON reducer key")
             else:
                 key = codec.deserialize_result(_json_frame(entry.get("key")))
-            _check_key(key, result)
-            result[key] = visit(entry.get("value"), shape.children[0] if shape.children else None)
-        return result
+            if shape.width:
+                rows.append((_label(key, shape.width), visit(entry.get("value"), shape.children[0])))
+            else:
+                _check_key(key, result)
+                result[key] = visit(entry.get("value"), shape.children[0] if shape.children else None)
+        return rows if shape.width else result
 
     return visit(root, plan)
 
@@ -134,9 +147,11 @@ def _pof_result(frame: bytes, codec: PofSerializer, plan: _Plan, expected: froze
                 raise wire.PofError("Invalid composite aggregate result")
             return [visit(child, depth + 1) for child in shape.children]
         if tag == 17:  # NullImplementation.getMap()
-            return reader.read_value(tag, depth)
+            empty = reader.read_value(tag, depth)
+            return [] if shape.width else empty
         if tag != wire._MAP:
             raise wire.PofError("Expected aggregate map")
+        rows: list[tuple[tuple[Any, ...], Any]] = []
         result: dict[Any, Any] = {}
         seen: set[bytes] = set()
         for _ in range(reader.count(2)):
@@ -146,9 +161,12 @@ def _pof_result(frame: bytes, codec: PofSerializer, plan: _Plan, expected: froze
                 raw = wire._MARKER + frame[start : reader.pos]
                 _check_identity(raw, seen, expected)
                 codec._check_received_key(key, raw, codec._encode)
-            _check_key(key, result)
-            result[key] = visit(shape.children[0] if shape.children else None, depth + 1)
-        return result
+            if shape.width:
+                rows.append((_label(key, shape.width), visit(shape.children[0], depth + 1)))
+            else:
+                _check_key(key, result)
+                result[key] = visit(shape.children[0] if shape.children else None, depth + 1)
+        return rows if shape.width else result
 
     result = visit(plan, 0)
     if reader.pos != len(frame):

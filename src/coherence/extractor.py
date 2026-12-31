@@ -14,6 +14,7 @@ from . import _pof as wire
 from .serialization import proxy
 
 if TYPE_CHECKING:
+    from .comparator import Comparator
     from .filter import Filter
 
 E = TypeVar("E")
@@ -145,6 +146,32 @@ class ChainedExtractor(AbstractCompositeExtractor[T, Any]):
             super().__init__(e)
         else:
             super().__init__(cast(Sequence[ValueExtractor[T, Any]], extractors_or_method))
+
+
+@proxy("util.extractor.ComparisonValueExtractor")
+class ComparisonValueExtractor(AbstractCompositeExtractor[Any, Any]):
+    """Compare two extractions from the same materialized value."""
+
+    def __init__(
+        self,
+        left: ExtractorExpression[Any, Any],
+        right: ExtractorExpression[Any, Any],
+        comparator: Comparator | None = None,
+    ) -> None:
+        super().__init__([Extractors.extract(x) if isinstance(x, str) else x for x in (left, right)])
+        self.comparator = comparator
+        self._validate()
+
+    def _validate(self) -> None:
+        from ._repair import _validate_value_extractor
+        from .comparator import _validate_value_comparator
+
+        if len(self.extractors) != 2:
+            raise ValueError("Comparison requires two extractors")
+        for child in self.extractors:
+            _validate_value_extractor(child, projection=True)
+        if self.comparator is not None:
+            _validate_value_comparator(self.comparator)
 
 
 @proxy("extractor.MultiExtractor")
@@ -428,6 +455,15 @@ class Extractors:
     ) -> ConditionalExtractor[T, E]:
         """Create a conditional index definition for add_index and remove_index."""
         return ConditionalExtractor(filter, extractor, forward_index)
+
+    @staticmethod
+    def compare(
+        left: ExtractorExpression[Any, Any], right: ExtractorExpression[Any, Any], comparator: Comparator | None = None
+    ) -> ComparisonValueExtractor:
+        """Subtract numeric operands using Java promotion, or compare by sign for other
+        operands or an explicit value comparator.
+        """
+        return ComparisonValueExtractor(left, right, comparator)
 
     @classmethod
     def pof(cls, path: int | Sequence[int], result_type: type[E] | None = None) -> PofExtractor[E]:

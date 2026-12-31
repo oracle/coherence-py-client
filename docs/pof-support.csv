@@ -46,6 +46,7 @@ Extractors,conditional,Yes,Yes,Add and remove the same conditional index definit
 Processors,priority,Yes,Yes,Server-side scheduling and timeouts on entry processors
 Filters,contains contains_all contains_any array_contains array_contains_all array_contains_any like regex,Wire,Wire,Typed containment and Java text patterns
 Extractors,identity extract,Wire,Wire,Identity plus parameterless universal and chained or multi-extractors
+Extractors,compare,Yes,Yes,Compare two extractions from one materialized value
 Extractors,key,Yes,Yes,Whole key or property of a materialized key
 Extractors,pof,Yes,Yes,Binary value or key path requires POF storage
 Processors,extract,Wire,Wire,Identity or supported extractor
@@ -53,6 +54,7 @@ Processors,conditional_put conditional_put_all conditional_remove,Yes,Yes,Condit
 Processors,versioned_put versioned_put_all,Yes,Yes,Requires explicitly registered Java Versionable on POF storage
 Processors,increment multiply update nop preload touch,Yes,Yes,Use explicit operand widths
 Processors,invoke_accessor invoke_mutator script,Excluded,Excluded,No arbitrary methods or scripts
+Aggregators,top_values_by group_by_multi,Yes,Yes,Comparator-ranked values and ordered tuple labels
 Aggregators,count,Wire,Wire,Integer result
 Aggregators,max min sum average distinct top group_by priority reduce,Yes,Yes,See aggregate results and precision limits
 Aggregators,long_sum long_min long_max double_sum double_average double_min double_max,Yes,Yes,POF only. Int64 or Float64 results. See Java issue 256 for historical DoubleMax behavior.
