@@ -249,7 +249,7 @@ class RepairQuery(Generic[K, V]):
         result: dict[bytes, K] = {}
         remaining = self._max_bytes
         for n, key in enumerate(keys, 1):
-            frame = self._identity(key)
+            (frame,) = self._serializer._read_keys((key,))
             if frame not in result:
                 remaining -= len(frame)
                 if remaining < 0 or len(result) >= self._max_entries:
@@ -300,6 +300,10 @@ class RepairQuery(Generic[K, V]):
             for batch in self.batches(requested.values()):
                 rows.update(await query.read(batch))
             order = requested.keys()
+        # A wildcard scan can also encounter a non-finite JSON number or
+        # an invalid Unicode scalar that a permissive decoder round-trips.
+        for frame in rows:
+            self._serializer._key_identity(frame)
         return tuple(cast(MapEntry[K, V], rows[key]) for key in order if key in rows)
 
     async def _stage(self, entry: MapEntry[K, V] | None) -> _ViewRow[K, V]:

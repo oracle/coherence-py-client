@@ -16,11 +16,13 @@ from coherence import Aggregators, Extractors, Filters, ViewCapacityError, pof, 
 from coherence.client import NamedCacheClient
 from coherence.event import MapLifecycleEvent
 from coherence.filter import _ViewKeys
+from tests.unit import test_view as full_tests
 from tests.unit import test_view_changes as change_tests
 from tests.unit.test_aggregate_results import response
 from tests.unit.test_view import Source
 
 source = change_tests.source
+json_source = full_tests.source
 pytestmark = pytest.mark.asyncio
 
 
@@ -206,3 +208,19 @@ async def test_selection_and_result_budgets_are_separate_from_view(source: Sourc
         await query
     assert await view.get("a") == "ok" and not view.metrics.pending_bytes
     await source.close_view(view)
+
+
+async def test_reject_invalid_json_keys_on_input_and_output(json_source: Source) -> None:
+    view = await json_source.ready()
+    for bad in [float("inf"), float("nan"), "\udc00"]:
+        with pytest.raises(ValueError):
+            await view.get_all_from_source(["a", bad])
+    assert len(json_source.rows.filters) == 1
+    read = asyncio.create_task(view.entries_from_source())
+    await json_source.query()
+    json_source.row(float("inf"), "unexpected")
+    json_source.rows.finish()
+    with pytest.raises(ValueError):
+        await read
+    assert view.ready
+    await json_source.close_view(view)
