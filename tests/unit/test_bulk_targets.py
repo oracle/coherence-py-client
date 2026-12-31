@@ -85,19 +85,20 @@ def test_nested_targets_keep_types_and_order() -> None:
     codec = JSONSerializer()
     a, b = Id(1), Id(1)
     b.tenant = "east"  # type: ignore[attr-defined]
-    entries = {1: True, "1": False, a: "a", b: "b", 2**70: None}
-    for agent in [
-        Processors.conditional_put_all(Filters.always(), entries),
-        Processors.versioned_put_all(entries, True, True),
+    entries: dict[Any, Any] = {1: True, "1": False, a: "a", b: "b", 2**70: None}
+    proposals: dict[Any, Any] = {k: {"@version": 1, "data": v} for k, v in entries.items()}
+    for agent, targets in [
+        (Processors.conditional_put_all(Filters.always(), entries), entries),
+        (Processors.versioned_put_all(proposals, True, True), proposals),
     ]:
         control = Processors.nop().and_then(agent)
         raw = json.loads(codec.serialize_control(control)[1:])["processors"][1]
         assert raw["entries"]["entries"] == [
-            {"key": json.loads(codec.serialize_key(k)[1:]), "value": v} for k, v in entries.items()
+            {"key": json.loads(codec.serialize_key(k)[1:]), "value": v} for k, v in targets.items()
         ]
-        if "allowInsert" in raw:
-            assert raw["allowInsert"] and raw["return"]
-        assert agent.entries is entries
+        if targets is proposals:
+            assert raw["insert"] and raw["return"] and "allowInsert" not in raw
+        assert agent.entries is targets
 
 
 @pytest.mark.asyncio

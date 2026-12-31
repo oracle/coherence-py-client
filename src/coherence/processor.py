@@ -505,7 +505,7 @@ class UpdaterProcessor(EntryProcessor[bool]):
 
 
 @proxy("processor.VersionedPut")
-@mappings({"return_current": "return"})
+@mappings({"return_current": "return", "allowInsert": "insert"})
 class VersionedPut(EntryProcessor[V]):
     """
     `VersionedPut` is an :class:`coherence.processor.EntryProcessor` that assumes that entry values are versioned (see
@@ -532,7 +532,7 @@ class VersionedPut(EntryProcessor[V]):
 
 
 @proxy("processor.VersionedPutAll")
-@mappings({"return_current": "return"})
+@mappings({"return_current": "return", "allowInsert": "insert"})
 class VersionedPutAll(EntryProcessor[V]):
     """
     `VersionedPutAll` is an :class:`coherence.processor.EntryProcessor` that assumes that entry values are versioned (

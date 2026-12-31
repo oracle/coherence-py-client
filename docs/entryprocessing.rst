@@ -122,3 +122,17 @@ against a `NamedMap`:
 * Line 51 - insert a second Hobbit into the `NamedMap`
 * Lines 57 - 58 - Increment the ages of all Hobbits in the `NamedMap` by 10.  Store the keys of the updated Hobbits
 * Line 62 - get all of the updated Hobbits to display
+
+Versioned writes
+----------------
+
+Use ``Processors.versioned_put(value, allow_insert=True)`` to allow a
+missing entry to be created. The same option applies to each proposal in
+``Processors.versioned_put_all(values, allow_insert=True)``. Earlier JSON
+clients sent the wrong field name for this option. A null result alone
+cannot confirm insertion. Read the entry to check its current version.
+
+Supply a non-null versioned value for every proposed update. Use
+``return_current=True`` to get the current value on a version mismatch.
+An empty proposal map changes no entries, but later processors in a chain
+can still run. An empty outer ``keys=set()`` selects no entries at all.
