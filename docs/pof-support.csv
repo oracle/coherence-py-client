@@ -27,8 +27,8 @@ NamedMap,write_bundler,Yes,Yes,Ordered confirmation-only puts and removals with 
 EncodedCache,write_bundler,Yes,Yes,Ordered confirmation-only framed writes and removals
 NamedMap,read_bundler,Yes,Yes,Bounded remote GetAll with typed results and explicit presence
 EncodedCache,read_bundler,Yes,Yes,Bounded remote GetAll with original POF frames and explicit presence
-NamedMap,near,Yes,Yes,Independent invalidating typed readers
-EncodedCache,near,Yes,Yes,Independent invalidating POF frame readers
+NamedMap,near,Yes,Yes,Independent typed readers with invalidation or bounded listener-free reuse
+EncodedCache,near,Yes,Yes,Independent POF frame readers with invalidation or bounded listener-free reuse
 NamedMap,cache_service_info,Yes,Yes,Live stream diagnostics and local expiry permissions
 NamedMap,near_cache_stats,Yes,Yes,POF refresh and invalidation modes
 NamedMap,clear truncate release destroy,Yes,Yes,No value result

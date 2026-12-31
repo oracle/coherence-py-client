@@ -239,7 +239,7 @@ Open a read-only reader with ``await cache.near()`` on v0 or v1. Each reader
 starts empty. Without options, it waits for an acknowledged all-entry
 subscription, invalidates on change, holds up to 1,000
 entries and expires them locally after 60 seconds. To supply your own
-limits, specify an invalidation mode and exactly one positive entry or byte
+limits, specify a mode and exactly one positive entry or byte
 limit. Set ``ttl`` in milliseconds if you also want local expiry.
 
 .. code-block:: python
@@ -267,7 +267,7 @@ The choice of factory selects typed or framed values. Keys stay typed.
        frame = await frames.get("ada")
        print(typed.stats.size, frames.stats.bytes)
 
-Both readers use the same rules for invalidation and admission as the
+Both examples use the same rules for invalidation and admission as the
 handle's invalidate mode below. Each reader owns its entries, pending
 fills and statistics. Bulk reads finish before returning a detached
 iterator. Closing the reader with ``await reader.close()`` is idempotent.
@@ -308,6 +308,54 @@ when too many registrations are pending.
 
 ``mode="auto"`` selects ``"present"`` for the lifetime of the reader.
 It does not switch strategies as the cache grows.
+
+.. _listener-free-readers:
+
+Listener-free readers
+~~~~~~~~~~~~~~~~~~~~~
+
+Use ``mode="none"`` on an independent reader only if stale hits are
+acceptable. A common use is reading immutable objects under versioned
+keys. A peer can update or remove an entry, the server can expire it,
+and the same key can be reinserted while the reader still returns the
+old value. Use direct reads when those changes must be visible.
+
+.. code-block:: python
+
+    options = NearCacheOptions(mode="none", ttl=2_000, high_units=200)
+    async with await cache.near(options) as versions:
+        value = await versions.get("report-v3")
+
+For POF frames use ``await cache.encoded().near(options)``. Choose an
+integer ``ttl`` of at least 256 milliseconds and exactly one positive
+integer limit, ``high_units`` or ``high_units_memory``. The byte limit
+counts serialized keys and values. ``CacheOptions`` rejects this mode
+on the shared handle. The default reader continues to invalidate.
+
+The age limit starts when a single or bulk read reserves a fill. It
+includes time spent awaiting the server. Hits cannot extend the deadline.
+A late response can satisfy the original caller but cannot populate the
+front. The reader checks deadlines with a monotonic clock on access.
+Expired rows can occupy space until the next operation. This limit bounds
+reuse at lookup time. It cannot guarantee the age of server data or
+freshness at delivery.
+
+The reader adds no key or filter listener. Writes through its source
+handle, including encoded writes, still fence affected reads. A reader
+opened during a write bypasses its front until the write settles.
+The source keeps its lifecycle stream. An observed truncate or connection
+gap clears entries and pending fills. Recovery starts cold. Release,
+destruction or session close retires the reader.
+
+Synthetic deletion and logical invalidation
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Python has no ``logical`` mode. All event-based modes evict on a delete,
+including a synthetic one. v0 does not report expiry. Even a synthetic
+delete with ``expired=False`` on v1 cannot establish that a cache loader
+will return the same value. Reinsertion may replace that value entirely.
+The listener-free option accepts staleness for **every** peer mutation.
+It cannot selectively suppress physical evictions.
 
 Handle configuration
 ~~~~~~~~~~~~~~~~~~~~

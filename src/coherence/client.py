@@ -238,6 +238,8 @@ class CacheOptions:
         """
         super().__init__()
         self._default_expiry: int = default_expiry if default_expiry >= 0 else -1
+        if near_cache_options is not None and near_cache_options.mode == "none":
+            raise ValueError("Listener-free mode requires an independent cache.near() or encoded().near() reader")
         self._near_cache_options = near_cache_options
 
     def __str__(self) -> str:
@@ -331,7 +333,7 @@ class NamedMap(abc.ABC, Generic[K, V]):
         return EncodedCache(self)
 
     async def near(self, options: NearCacheOptions | None = None) -> NearReader[K, V]:
-        """Open an independent invalidating reader. Present mode subscribes on each cold fill."""
+        """Open an independent reader. Invalidation is the default. Mode "none" permits stale hits."""
         if not isinstance(self, _NearCacheClient):
             raise OperationNotSupportedError("Near readers require a gRPC cache")
         reader = NearReader(self, options, self._serializer, self._get_remote, self._get_all_remote)
@@ -1154,7 +1156,7 @@ class EncodedCache(Generic[K]):
         )
 
     async def near(self, options: NearCacheOptions | None = None) -> NearReader[K, PofFrame]:
-        """Open an independent invalidating reader that owns POF value frames."""
+        """Open an independent reader that owns POF value frames. Invalidation is the default."""
         reader = NearReader(
             self._cache, options, self._serializer, self._get_remote, self._get_all_remote, encoded=True
         )

@@ -111,3 +111,98 @@ async def near_readers(session: Session, writer: Session, service: str) -> None:
         await replacement.release()
         assert fresh.closed and fresh.stats.bytes == 0
     print(f"verified near readers on v{session._protocol_version} {session.format} to {service}")
+
+
+async def listener_free(session: Session, writer: Session, service: str) -> None:
+    """Retain lifecycle coverage without key or all-entry registrations."""
+    name = f"{service}-{uuid4().hex}"
+    cache: Any = await session.get_cache(name)
+    peer = await writer.get_cache(name)
+    manager = cache._events_manager
+    truncated, destroyed = asyncio.Event(), asyncio.Event()
+    cache.on(MapLifecycleEvent.TRUNCATED, lambda _: truncated.set())
+    cache.on(MapLifecycleEvent.DESTROYED, lambda _: destroyed.set())
+
+    def frame(s: str) -> PofFrame:
+        return PofFrame(session._serializer.serialize(s))
+
+    async with asyncio.timeout(30):
+        await peer.put("key", "initial")
+        await peer.put("null", None)
+        options = NearCacheOptions(mode="none", ttl=30000, high_units_memory=1024)
+        reader = await cache.near(options)
+        raw = await cache.encoded().near(options) if session.format == "pof" else None
+        assert {e.key: e.value async for e in await reader.get_all({"key", "null", "absent"})} == {
+            "key": "initial",
+            "null": None,
+        }
+        assert reader.stats.size == 1
+        if raw:
+            assert await raw.get("key") == frame("initial")
+            assert await raw.get("null") == PofFrame(bytes.fromhex("1564"))
+        assert not manager._filter_map and not manager._key_map
+        await peer.put("key", "remote")
+        assert await cache.get("key") == "remote"
+        assert await reader.get("key") == "initial"
+        if raw:
+            assert await raw.get("key") == frame("initial")
+            await cache.encoded().put("key", frame("local"))
+            assert await raw.get("key") == frame("local")
+        else:
+            await cache.put("key", "local")
+        assert await reader.get("key") == "local"
+        await cache.remove("key")
+        assert await reader.get("key") is None
+        if raw:
+            assert await raw.get("key") is None
+        await peer.put("key", "before")
+        short = NearCacheOptions(mode="none", ttl=256, high_units=1)
+        async with await cache.near(short) as bounded:
+            frames = await cache.encoded().near(short) if raw else None
+            assert await bounded.get("key") == "before"
+            if frames:
+                assert await frames.get("key") == frame("before")
+            await peer.put("key", "after")
+            await asyncio.sleep(0.26)
+            # A slow first response can already miss the admission window.
+            assert await bounded.get("key") == "after" and bounded.stats.hits == 0
+            if frames:
+                assert await frames.get("key") == frame("after") and frames.stats.hits == 0
+                await frames.close()
+        assert await reader.get("key") == "after"
+        if raw:
+            assert await raw.get("key") == frame("after")
+        # Lose the lifecycle stream with no subscriptions on the handle.
+        assert not manager._filter_map and not manager._key_map
+        held, resume = asyncio.Event(), asyncio.Event()
+        restore = manager._restore_transport
+
+        async def pause() -> None:
+            held.set()
+            await resume.wait()
+            await restore()
+
+        with patch.object(manager, "_restore_transport", pause):
+            stream = cache._stream_handler._stream if session._protocol_version else manager._event_stream
+            stream.cancel()
+            await held.wait()
+            assert reader.stats.size == 0 and (not raw or raw.stats.size == 0)
+            await peer.put("key", "during")
+            resume.set()
+            await manager._wait_ready()
+        assert await reader.get("key") == "during"
+        if raw:
+            assert await raw.get("key") == frame("during")
+        await peer.truncate()
+        await truncated.wait()
+        assert reader.stats.bytes == 0 and (not raw or raw.stats.bytes == 0)
+        await peer.put("key", "reborn")
+        assert await reader.get("key") == "reborn"
+        assert not manager._filter_map and not manager._key_map
+        await peer.destroy()
+        await destroyed.wait()
+        assert reader.closed and (not raw or raw.closed)
+        assert reader.stats.size == 0
+        print(f"verified listener-free on v{session._protocol_version} {session.format} to {service}")
+        if raw:
+            print(f"verified listener-free on v{session._protocol_version} encoded to {service}")

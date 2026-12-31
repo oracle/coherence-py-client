@@ -8,7 +8,7 @@ import asyncio
 from typing import Any
 from uuid import uuid4
 
-from coherence import Session, pof
+from coherence import NearCacheOptions, Session, pof
 from coherence.event import MapEvent, MapListener
 from tests.near_invalidation import front
 
@@ -71,12 +71,23 @@ async def _deletions(session: Session, writer: Session, service: str, key_only: 
     try:
         lite, full = listener("lite"), listener("full")
         await cache.add_map_listener(lite, target, lite=True)
-        await peer.put("k", number(12), ttl=1000)
-        await expect("insert")
-        await expect("delete", expiry=True)
-        assert not await peer.contains_key("k")
-        await peer.put("k", number(13))
-        await expect("insert")
+        # A real expiry is synthetic. Invalidating fronts must forget
+        # the mapping. An explicitly listener-free reader may still hit it.
+        async with await cache.near(NearCacheOptions(mode="none", high_units=1, ttl=30000)) as stale:
+            await peer.put("k", number(12), ttl=1000)
+            await expect("insert")
+            if not key_only:
+                assert await cache.get("k") == number(12)
+            assert await stale.get("k") == number(12)
+            await expect("delete", expiry=True)
+            assert not await peer.contains_key("k")
+            if not key_only:
+                assert cache.near_cache_stats.size == 0
+            assert await stale.get("k") == number(12)
+            await peer.put("k", number(13))
+            await expect("insert")
+            assert await stale.get("k") == number(12)
+            assert stale.stats.hits == 2
         if not key_only:
             assert await cache.get("k") == number(13)
             assert cache.near_cache_stats.size == 1
