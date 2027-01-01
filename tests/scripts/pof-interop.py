@@ -18,7 +18,7 @@ from unittest.mock import patch
 from uuid import uuid4
 from xml.etree import ElementTree as ET
 
-from coherence import Aggregators, Extractors, Filters, Options, Processors, Session
+from coherence import Aggregators, Extractors, Filters, Options, Processors, ReadResult, Session, Transport
 from coherence import _pof as pof
 from coherence.comparator import SafeComparator
 from coherence.event import MapEvent, MapListener
@@ -240,6 +240,12 @@ async def exchange(session: Session, storage: Any, proxy_member: Any) -> None:
     assert await cache.put("null", None) is None
     assert await cache.contains_key("null")
     assert await cache.get_or_default("null", "missing") is None
+    assert session.transport is Transport.GRPC
+    assert session.capabilities.grpc_cache_version == session._protocol_version
+    assert session.capabilities.supports("lookup")
+    assert await cache.lookup("null") == ReadResult(True, None)
+    assert await cache.lookup("missing") == ReadResult(False, None)
+    print(f"verified gRPC lookup presence and capabilities on v{session._protocol_version}")
     print(f"verified typed Java/Python exchange, conditions, partial bulk and pages on v{session._protocol_version}")
 
 

@@ -240,8 +240,8 @@ Result and control limits
 -------------------------
 
 * Reads and previous-value results use the selected serializer. Typed null
-  and a miss can both produce ``None``. Use ``get_or_default`` with a unique
-  default to distinguish them on a read. A miss is absent from bulk results.
+  and a miss can both produce ``None``. Use ``lookup`` for a ``ReadResult``
+  with separate presence and value. A miss is absent from bulk results.
   Entries and bulk processor results carry a key and value in ``MapEntry``.
   Query keys and values produce individual items. Use ``by_page=True`` for
   unfiltered traversal. A filter or comparator selects a query stream.

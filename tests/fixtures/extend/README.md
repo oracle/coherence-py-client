@@ -11,8 +11,10 @@ checks whether an older Python application can update a newer Java value
 through a native Extend connection. The proof lives in
 [`_extend.py`](../../../src/coherence/_extend.py) and
 [`_extend_wire.py`](../../../src/coherence/_extend_wire.py).
-The public client still uses gRPC. No sidecar or gRPC proxy participates
-in this test.
+[Python #575](https://github.com/oracle/coherence-py-client/issues/575)
+also exercises the [public session API](../../../docs/sessions.rst#selecting-the-session-transport)
+through the same native connection code. gRPC remains the default.
+The test uses a direct TCP connection to the Java proxy.
 
 ## Reproduce from the repository root
 
@@ -41,7 +43,7 @@ writes. Java instruments the classes with PortableTypeGenerator, starts
 one storage member with a TCP proxy and seeds a parcel under a composite
 key (10001, tenant `shipment`, long ID 9000000001).
 
-Python connects twice. Both connections use Messaging 3, CacheService 1
+Python opens two connections for each of the internal and public exchanges. Both connections use Messaging 3, CacheService 1
 and NamedCache 10. Channel zero may reply with its pre-negotiation factory
 version 4. After ensuring the cache, the client accepts its returned channel
 on the same connection. Control messages use indexed POF properties. Each
@@ -54,7 +56,10 @@ application key and value is a Java Binary containing a complete POF frame.
   The generated Java object carries data version 5 at all three levels.
   Java checks the edits and the preserved department, intermediate Tracked
   8102 data and nested Destination 8104 with the city Zürich.
-* Put (5) and Remove (6) use default expiry and request no previous value.
+* Put (5) and Remove (6) request the previous value in properties 4 and 2
+  respectively. Put omits expiry. The public exchange checks previous values,
+  including a null, and uses the returned parcel to restore the first edit
+  through the other session before Java verifies the final contents.
   Release sends a one-way channel close and retires aliases for that session.
   Reacquiring the cache leaves its contents intact. Releasing the old handle
   again cannot affect the new handle. The second connection remains usable
@@ -73,6 +78,5 @@ replays a mutation.
 
 Use only an isolated cache on IPv4 loopback. There is no handling for
 unsolicited events, remote destroy, associated or decorated keys, discovery,
-redirects, TLS, authentication or reconnect. Public selection, richer cache
-operations and separate messaging profiles are tracked under
+redirects, TLS, authentication or reconnect. Richer cache operations and separate messaging profiles are tracked under
 [epic #573](https://github.com/oracle/coherence-py-client/issues/573).

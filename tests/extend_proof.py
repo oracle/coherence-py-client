@@ -2,7 +2,7 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Explicit live test for the internal native Extend proof. See tests/fixtures/extend/README.md."""
+"""Explicit live test for the native Extend cache profile. See tests/fixtures/extend/README.md."""
 
 import asyncio
 import hashlib
@@ -12,9 +12,11 @@ import subprocess
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 
+import coherence
 from coherence import pof
 from coherence._extend import Session
 from coherence.pof import PortableField
@@ -102,6 +104,64 @@ async def exchange(port: int) -> None:
         await other.put("written", "survived")
 
 
+async def public_exchange(port: int) -> None:
+    options = coherence.Options(
+        transport=coherence.Transport.EXTEND,
+        extend=coherence.ExtendOptions(port=port, plaintext=True),
+        ser_format="pof",
+        pof_context=old_model(),
+    )
+    async with AsyncExitStack() as stack:
+        first = await coherence.Session.create(options)
+        stack.push_async_callback(first.close)
+        second = await coherence.Session.create(options)
+        stack.push_async_callback(second.close)
+        cache: coherence.NamedCache[Any, Any] = await first.get_cache("parcels")
+        alias: coherence.NamedMap[Any, Any] = await first.get_map("parcels")
+        other: coherence.NamedCache[Any, Any] = await second.get_cache("parcels")
+        assert alias is cache and other is not cache
+        assert first.capabilities == coherence.SessionCapabilities(
+            coherence.Transport.EXTEND,
+            frozenset({"get", "lookup", "get_or_default", "contains_key", "put", "remove", "release"}),
+            extend_messaging_version=3,
+            extend_cache_service_version=1,
+            extend_named_cache_version=10,
+        )
+        assert await alias.lookup("missing") == coherence.ReadResult(False, None)
+        assert await cache.lookup("python-null") == coherence.ReadResult(True, None)
+        assert await other.lookup("zero") == coherence.ReadResult(True, pof.Int32(0))
+        assert await alias.get_or_default("python-null", "absent") is None
+        assert await other.get_or_default("missing", "absent") == "absent"
+        assert not await cache.contains_key("missing") and await cache.contains_key("python-null")
+
+        assert await cache.put("scratch", "first") is None
+        assert await other.put("scratch", None, ttl=0) == "first"
+        assert await cache.lookup("scratch") == coherence.ReadResult(True, None)
+        assert await cache.put("scratch", "last") is None
+        assert await other.remove("scratch") == "last"
+        assert await alias.remove("scratch") is None
+        with pytest.raises(coherence.OperationNotSupportedError):
+            await alias.destroy()
+        assert cache.active
+
+        key = Key("shipment", 9000000001)
+        original: Parcel = await cache.get(key)
+        assert original == Parcel(key.number, "updated", True, 29)
+        changed = original.with_changes(weight=31)
+        previous: Parcel = await cache.put(key, changed)
+        assert previous == original and previous.data_version_for(8102) == 5
+        await alias.release()
+        assert cache.released and not cache.destroyed
+        fresh: coherence.NamedCache[Any, Any] = await first.get_cache("parcels")
+        await cache.release()
+        assert fresh is not cache and await fresh.get(key) == changed
+        await first.close()
+        assert fresh.released and other.active
+        assert await other.put(key, previous) == changed
+        assert await other.get("written") == "survived"
+    print("Verified public Extend sessions, previous values, null presence and reacquisition")
+
+
 def free_port(exclude: int = 0) -> int:
     for _ in range(10):
         with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
@@ -155,6 +215,7 @@ async def test_java_extend(tmp_path: Path) -> None:
         async with asyncio.timeout(90):
             assert peer.stdout and (await peer.stdout.readline()).strip() == b"READY"
             await exchange(proxy)
+            await public_exchange(proxy)
             out, _ = await peer.communicate(b"updated\n")
             assert peer.returncode == 0 and out.strip() == b"VERIFIED"
     finally:

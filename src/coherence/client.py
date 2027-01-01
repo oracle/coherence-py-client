@@ -7,6 +7,7 @@ from __future__ import annotations
 import abc
 import asyncio
 import logging
+import math
 import os
 import sys
 import textwrap
@@ -51,7 +52,7 @@ from ._pof_query import decode_record, record_mode
 from ._processor_result import processor_decoder
 from ._query_keys import query_keys
 from .aggregator import AverageAggregator, EntryAggregator, PriorityAggregator, SumAggregator
-from .bundle import ReadBundler
+from .bundle import ReadBundler, ReadResult
 from .cache_service_messages_v1_pb2 import MapEventMessage, NamedCacheResponse, ResponseType
 from .comparator import Comparator
 from .continuous import ContinuousAggregation
@@ -84,6 +85,7 @@ from .queue import NamedDeque, NamedQueue, _Queues
 from .serialization import Serializer, SerializerRegistry, _BulkKeys, _FrameSerializer
 from .services_pb2_grpc import NamedCacheServiceStub
 from .topic import NamedTopic, _Topics
+from .transport import ExtendOptions, SessionCapabilities, Transport, _grpc_capabilities
 from .util import (
     Dispatcher,
     PagingDispatcher,
@@ -814,6 +816,12 @@ class NamedMap(abc.ABC, Generic[K, V]):
 
         """
 
+    async def lookup(self, key: K) -> ReadResult[V]:
+        """Read presence and value in one operation. A stored null is present."""
+        missing = cast(V, object())
+        value = await self.get_or_default(key, missing)
+        return ReadResult(value is not missing, None if value is missing else value)
+
     @abc.abstractmethod
     async def get_or_default(self, key: K, default_value: Optional[V] = None) -> Optional[V]:
         """
@@ -1487,6 +1495,13 @@ class _NearCacheClient(NamedCache[K, V]):
 
     @abc.abstractmethod
     async def _contains_remote(self, key: K) -> bool: ...
+
+    async def lookup(self, key: K) -> ReadResult[V]:
+        """Read from the service even when a legacy near cache conflates null with absence."""
+        await _wait_for_cache(self)
+        missing = cast(V, object())
+        value = await self._get_remote(key, missing)
+        return ReadResult(value is not missing, None if value is missing else value)
 
     async def get(self, key: K) -> Optional[V]:
         return await self.get_or_default(key)
@@ -2455,6 +2470,9 @@ class Options:
         tls_options: Optional[TlsOptions] = None,
         pof_context: Optional[PofContext] = None,
         verified_v1_expiry: Sequence[VerifiedV1Expiry] | None = None,
+        *,
+        transport: Transport = Transport.GRPC,
+        extend: ExtendOptions | None = None,
     ) -> None:
         """
         Construct a new :func:`coherence.client.Options`
@@ -2485,16 +2503,37 @@ class Options:
             takes a snapshot when created.
         :param verified_v1_expiry: Explicitly qualified live proxy UUIDs and operations.
             Omit to reject nonzero v1 bulk and conditional expiry.
+        :param transport: Session provider. Defaults to gRPC.
+        :param extend: Required only with Transport.EXTEND and explicit POF serialization.
         """
-        self._address = os.getenv(Options.ENV_SERVER_ADDRESS, address)
-
+        if not isinstance(transport, Transport):
+            raise TypeError("Expected a Transport")
+        self._transport = transport
+        self._extend = extend
         self._request_timeout_seconds = Options._get_float_from_env(
             Options.ENV_REQUEST_TIMEOUT, request_timeout_seconds
         )
-        self._ready_timeout_seconds = Options._get_float_from_env(Options.ENV_READY_TIMEOUT, ready_timeout_seconds)
-        self._session_disconnect_timeout_seconds = Options._get_float_from_env(
-            Options.ENV_SESSION_DISCONNECT_TIMEOUT, session_disconnect_seconds
-        )
+        if transport is Transport.EXTEND:
+            if (
+                address != self.DEFAULT_ADDRESS
+                or channel_options is not None
+                or tls_options is not None
+                or verified_v1_expiry is not None
+                or ready_timeout_seconds != self.DEFAULT_READY_TIMEOUT
+                or session_disconnect_seconds != self.DEFAULT_SESSION_DISCONNECT_TIMEOUT
+            ):
+                raise ValueError("Cannot combine gRPC options with Extend")
+            self._address = self._extend_address(extend, ser_format, pof_context, scope)
+            self._ready_timeout_seconds = 0.0
+            self._session_disconnect_timeout_seconds = 0.0
+        else:
+            if extend is not None:
+                raise ValueError("ExtendOptions requires Transport.EXTEND")
+            self._address = os.getenv(Options.ENV_SERVER_ADDRESS, address)
+            self._ready_timeout_seconds = Options._get_float_from_env(Options.ENV_READY_TIMEOUT, ready_timeout_seconds)
+            self._session_disconnect_timeout_seconds = Options._get_float_from_env(
+                Options.ENV_SESSION_DISCONNECT_TIMEOUT, session_disconnect_seconds
+            )
 
         self._scope = scope
         self._ser_format = ser_format
@@ -2506,6 +2545,31 @@ class Options:
 
         if tls_options is not None:
             self._tls_options = tls_options
+
+    def _extend_address(
+        self, extend: ExtendOptions | None, ser_format: str, pof_context: PofContext | None, scope: str
+    ) -> str:
+        if not isinstance(extend, ExtendOptions) or ser_format != "pof":
+            raise ValueError("Extend requires ExtendOptions and ser_format='pof'")
+        if pof_context is not None and not isinstance(pof_context, PofContext):
+            raise ValueError("Extend requires a PofContext for portable registrations")
+        if scope != self.DEFAULT_SCOPE:
+            raise OperationNotSupportedError("Extend supports only the default scope")
+        if (
+            type(self._request_timeout_seconds) not in (float, int)
+            or not math.isfinite(self._request_timeout_seconds)
+            or self._request_timeout_seconds <= 0
+        ):
+            raise ValueError("Expected a finite positive Extend request timeout")
+        return f"127.0.0.1:{extend.port}"
+
+    @property
+    def transport(self) -> Transport:
+        return self._transport
+
+    @property
+    def extend(self) -> ExtendOptions | None:
+        return self._extend
 
     async def _resolve_ns_address(self) -> None:
         if self.address.startswith("coherence:///"):
@@ -2531,6 +2595,8 @@ class Options:
 
         :param tls_options: the TLS-specific configuration options.
         """
+        if self.transport is Transport.EXTEND:
+            raise ValueError("Cannot set gRPC TLS options on Extend")
         self._tls_options = tls_options
 
     @property
@@ -2615,6 +2681,8 @@ class Options:
 
         :param channel_options: the `gRPC` `ChannelOptions`.
         """
+        if self.transport is Transport.EXTEND:
+            raise ValueError("Cannot set gRPC channel options on Extend")
         self._channel_options = channel_options
 
     @staticmethod
@@ -2694,12 +2762,7 @@ class Session:
 
     """
 
-    def __init__(self, session_options: Optional[Options] = None):
-        """
-        Construct a new `Session` based on the provided :func:`coherence.client.Options`
-
-        :param session_options: the provided :func:`coherence.client.Options`
-        """
+    def _init_session(self, options: Options, serializer: Serializer) -> None:
         self._closed: bool = False
         self._session_id: str = str(uuid.uuid4())
         self._ready: bool = False
@@ -2707,17 +2770,26 @@ class Session:
         self._ready_event = asyncio.Event()
         self._caches: dict[str, NamedCache[Any, Any]] = dict()
         self._lock: asyncio.Lock = asyncio.Lock()
-        if session_options is not None:
-            self._session_options = session_options
-        else:
-            self._session_options = Options()
-
-        self._serializer = SerializerRegistry.serializer(
-            self._session_options.format, self._session_options.pof_context
-        )
+        self._session_options = options
+        # Older gRPC option objects predate explicit provider selection.
+        self._transport: Transport = getattr(options, "transport", Transport.GRPC)
+        self._serializer = serializer
+        self._emitter: EventEmitter = EventEmitter()
+        self._close_lock = asyncio.Lock()
         self._scope = self._session_options.scope
         self._ready_timeout_seconds: float = self._session_options.ready_timeout_seconds
         self._ready_enabled: bool = self._ready_timeout_seconds > 0
+
+    def __init__(self, session_options: Optional[Options] = None):
+        """
+        Construct a new `Session` based on the provided :func:`coherence.client.Options`
+
+        :param session_options: the provided :func:`coherence.client.Options`
+        """
+        selected = session_options if session_options is not None else Options()
+        if getattr(selected, "transport", Transport.GRPC) is not Transport.GRPC:
+            raise ValueError("Use await Session.create(options) to negotiate Extend")
+        self._init_session(selected, SerializerRegistry.serializer(selected.format, selected.pof_context))
 
         interceptors = [
             _InterceptorUnaryUnary(self),
@@ -2762,9 +2834,7 @@ class Session:
         self._queues = _Queues(self)
         self._topics = _Topics(self)
 
-        self._emitter: EventEmitter = EventEmitter()
         self._state_change: Task[None] | None = None
-        self._close_lock = asyncio.Lock()
         self._watch_task = asyncio.create_task(watch_channel_state(self))
         self._channel.get_state(True)  # trigger connect
 
@@ -2772,6 +2842,12 @@ class Session:
     async def create(session_options: Optional[Options] = None) -> Session:
         if session_options is None:
             session_options = Options()
+        if getattr(session_options, "transport", Transport.GRPC) is Transport.EXTEND:
+            if not isinstance(session_options, Options):
+                raise TypeError("Extend requires explicit Options")
+            from ._extend_client import ExtendSession
+
+            return await ExtendSession.open(session_options)
         await session_options._resolve_ns_address()
         session: Session = Session(session_options)
         await session._set_ready(False)
@@ -2819,6 +2895,16 @@ class Session:
             return
 
         self._emitter.on(str(event.value), callback)
+
+    @property
+    def transport(self) -> Transport:
+        """The provider chosen at session creation. It never changes on failure."""
+        return self._transport
+
+    @property
+    def capabilities(self) -> SessionCapabilities:
+        """Adapter support and negotiated versions. Inspect readiness separately."""
+        return _grpc_capabilities(self._protocol_version, self.format == "pof", self.closed)
 
     @property
     def channel(self) -> grpc.aio.Channel:
@@ -3730,6 +3816,6 @@ class StreamHandler:
 
 
 class OperationNotSupportedError(Exception):
-    """Exception raised when the requested operation is not supported by the server."""
+    """The selected transport or server does not support the requested operation."""
 
     pass
