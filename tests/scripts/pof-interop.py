@@ -44,6 +44,7 @@ from tests.control_roles import control_roles
 from tests.empty_selection import empty_selection
 from tests.encoded_near import encoded_near
 from tests.event_metadata import event_metadata
+from tests.event_origins import event_origins
 from tests.event_projection import event_projection
 from tests.extend_controls import extend_controls
 from tests.extracted_views import extracted_views
@@ -709,6 +710,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(empty_selection(session, service))
                                 runner.run(aggregate_results(session, service))
                                 runner.run(aggregate_final(session, service))
+                                runner.run(event_origins(session, observer, service))
                                 runner.run(numeric_aggregates(session, service, old_max))
                                 runner.run(decimal_aggregates(session, service))
                                 runner.run(comparator_extrema(session, service))

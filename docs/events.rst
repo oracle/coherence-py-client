@@ -60,6 +60,10 @@ The extractor can also select a property or a chain on a materialized value.
 ``Filters.cache_event`` accepts an optional value predicate and defaults to
 ``EventOrigin.BOTH``. A synthetic delete can indicate eviction or expiry.
 Use the event metadata below to distinguish these where supported.
+Final JSON origin masks must contain the integer value for natural,
+synthetic, or both events (1, 2, or 3). Invalid masks are rejected before
+listener registration, including masks supplied by application encoders.
+These selection bits are separate from incoming event-ID flags.
 
 With a POF session, register ``Filters.semi_lite(MapEventFilter.UPDATED)``
 as a full listener (the default). The server sends the new value and
