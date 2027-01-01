@@ -1,0 +1,78 @@
+<!--
+Copyright (c) 2027 Oracle and/or its affiliates.
+Licensed under the Universal Permissive License v 1.0 as shown at
+https://oss.oracle.com/licenses/upl.
+-->
+
+# Native asyncio Extend cache proof
+
+[Python #574](https://github.com/oracle/coherence-py-client/issues/574)
+checks whether an older Python application can update a newer Java value
+through a native Extend connection. The proof lives in
+[`_extend.py`](../../../src/coherence/_extend.py) and
+[`_extend_wire.py`](../../../src/coherence/_extend_wire.py).
+The public client still uses gRPC. No sidecar or gRPC proxy participates
+in this test.
+
+## Reproduce from the repository root
+
+Use the project’s Poetry environment and JDK 21 on PATH. The live test
+verifies the SHA-256 of the Maven Central
+`com.oracle.coherence.ce:coherence:26.10` core JAR before compiling or
+running the peer. It uses a temporary class directory and two local ports.
+
+```sh
+poetry install
+poetry run python -m pytest -q tests/unit/test_extend.py
+export EXTEND_COHERENCE_JAR="$HOME/.m2/repository/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar"
+poetry run python -m pytest -q -s tests/extend_proof.py
+```
+
+The first test suite uses recorded and scripted replies and requires no
+Java member. The [live test](../../extend_proof.py) runs in the CE 26.10
+CI jobs with the original 26.10 core pinned independently of later patches.
+
+## What the live test proves
+
+The [Go proof](https://github.com/oracle/coherence-go-client/tree/88b1e9fbf9c0253f89db0c7ad96d08bdc6838313/coherence/internal/extend/testdata)
+supplies the four portable classes and two XML resources used here.
+[Peer.java](Peer.java) adapts its Java storage observer to check Python
+writes. Java instruments the classes with PortableTypeGenerator, starts
+one storage member with a TCP proxy and seeds a parcel under a composite
+key (10001, tenant `shipment`, long ID 9000000001).
+
+Python connects twice. Both connections use Messaging 3, CacheService 1
+and NamedCache 10. Channel zero may reply with its pre-negotiation factory
+version 4. After ensuring the cache, the client accepts its returned channel
+on the same connection. Control messages use indexed POF properties. Each
+application key and value is a Java Binary containing a complete POF frame.
+
+* A singleton GetAll (21) checks the returned key bytes and distinguishes
+  an empty map from a row holding POF null or integer zero in one operation.
+* Python knows Asset 8101 v1 and Parcel 8103 v2. It checks a byte-exact
+  round trip before changing the name and weight with `with_changes`.
+  The generated Java object carries data version 5 at all three levels.
+  Java checks the edits and the preserved department, intermediate Tracked
+  8102 data and nested Destination 8104 with the city Zürich.
+* Put (5) and Remove (6) use default expiry and request no previous value.
+  Release sends a one-way channel close and retires aliases for that session.
+  Reacquiring the cache leaves its contents intact. Releasing the old handle
+  again cannot affect the new handle. The second connection remains usable
+  after the first closes. Java reads back the final state and exits cleanly.
+
+## Bounds and failures
+
+Each connection admits one operation at a time. Frames are bounded to
+16 MiB. Admission and the exchanges for an operation share a ten-second
+budget. A cancelled waiter sends nothing. After dispatch, a failed exchange
+retires the connection. A lost or invalid confirmation raises
+`UncertainWrite` for mutations. Cancellation after dispatch preserves
+`asyncio.CancelledError` with `UncertainWrite` as its cause. Neither
+cancellation nor local completion guarantees rollback. The proof never
+replays a mutation.
+
+Use only an isolated cache on IPv4 loopback. There is no handling for
+unsolicited events, remote destroy, associated or decorated keys, discovery,
+redirects, TLS, authentication or reconnect. Public selection, richer cache
+operations and separate messaging profiles are tracked under
+[epic #573](https://github.com/oracle/coherence-py-client/issues/573).

@@ -101,6 +101,17 @@ jobs:
             fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
+      - name: Prove native Extend POF cache access on stock CE 26.10
+        if: matrix.coherence.line == '26.10'
+        timeout-minutes: 5
+        env:
+          EXTEND_COHERENCE_JAR: ${{ runner.temp }}/coherence-26.10.jar
+        run: |
+          curl --fail --silent --show-error --retry 3 --max-time 60 \
+            https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar \
+            --output "$EXTEND_COHERENCE_JAR"
+          poetry run python -m pytest -q -s tests/extend_proof.py
+
       - name: Configure Validation
         if: matrix.python-version == '3.13.x'
         run: poetry install --with validation
