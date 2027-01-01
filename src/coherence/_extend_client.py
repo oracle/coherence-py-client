@@ -235,30 +235,33 @@ class ExtendSession(Session):
             op.expiry(cache_options.default_expiry)
         deadline = _extend._deadline(self.options.request_timeout_seconds)
 
-        async def acquire() -> NamedCache[K, V]:
-            current = self._caches.get(name)
-            if current is not None and current.options != cache_options:
-                raise ValueError("A cache with the same name already exists with different CacheOptions")
-            connection = await self._current(deadline)
-            if current is None:
-                # A cancelled local release can leave a channel behind. Close
-                # exactly that channel before assigning the name to a new owner.
-                await connection.release_name(name, deadline)
-            await connection.ensure(name, deadline)
-            if self.closed or self._caches.get(name) is not current:
-                raise ConnectionError("Extend session or cache closed during acquisition")
-            if current is None:
-                current = _ExtendCache(self, name, cache_options)
-                self._caches[name] = current
-                if self._lifecycle:
-                    current._watch()
-            return current
-
-        result = cast("_ExtendCache[K, V]", await self._run(deadline, len(name.encode()), acquire))
+        result = cast(
+            "_ExtendCache[K, V]",
+            await self._run(deadline, len(name.encode()), lambda: self._acquire_cache(name, cache_options, deadline)),
+        )
         if result._near_cache is not None:
             async with asyncio.timeout_at(deadline):
                 await result._initialize()
         return result
+
+    async def _acquire_cache(self, name: str, cache_options: CacheOptions | None, deadline: float) -> NamedCache[K, V]:
+        current = self._caches.get(name)
+        if current is not None and current.options != cache_options:
+            raise ValueError("A cache with the same name already exists with different CacheOptions")
+        connection = await self._current(deadline)
+        if current is None:
+            # A cancelled local release can leave a channel behind. Close
+            # exactly that channel before assigning the name to a new owner.
+            await connection.release_name(name, deadline)
+        await connection.ensure(name, deadline)
+        if self.closed or self._caches.get(name) is not current:
+            raise ConnectionError("Extend session or cache closed during acquisition")
+        if current is None:
+            current = _ExtendCache(self, name, cache_options)
+            self._caches[name] = current
+            if self._lifecycle:
+                current._watch()
+        return current
 
     def _released(self, cache: _ExtendCache[Any, Any], *, destroyed: bool = False) -> None:
         if self._caches.get(cache.name) is cache:

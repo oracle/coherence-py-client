@@ -6,32 +6,14 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import ClassVar
-
 from . import _extend_operations as op
 from . import _extend_wire as wire
 from . import _pof as pof
+from .event import _EntryEvent as EntryEvent
 from .pof import PofFrame
 
 EVENT = 13
 NO_STORAGE = 56
-
-
-@dataclass(frozen=True, slots=True)
-class EntryEvent:
-    """Data shared with the listener dispatcher without a gRPC envelope."""
-
-    TRANSFORMED: ClassVar[int] = 2
-    id: int
-    filterIds: tuple[int, ...]
-    key: bytes
-    newValue: bytes
-    oldValue: bytes
-    synthetic: bool
-    transformationState: int
-    priming: bool
-    expired: bool
 
 
 def _integer(reader: wire.Response) -> int:
@@ -67,12 +49,9 @@ def _payload(reader: wire.Response, key: bool) -> bytes:
     return op.canonical(data) if key else PofFrame(data).data
 
 
-def event(reader: wire.Response) -> EntryEvent | None:
-    """A truncate marker carries no entry. Reply fields 7, 8 and 9 require v6, v7 and v9."""
-    reader.expect(wire.CACHE)
-    numbers = {0: 0, 6: 0}
-    flags: set[int] = set()
-    data = {2: b"", 3: b"", 4: b""}
+def _properties(
+    reader: wire.Response, numbers: dict[int, int], data: dict[int, bytes], flags: set[int]
+) -> tuple[int, ...]:
     ids: tuple[int, ...] = ()
     for index, _ in reader.property_indexes():
         if index in numbers:
@@ -86,6 +65,16 @@ def event(reader: wire.Response) -> EntryEvent | None:
             flags.add(index)
         else:
             raise wire.ProtocolError("Unknown event property")
+    return ids
+
+
+def event(reader: wire.Response) -> EntryEvent | None:
+    """A truncate marker carries no entry. Reply fields 7, 8 and 9 require v6, v7 and v9."""
+    reader.expect(wire.CACHE)
+    numbers = {0: 0, 6: 0}
+    flags: set[int] = set()
+    data = {2: b"", 3: b"", 4: b""}
+    ids = _properties(reader, numbers, data, flags)
     if reader.pos != len(reader.data) or numbers[6] not in (0, 1, 2):
         raise wire.ProtocolError("Invalid event body")
     if 7 in flags:

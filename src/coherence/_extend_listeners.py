@@ -119,17 +119,20 @@ class ExtendEvents(_MapEventsManager[K, V]):
             await self._install(notice.listener(data, group.filter_id, subscribe, lite), deadline)
             group.installed_options = (lite, sync, False) if subscribe else None
         if subscribe and prime:
-            try:
-                message = await self._refresh(data, group.key_frame, deadline)
-                if self._generation != generation or self._closed:
-                    raise ConnectionError("Registration retired during priming")
-                await self._deliver_initial(group, message, generation)
-            except BaseException:
-                if not self._closed and generation == self._generation:
-                    self._lost()
-                raise
+            await self._prime_route(group, data, generation, deadline)
         if generation != self._generation or self._closed:
             raise ConnectionError("Listener registration retired")
+
+    async def _prime_route(self, group: _ListenerGroup[K, V], data: bytes, generation: int, deadline: float) -> None:
+        try:
+            message = await self._refresh(data, group.key_frame, deadline)
+            if self._generation != generation or self._closed:
+                raise ConnectionError("Registration retired during priming")
+            await self._deliver_initial(group, message, generation)
+        except BaseException:
+            if not self._closed and generation == self._generation:
+                self._lost()
+            raise
 
     async def _deliver_initial(self, group: _ListenerGroup[K, V], message: notice.EntryEvent, generation: int) -> None:
         if self._prime is not None:
@@ -146,16 +149,15 @@ class ExtendEvents(_MapEventsManager[K, V]):
 
     async def _refresh(self, binary: bytes, key: bytes | None, deadline: float) -> notice.EntryEvent:
         session = self._parent._owner
-        self._priming_task = asyncio.create_task(
-            session._run(deadline, len(binary), lambda: self._initial(binary, key, deadline))
-        )
+        task = asyncio.create_task(session._run(deadline, len(binary), lambda: self._initial(binary, key, deadline)))
+        self._priming_task = task
         try:
-            return await self._priming_task
-        except asyncio.CancelledError as error:
-            current = asyncio.current_task()
-            if current and current.cancelling():
-                raise
-            raise ConnectionError("Priming connection retired") from error
+            # Cancelling the caller cancels the gather and propagates. Only an
+            # independently retired child should become a connection failure.
+            await asyncio.gather(task, return_exceptions=True)
+            if task.cancelled():
+                raise ConnectionError("Priming connection retired")
+            return task.result()
         finally:
             self._priming_task = None
 
@@ -165,11 +167,11 @@ class ExtendEvents(_MapEventsManager[K, V]):
         owner = self._parent._owner
         self._parent._check_active()
         connection = await owner._route.connect(owner._codec, deadline)
-        received: asyncio.Future[notice.EntryEvent] = asyncio.get_running_loop().create_future()
+        received: asyncio.Queue[notice.EntryEvent | None] = asyncio.Queue(maxsize=1)
 
         def retired() -> None:
-            if not received.done():
-                received.cancel()
+            if received.empty():
+                received.put_nowait(None)
 
         connection.on_retire = retired
 
@@ -177,9 +179,9 @@ class ExtendEvents(_MapEventsManager[K, V]):
             if message is None:
                 raise ConnectionError("Priming channel retired")
             if message.priming:
-                if not message.synthetic or message.key != key or received.done():
+                if not message.synthetic or message.key != key or received.full():
                     raise ConnectionError("Invalid priming event")
-                received.set_result(message)
+                await received.put(message)
 
         try:
             channel = await connection.ensure(self._parent.name, deadline)
@@ -187,6 +189,9 @@ class ExtendEvents(_MapEventsManager[K, V]):
             connection.watch()
             await channel.execute(notice.listener(binary, 0, True, False, priming=True), deadline)
             async with asyncio.timeout_at(deadline):
-                return await received
+                result = await received.get()
+                if result is None:
+                    raise ConnectionError("Priming connection retired before initial event")
+                return result
         finally:
             await connection.close()

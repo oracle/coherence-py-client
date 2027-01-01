@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+from collections import deque
 from contextlib import asynccontextmanager
 from contextvars import Context
 from typing import AsyncIterator, Awaitable, Callable, TypeVar
@@ -63,6 +64,7 @@ class Session:
         self._sequence = 0
         self._service = 0
         self._caches: dict[str, Cache] = {}
+        self._retired_channels: deque[int] = deque(maxlen=1024)
         self._codec = codec
 
     @classmethod
@@ -162,30 +164,42 @@ class Session:
             close = channel == 0 and kind == wire.CHANNEL_CLOSED
             if close:
                 channel = notice.closed_channel(reader)
-            elif channel and kind == notice.NO_STORAGE:
-                # There is no positive restoration notification in NamedCache 10.
-                # Withdraw all fronts before trying fresh registration channels.
-                reader.expect(wire.CACHE, -1)
-                raise ConnectionError("Extend storage unavailable")
-            elif not channel or kind != notice.EVENT:
+            elif not channel or kind not in (notice.EVENT, notice.NO_STORAGE):
                 if not self._expect_reply:
                     raise ProtocolError("Unsolicited Extend response")
                 return Response(frame)
-            cache = next((c for c in self._caches.values() if c._channel == channel), None)
-            if cache is None:
-                raise ProtocolError("Unknown notification channel")
-            message = None if close else notice.event(reader)
-            if self.on_notification is not None:
-                await self.on_notification(cache, message, close)
-            if close:
-                self._caches.pop(cache._name, None)
+            await self._notify(channel, reader, kind)
             self._check_open()
+
+    async def _notify(self, channel: int, reader: Response, kind: int) -> None:
+        cache = next((c for c in self._caches.values() if c._channel == channel), None)
+        if cache is None:
+            if channel in self._retired_channels:
+                return
+            raise ProtocolError("Unknown notification channel")
+        if kind == notice.NO_STORAGE:
+            # NamedCache 10 has no positive storage restoration notification.
+            reader.expect(wire.CACHE, -1)
+            raise ConnectionError("Extend storage unavailable")
+        close = kind == wire.CHANNEL_CLOSED
+        message = None if close else notice.event(reader)
+        if self.on_notification is not None:
+            await self.on_notification(cache, message, close)
+        if close:
+            self._detach(cache)
+
+    def _detach(self, cache: Cache) -> None:
+        # A service ACK can precede the cache channel's close notification.
+        # Remember only recent IDs on this connection, never cache objects.
+        if self._caches.get(cache._name) is cache:
+            del self._caches[cache._name]
+            self._retired_channels.append(cache._channel)
 
     async def destroy(self, cache: Cache, deadline: float) -> None:
         async with self._admit(deadline):
             cache._check_active()
             await self._request(self._service, wire.SERVICE, 2, _destroyed, cache._name)
-            self._caches.pop(cache._name, None)
+            self._detach(cache)
 
     async def close(self) -> None:
         self._caches.clear()
@@ -319,6 +333,8 @@ class Session:
                 # The peer has allocated a channel, but we cannot use it.
                 self._retire()
                 raise
+            if channel in self._retired_channels:
+                self._retired_channels.remove(channel)
             cache = Cache(self, name, channel)
             self._caches[name] = cache
             return cache
@@ -392,4 +408,4 @@ class Cache:
                 packet = wire.frame(0, wire.CHANNEL_CLOSED, wire.MESSAGING, Int32(self._channel))
                 async with session._dispatch(packet, reply=False):
                     # One-way notification. Release never destroys stored data.
-                    session._caches.pop(self._name, None)
+                    session._detach(self)

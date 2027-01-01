@@ -60,13 +60,21 @@ def update(*ids: int, transform: int = 0, key: str = "k", value: str = "new") ->
 def test_event_shapes() -> None:
     raw = update(0, 33, 0, 1 << 42, transform=2)
     event = notice.event(wire.Response(raw[2:]))
-    assert event and event.filterIds == (33, 1 << 42) and event.transformationState == 2
-    assert not event.synthetic and not event.priming and not event.expired
+    assert event
+    assert event.filter_ids == (33, 1 << 42)
+    assert event.transformation_state == 2
+    assert not event.synthetic
+    assert not event.priming
+    assert not event.expired
     delete = op.ints(10, 0, _pof._INT32, 3, 2) + op.Key.freeze(PofSerializer(), "k").binary
     delete += op.ints(5, _pof._TRUE, 9, _pof._TRUE, -1)
     expired = notice.event(wire.Response(delete))
-    assert expired and expired.synthetic and expired.expired and expired.key == _pof.encode("k")
-    assert not expired.newValue and not expired.oldValue
+    assert expired
+    assert expired.synthetic
+    assert expired.expired
+    assert expired.key == _pof.encode("k")
+    assert not expired.new_value
+    assert not expired.old_value
     marker = op.ints(10, 0, _pof._INT32, 0, 2, _pof._NULL, 3, _pof._NULL, 4, _pof._NULL, 7, _pof._TRUE, -1)
     assert notice.event(wire.Response(marker)) is None
     for i in range(2, len(raw)):
@@ -120,7 +128,8 @@ async def test_early_event_and_callback_reentry(peer: Peer) -> None:
         registration = await start(peer, cache.add_map_listener(listener, "k"))
         peer.wrote.clear()
         peer.feed(update())
-        assert await observed.get() == "k" and not registration.done()
+        assert await observed.get() == "k"
+        assert not registration.done()
         peer.reply(7, 10, 5, None)
         await registration
         await peer.wrote.wait()
@@ -184,12 +193,16 @@ async def test_gap_fences_callbacks_and_recovery(peer: Peer, failure: str) -> No
         else:
             peer.reader.feed_eof()
         await gap.wait()
-        assert peer.closed and cache.active and not cache.destroyed
-        assert not manager._ready.is_set() and not manager._callbacks
+        assert peer.closed
+        assert cache.active
+        assert not cache.destroyed
+        assert not manager._ready.is_set()
+        assert not manager._callbacks
         await cache.remove_map_listener(listener, "k")
         assert not manager._key_map
         await manager._wait_ready()
-        assert not session.is_ready() and len(peer.sent) == 5
+        assert not session.is_ready()
+        assert len(peer.sent) == 5
 
 
 @pytest.mark.asyncio
@@ -219,12 +232,15 @@ async def test_gap_with_retained_and_departed_owners(peer: Peer, monkeypatch: py
         new.feed(update(previous, value="stale"))
         new.feed(update(current))
         await asyncio.sleep(0)
-        assert received.empty() and not manager._ready.is_set()
+        assert received.empty()
+        assert not manager._ready.is_set()
         new.reply(7, 10, 5, None)
-        assert (await received.get()).new == "new" and not departed
+        assert (await received.get()).new == "new"
+        assert not departed
         assert manager._ready.is_set()
         await cache.release()
-        assert not manager._key_map and not manager._filter_map
+        assert not manager._key_map
+        assert not manager._filter_map
         assert len(new.sent) == 6
 
 
@@ -236,7 +252,8 @@ async def test_canceled_subscription_leaves_no_owner(peer: Peer) -> None:
         subscription.cancel()
         with pytest.raises(asyncio.CancelledError):
             await subscription
-        assert not cache._events_manager._key_map and peer.closed
+        assert not cache._events_manager._key_map
+        assert peer.closed
         await cache.release()
         assert not cache.active
 
@@ -251,7 +268,8 @@ async def test_event_overtakes_read_and_write_ack(peer: Peer) -> None:
         pending = await start(peer, front.get("k"))
         peer.feed(update(marker))
         peer.reply(7, 10, 6, {key: pof.Binary(_pof.encode("old"))})
-        assert await pending == "old" and front.stats.size == 0
+        assert await pending == "old"
+        assert front.stats.size == 0
         refill = await start(peer, front.get("k"))
         peer.reply(7, 10, 7, {key: pof.Binary(_pof.encode("new"))})
         assert await refill == await front.get("k") == "new"
@@ -259,16 +277,19 @@ async def test_event_overtakes_read_and_write_ack(peer: Peer) -> None:
         write = await start(peer, cache.put("k", "local"))
         peer.feed(update(marker, value="later"))
         peer.reply(7, 10, 8, pof.Binary(_pof.encode("new")))
-        assert await write == "new" and front.stats.size == 0
+        assert await write == "new"
+        assert front.stats.size == 0
         after = await start(peer, front.get("k"))
         peer.reply(7, 10, 9, {key: pof.Binary(_pof.encode("later"))})
         assert await after == "later"
         await cache.release()
-        assert front.closed and front.stats.size == 0
+        assert front.closed
+        assert front.stats.size == 0
 
 
 @pytest.mark.asyncio
-async def test_release_during_priming(peer: Peer, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_interrupted_priming(peer: Peer, monkeypatch: pytest.MonkeyPatch, cancel: bool) -> None:
     session, cache = await public_cache(peer)
     prime = ready_peer()
     ensure_reply(prime)
@@ -279,10 +300,20 @@ async def test_release_during_priming(peer: Peer, monkeypatch: pytest.MonkeyPatc
         peer.reply(7, 10, 5, None)
         while len(prime.sent) < 5:
             await asyncio.sleep(0)
-        await cache.release()
-        with pytest.raises(ConnectionError):
-            await adding
-        assert prime.closed and not seen and cache.released and session.is_ready()
+        if cancel:
+            adding.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await adding
+            assert not session.is_ready()
+            assert not cache._events_manager._key_map
+        else:
+            await cache.release()
+            with pytest.raises(ConnectionError):
+                await adding
+            assert cache.released
+            assert session.is_ready()
+        assert prime.closed
+        assert not seen
 
 
 @pytest.mark.asyncio
@@ -307,4 +338,34 @@ async def test_replaced_channel_cannot_receive_from_old_connection(peer: Peer, m
         await delayed(channel, None, True)
         new.feed(update())
         assert (await queue.get()).new == "new"
-        assert cache.active and session.is_ready()
+        assert cache.active
+        assert session.is_ready()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("destroy", [True, False])
+async def test_retired_channel_notifications_before_reacquisition(peer: Peer, destroy: bool) -> None:
+    session, cache = await public_cache(peer)
+    async with managed(session):
+        if destroy:
+            pending = await start(peer, cache.destroy())
+            peer.feed(op.ints(2, 0, 1, 0, _pof._INT64, 5, 3, _pof._BOOLEAN, 1, -1))
+            await pending
+            assert cache.destroyed
+        else:
+            await cache.release()
+            assert cache.released
+        # CacheService can confirm destruction before Messaging closes
+        # the old NamedCache channel. A release can race an in-flight event.
+        peer.feed(op.ints(0, 20, 4, 0, _pof._INT32, 7, 1, _pof._NULL, -1) if destroy else update())
+        ensure_reply(peer, 6 if destroy else 5)
+        fresh: Any = await session.get_cache("test")
+        assert fresh.active
+        assert fresh is not cache
+        # The proxy can now reuse channel 7. Do not suppress its notifications.
+        seen: asyncio.Queue[Any] = asyncio.Queue()
+        listener = MapListener[Any, Any]().on_any(seen.put_nowait)
+        await ack(peer, fresh.add_map_listener(listener, "k"), 8 if destroy else 7)
+        peer.feed(update(value="fresh"))
+        assert (await seen.get()).new == "fresh"
+        assert session.capabilities.extend_generation == 1
