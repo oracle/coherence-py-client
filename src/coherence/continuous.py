@@ -73,7 +73,7 @@ class ContinuousAggregation(Generic[R]):
         session = cache.session
         async with asyncio.timeout(timeout(session)):
             await _wait_for_cache(cache)
-            rpc = ProxyServiceStub(session.channel).subChannel()
+            rpc = ProxyServiceStub(session.channel).subChannel(wait_for_ready=session._ready_enabled)
 
             def stop(_: str) -> None:
                 rpc.cancel()

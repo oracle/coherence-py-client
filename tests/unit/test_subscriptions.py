@@ -443,7 +443,9 @@ async def test_eof_retries_rejected_restore_and_fences_old_cache(wire: Wire) -> 
     if wire.version:
         wire.session.format = "json"
         wire.handler._proxy_stub = MagicMock()
-        wire.handler._proxy_stub.subChannel.side_effect = lambda: MagicMock(write=wire.write, read=wire.inbox.get)
+        wire.handler._proxy_stub.subChannel.side_effect = lambda **kwargs: MagicMock(
+            write=wire.write, read=wire.inbox.get
+        )
 
         async def ensure() -> None:
             m.request_factory.cache_id += 1
@@ -549,6 +551,8 @@ async def test_near_hit_waits_for_recovery_and_cannot_return_pre_gap_value() -> 
 
     session = MagicMock(scope="", closed=False)
     session.options.request_timeout_seconds = 2
+    session._ready_enabled = True
+    session._ready_timeout_seconds = 2
     session._wait_for_ready = AsyncMock()
     cache: Any = NamedCacheClientV1(
         "events", session, JSONSerializer(), CacheOptions(near_cache_options=NearCacheOptions(high_units=10))

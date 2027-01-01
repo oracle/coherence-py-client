@@ -320,7 +320,9 @@ async def test_private_metadata_and_id(script: Writes) -> None:
                         wire.respond(request.id, complete=Complete())
                         await task
                         assert wire.cancelled
-                        stub.return_value.subChannel.assert_called_with(metadata=headers)
+                        stub.return_value.subChannel.assert_called_with(
+                            metadata=headers, wait_for_ready=cache.session._ready_enabled
+                        )
                 assert stub.return_value.subChannel.call_count == 2
         else:
             both = asyncio.gather(b.put("solo", 1, metadata=headers), b.put("solo", 2, metadata=headers))

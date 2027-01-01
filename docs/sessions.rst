@@ -67,3 +67,40 @@ be the same as if you configured it programmatically as the above example shows.
 can also be configured using `COHERENCE_CLIENT_REQUEST_TIMEOUT` environment variable.
 
 Once the session has been constructed, it will now be possible to create maps and caches.
+
+
+Readiness and reconnect
+-----------------------
+
+``Options(ready_timeout_seconds=5)`` gives a cache operation up to five seconds
+for admission while the connection is unavailable. CacheService v1 shares this
+budget with restoration of its cache stream and subscription acknowledgements.
+The request timeout applies separately after admission. A surrounding
+``asyncio.timeout`` can bound the whole application operation; bundlers and other
+APIs with a documented overall deadline retain that deadline.
+
+The default readiness timeout is zero. Zero or negative values select fail-fast
+operation: v0 surfaces the gRPC connection error, and v1 raises
+``ConnectionError`` when its cache stream is recovering. This is not an
+application retry policy. For compatibility, ``Session.is_ready()`` returns
+``True`` for an open fail-fast session even during an outage; it is not a probe
+of server availability. Positive-readiness sessions report channel readiness,
+which does not by itself prove that every cache's subscriptions are restored.
+
+Concurrent waiters have independent deadlines and cancellation. Cancelling a
+cache call before admission does not dispatch it; closing the session wakes its
+waiters with an error. A connection can still fail after admission. An error
+following dispatch does not prove that a mutation failed to commit, and the
+client does not replay it.
+
+Retained cache handles recover their subscriptions when the connection returns.
+Removed listener registrations stay removed. Event-based near readers clear and
+bypass cached values across a subscription gap, and admit new fills only after
+their subscription acknowledgements. Recovery is not a snapshot or replay of
+missed events. ``session_disconnect_seconds`` independently limits the total
+outage before the session closes.
+
+The reconnect regression interrupts owned TCP connections while preserving the
+server, including end-to-end mutual TLS. It covers both cache protocols, retained
+handles, listener recovery, cancellation, close, fail-fast behavior and reuse.
+Changed-endpoint discovery and server shutdown behavior are separate contracts.

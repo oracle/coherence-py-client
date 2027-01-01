@@ -86,6 +86,7 @@ from tests.query_controls import query_filters
 from tests.query_membership import query_membership
 from tests.query_options import query_options
 from tests.read_bundles import read_bundles
+from tests.readiness import readiness
 from tests.reconcile import reconcile_rows
 from tests.repair_queries import pof_repair_keys, repair_queries
 from tests.required_extractors import required_extractors
@@ -772,6 +773,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(control_lists(session, writer, service))
                                 runner.run(bulk_freeze(session, writer, service))
                                 runner.run(mutation_fences(session, writer, service))
+                                runner.run(readiness(session.options, version, service))
                                 runner.run(conditional_guards(session, writer, service))
                                 runner.run(nested_arithmetic(session, writer, service))
                                 runner.run(final_operands(session, writer, service))

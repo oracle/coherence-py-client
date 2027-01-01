@@ -250,6 +250,8 @@ def test_v1_empty_and_missing_are_distinct() -> None:
 
 def client(version: int, serializer: Any) -> Any:
     session = MagicMock(closed=False, scope="inventory")
+    session._ready_enabled = True
+    session._ready_timeout_seconds = 2
     session._wait_for_ready = AsyncMock()
     session.options.request_timeout_seconds = 3
     session._emitter = EventEmitter()
