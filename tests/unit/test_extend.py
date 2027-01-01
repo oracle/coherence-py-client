@@ -368,10 +368,13 @@ def test_only_explicit_plaintext_and_provider(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setenv("COHERENCE_READY_TIMEOUT", "120")
     monkeypatch.setenv("COHERENCE_SESSION_DISCONNECT_TIMEOUT", "123")
     grpc = coherence.Options()
-    assert grpc.transport is coherence.Transport.GRPC and grpc.ready_timeout_seconds == 120
-    assert grpc.address == "coherence:///example:1000" and grpc.session_disconnect_timeout_seconds == 123
+    assert grpc.transport is coherence.Transport.GRPC
+    assert grpc.ready_timeout_seconds == 120
+    assert grpc.address == "coherence:///example:1000"
+    assert grpc.session_disconnect_timeout_seconds == 123
     opt = extend_options()
-    assert opt.address == "127.0.0.1:12345" and opt.ready_timeout_seconds == opt.session_disconnect_timeout_seconds == 0
+    assert opt.address == "127.0.0.1:12345"
+    assert opt.ready_timeout_seconds == opt.session_disconnect_timeout_seconds == 0
     with pytest.raises(ValueError):
         opt.channel_options = []
     with pytest.raises(ValueError):
@@ -391,33 +394,44 @@ async def test_mixed_sessions_keep_independent_providers(peer: Peer) -> None:
         grpc = await coherence.Session.create(coherence.Options(transport=coherence.Transport.GRPC))
         session = await coherence.Session.create(extend_options())
         try:
-            assert grpc.transport is coherence.Transport.GRPC and grpc.capabilities.grpc_cache_version == 0
-            assert grpc.capabilities.supports("destroy") and not grpc.capabilities.supports("encoded")
-            assert session.transport is coherence.Transport.EXTEND and session.capabilities.grpc_cache_version is None
-            assert session.scope == "" and session.format == "pof" and session.is_ready()
+            assert grpc.transport is coherence.Transport.GRPC
+            assert grpc.capabilities.grpc_cache_version == 0
+            assert grpc.capabilities.supports("destroy")
+            assert not grpc.capabilities.supports("encoded")
+            assert session.transport is coherence.Transport.EXTEND
+            assert session.capabilities.grpc_cache_version is None
+            assert session.scope == ""
+            assert session.format == "pof"
+            assert session.is_ready()
             assert "transport=extend" in str(session)
             assert grpc.session_id != session.session_id
             assert connect.call_count == 1
             await grpc.close()
-            assert grpc.closed and not grpc.capabilities.cache_operations
-            assert not session.closed and not peer.closed
+            assert grpc.closed
+            assert not grpc.capabilities.cache_operations
+            assert not session.closed
+            assert not peer.closed
             with pytest.raises(Unsupported):
                 _ = session.channel
         finally:
             await grpc.close()
             await session.close()
-        assert peer.closed and not session.is_ready() and not session.capabilities.supports("get")
+        assert peer.closed
+        assert not session.is_ready()
+        assert not session.capabilities.supports("get")
 
 
 @pytest.mark.asyncio
 async def test_failed_negotiation_does_not_probe_grpc(peer: Peer) -> None:
     peer.reader = asyncio.StreamReader()
     peer.feed(CONNECTED + b"extra")
+    options = extend_options()
     with patch("coherence.client.grpc.aio.insecure_channel") as grpc:
         with pytest.raises(wire.ProtocolError):
-            await coherence.Session.create(extend_options())
+            await coherence.Session.create(options)
         grpc.assert_not_called()
-    assert peer.closed and len(peer.sent) == 1
+    assert peer.closed
+    assert len(peer.sent) == 1
 
 
 def ensure_reply(peer: Peer, request: int = 3, channel: int = 7) -> None:
@@ -436,7 +450,9 @@ async def public_cache(peer: Peer) -> tuple[coherence.Session, coherence.NamedCa
 @pytest.mark.asyncio
 async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
     session, cache = await public_cache(peer)
-    assert cache.name == "test" and cache.options is None and cache.session is session
+    assert cache.name == "test"
+    assert cache.options is None
+    assert cache.session is session
     try:
         for argument in (
             coherence.CacheOptions(42),
@@ -492,9 +508,11 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
             assert not session.capabilities.supports(operation)
             with pytest.raises(Unsupported):
                 await getattr(cache, operation)()
-        for operation in ("entry_pager", "key_pager", "value_pager", "encoded"):
+        for pager in (cache.entry_pager, cache.key_pager, cache.value_pager):
             with pytest.raises(Unsupported):
-                getattr(cache, operation)(5) if operation != "encoded" else cache.encoded()
+                pager(5)
+        with pytest.raises(Unsupported):
+            cache.encoded()
         for ttl in (1, -1, False):
             with pytest.raises(Unsupported):
                 await cache.put("a", "b", ttl=ttl)
@@ -504,7 +522,8 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
             cache.on(MapLifecycleEvent.DESTROYED, lambda name: None)
         with pytest.raises(Unsupported):
             session.on(SessionLifecycleEvent.RECONNECTED, lambda: None)
-        assert len(peer.sent) == 4 and cache.active
+        assert len(peer.sent) == 4
+        assert cache.active
         peer.reply(7, 10, 5, {})
         assert await cache.lookup("missing") == coherence.ReadResult(False, None)
     finally:
@@ -537,14 +556,20 @@ async def test_stale_call_and_release_cannot_affect_reused_channel(peer: Peer) -
             await stale
         await cache.release()
         assert len(peer.sent) == 7
-        assert fresh is not cache and cache.released and not cache.destroyed and fresh.active
+        assert fresh is not cache
+        assert cache.released
+        assert not cache.destroyed
+        assert fresh.active
         assert released == ["test", "alias-test"]
         peer.reply(7, 10, 7, {})
         assert await fresh.get("key") is None
         await asyncio.gather(session.close(), session.close())
         await fresh.release()
-    assert fresh.released and not fresh.destroyed and len(peer.sent) == 8
-    assert closed == ["connected", "closed"] and released == ["test", "alias-test", "test"]
+    assert fresh.released
+    assert not fresh.destroyed
+    assert len(peer.sent) == 8
+    assert closed == ["connected", "closed"]
+    assert released == ["test", "alias-test", "test"]
     with pytest.raises(RuntimeError, match="closed"):
         await session.get_cache("test")
 
@@ -565,11 +590,14 @@ async def test_inputs_freeze_before_admission_and_waiter_deadline_is_local(peer:
             async with coherence.request_timeout(0.02):
                 with pytest.raises(TimeoutError):
                     await cache.remove("no-dispatch")
-            assert len(peer.sent) == 5 and cache.active
+            assert len(peer.sent) == 5
+            assert cache.active
             peer.reply(7, 10, 5, {})
             peer.reply(7, 10, 6, pof.Binary(codec.serialize("old")))
-            assert await read is None and await write == "old"
-            assert expected in peer.sent[5] and codec.serialize(values) not in peer.sent[5]
+            assert await read is None
+            assert await write == "old"
+            assert expected in peer.sent[5]
+            assert codec.serialize(values) not in peer.sent[5]
             assert peer.sent[5].endswith(b"\x04\x61\x40")
             peer.reply(7, 10, 7, pof.Binary(codec.serialize(None)))
             assert await cache.remove("k") is None
@@ -585,7 +613,9 @@ async def test_observed_idle_eof_retires_without_sending_mutation(peer: Peer) ->
     with pytest.raises(ConnectionError) as failure:
         await cache.put("k", "v")
     assert not isinstance(failure.value, coherence.WriteOutcomeUnknown)
-    assert session.closed and cache.released and len(peer.sent) == 4
+    assert session.closed
+    assert cache.released
+    assert len(peer.sent) == 4
     await session.close()
 
 
@@ -597,12 +627,16 @@ async def test_failure_retires_all_public_handles_and_never_replays(peer: Peer) 
     peer.reply(7, 10, 7, pof.Binary(b"invalid"))
     with pytest.raises(coherence.WriteOutcomeUnknown):
         await first.put("k", "v")
-    assert first.released and second.released and session.closed
-    assert not session.is_ready() and not session.capabilities.cache_operations
+    assert first.released
+    assert second.released
+    assert session.closed
+    assert not session.is_ready()
+    assert not session.capabilities.cache_operations
     with pytest.raises(ConnectionError):
         await second.get("k")
     await session.close()
-    assert peer.closed and len(peer.sent) == 7
+    assert peer.closed
+    assert len(peer.sent) == 7
 
 
 @pytest.mark.asyncio
@@ -617,12 +651,16 @@ async def test_public_cancellation_retains_uncertainty_only_after_dispatch(peer:
         waiting.cancel()
         with pytest.raises(asyncio.CancelledError) as before:
             await waiting
-        assert before.value.__cause__ is None and cache.active
+        assert before.value.__cause__ is None
+        assert cache.active
         write.cancel()
         with pytest.raises(asyncio.CancelledError) as after:
             await write
         assert isinstance(after.value.__cause__, coherence.WriteOutcomeUnknown)
-        assert session.closed and peer.closed and cache.released and len(peer.sent) == 5
+        assert session.closed
+        assert peer.closed
+        assert cache.released
+        assert len(peer.sent) == 5
         await session.close()
 
 
@@ -640,7 +678,8 @@ async def test_grpc_lookup_preserves_presence_without_near_reads(version: int) -
             session._handshake._protocol_version = version
             assert session.transport is coherence.Transport.GRPC
             assert session.capabilities.grpc_cache_version == version
-            assert session.capabilities.supports("lookup") and session.capabilities.supports("encoded")
+            assert session.capabilities.supports("lookup")
+            assert session.capabilities.supports("encoded")
             assert session.capabilities.supports("continuous_aggregation") == bool(version)
             kind = NamedCacheClientV1 if version else NamedCacheClient
             cache = object.__new__(kind)
@@ -651,3 +690,19 @@ async def test_grpc_lookup_preserves_presence_without_near_reads(version: int) -
                 assert remote.await_count == 2
         finally:
             await session.close()
+
+
+@pytest.mark.asyncio
+async def test_close_during_cache_accept_cannot_publish_a_handle(peer: Peer) -> None:
+    session = await coherence.Session.create(extend_options())
+    peer.reply(2, 1, 3, "channel:7#NamedCacheProtocol")
+    async with asyncio.timeout(2):
+        acquiring: asyncio.Task[coherence.NamedCache[str, str]] = asyncio.create_task(session.get_cache("test"))
+        while len(peer.sent) < 4:
+            await asyncio.sleep(0)
+        await session.close()
+        peer.reply(0, 4, 4, pof.Int32(7), kind=14)
+        with pytest.raises(ConnectionError, match="closed"):
+            await acquiring
+    assert not session._caches
+    assert len(peer.sent) == 4

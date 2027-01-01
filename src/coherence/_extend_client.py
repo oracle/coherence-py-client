@@ -13,7 +13,7 @@ from typing import Any, Callable, Never, TypeVar, cast
 from pymitter import EventEmitter
 
 from . import _extend, _extend_wire
-from .client import CacheOptions, NamedCache, OperationNotSupportedError, Options, Session
+from .client import CacheOptions, NamedCache, OperationNotSupportedError, Options, Session, _pre_call_session
 from .event import MapLifecycleEvent, SessionLifecycleEvent
 from .pof import PofFrame
 from .transport import _BASIC, SessionCapabilities, Transport
@@ -27,7 +27,7 @@ def _unsupported(*args: object, **kwargs: object) -> Never:
 
 
 async def _unavailable(*args: object, **kwargs: object) -> Never:
-    _unsupported()
+    raise OperationNotSupportedError("Operation unavailable on the loopback Extend POF profile")
 
 
 def _emit(emitter: EventEmitter, name: str, *args: str) -> None:
@@ -78,9 +78,8 @@ class ExtendSession(Session):
             _unsupported()
         super().on(event, callback)
 
+    @_pre_call_session
     async def get_cache(self, name: str, cache_options: CacheOptions | None = None) -> NamedCache[K, V]:
-        if self.closed:
-            raise RuntimeError("Session has been closed.")
         if cache_options is not None and (
             cache_options.default_expiry != 0 or cache_options.near_cache_options is not None
         ):

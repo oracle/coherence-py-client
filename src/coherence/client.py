@@ -2514,12 +2514,6 @@ class Options:
             Options.ENV_REQUEST_TIMEOUT, request_timeout_seconds
         )
         if transport is Transport.EXTEND:
-            if not isinstance(extend, ExtendOptions) or ser_format != "pof":
-                raise ValueError("Extend requires ExtendOptions and ser_format='pof'")
-            if pof_context is not None and not isinstance(pof_context, PofContext):
-                raise ValueError("Extend requires a PofContext for portable registrations")
-            if scope != self.DEFAULT_SCOPE:
-                raise OperationNotSupportedError("Extend supports only the default scope")
             if (
                 address != self.DEFAULT_ADDRESS
                 or channel_options is not None
@@ -2529,13 +2523,7 @@ class Options:
                 or session_disconnect_seconds != self.DEFAULT_SESSION_DISCONNECT_TIMEOUT
             ):
                 raise ValueError("Cannot combine gRPC options with Extend")
-            if (
-                type(self._request_timeout_seconds) not in (float, int)
-                or not math.isfinite(self._request_timeout_seconds)
-                or self._request_timeout_seconds <= 0
-            ):
-                raise ValueError("Expected a finite positive Extend request timeout")
-            self._address = f"127.0.0.1:{extend.port}"
+            self._address = self._extend_address(extend, ser_format, pof_context, scope)
             self._ready_timeout_seconds = 0.0
             self._session_disconnect_timeout_seconds = 0.0
         else:
@@ -2557,6 +2545,23 @@ class Options:
 
         if tls_options is not None:
             self._tls_options = tls_options
+
+    def _extend_address(
+        self, extend: ExtendOptions | None, ser_format: str, pof_context: PofContext | None, scope: str
+    ) -> str:
+        if not isinstance(extend, ExtendOptions) or ser_format != "pof":
+            raise ValueError("Extend requires ExtendOptions and ser_format='pof'")
+        if pof_context is not None and not isinstance(pof_context, PofContext):
+            raise ValueError("Extend requires a PofContext for portable registrations")
+        if scope != self.DEFAULT_SCOPE:
+            raise OperationNotSupportedError("Extend supports only the default scope")
+        if (
+            type(self._request_timeout_seconds) not in (float, int)
+            or not math.isfinite(self._request_timeout_seconds)
+            or self._request_timeout_seconds <= 0
+        ):
+            raise ValueError("Expected a finite positive Extend request timeout")
+        return f"127.0.0.1:{extend.port}"
 
     @property
     def transport(self) -> Transport:
