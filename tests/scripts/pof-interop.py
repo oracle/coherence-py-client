@@ -31,6 +31,7 @@ from tests.aggregation_controls import aggregation_controls
 from tests.association import associated_queries, partition_queries, register_routes, routed_keys
 from tests.balanced_indexes import balanced_indexes, ownership, wait_for_balance
 from tests.bean_paths import bean_paths
+from tests.bulk_freeze import bulk_freeze
 from tests.bulk_targets import bulk_targets
 from tests.cache_views import cache_views
 from tests.comparator_controls import comparator_controls, has_sorted_results
@@ -768,6 +769,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                             for service in ("pof", "java"):
                                 runner.run(processor_branches(session, writer, service))
                                 runner.run(control_lists(session, writer, service))
+                                runner.run(bulk_freeze(session, writer, service))
                                 runner.run(conditional_guards(session, writer, service))
                                 runner.run(nested_arithmetic(session, writer, service))
                                 runner.run(final_operands(session, writer, service))

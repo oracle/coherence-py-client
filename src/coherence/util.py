@@ -603,6 +603,14 @@ def _put_value(serializer: Serializer, key: bytes, value: Any) -> bytes:
     return serializer.serialize(value)
 
 
+def _put_entries(serializer: Serializer, entries: dict[K, V]) -> list[tuple[bytes, bytes]]:
+    # Own the entry order and value references before application key or value
+    # writers can change the caller's dictionary. Bind every key before values.
+    items = tuple(entries.items())
+    frames = serializer.serialize_keys(key for key, _ in items)
+    return [(frame, serializer.serialize(value)) for frame, (_, value) in zip(frames, items, strict=True)]
+
+
 def _invoke_parts(serializer: Serializer, key: Any, processor: EntryProcessor[Any]) -> tuple[bytes, bytes]:
     frame = serializer.serialize_key(key)
     if isinstance(processor, _PreparedPut):
@@ -670,11 +678,7 @@ class RequestFactory:
         return p
 
     def put_all_request(self, map: dict[K, V], ttl: Optional[int] = 0) -> PutAllRequest:
-        entry_list = list()
-        for k, value in zip(self._serializer.serialize_keys(map), map.values(), strict=True):
-            v = self._serializer.serialize(value)
-            e = Entry(key=k, value=v)
-            entry_list.append(e)
+        entry_list = [Entry(key=key, value=value) for key, value in _put_entries(self._serializer, map)]
         p = PutAllRequest(
             scope=self._scope, cache=self._cache_name, format=self._serializer.format, entry=entry_list, ttl=ttl
         )
@@ -1174,10 +1178,7 @@ class RequestFactoryV1:
         permission = self._qualified(ttl, bulk=True)
         request: NamedCacheRequest = self._create_named_cache_request(
             V1PutAllRequest(
-                entries=list(
-                    BinaryKeyAndValue(key=k, value=self._serializer.serialize(v))
-                    for k, v in zip(self._serializer.serialize_keys(kv_map), kv_map.values(), strict=True)
-                ),
+                entries=[BinaryKeyAndValue(key=k, value=v) for k, v in _put_entries(self._serializer, kv_map)],
                 ttl=ttl,
             ),
             NamedCacheRequestType.PutAll,
