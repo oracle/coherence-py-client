@@ -161,7 +161,7 @@ class CompositeAggregator(EntryAggregator[List[R]]):
         """
         super().__init__()
         if aggregators is not None:
-            self.aggregators = aggregators
+            self.aggregators = list(aggregators)
         else:
             raise ValueError("no aggregators provided")
 

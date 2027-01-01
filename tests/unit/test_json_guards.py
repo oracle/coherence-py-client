@@ -90,11 +90,13 @@ def test_nested_guards_and_invalid_shapes() -> None:
     malformed.filters.pop()
     index: Any = Extractors.conditional(Filters.always(), "id")
     index.filter = NotFilter(null)
+    missing_children: Any = Filters.all([])
+    missing_children.filters = None
     for control in (
         index,
         Aggregators.priority(Aggregators.group_by("name", Aggregators.count(), NotFilter(null))),
         Processors.nop().when(malformed),
-        Processors.nop().when(Filters.all(null)),
+        Processors.nop().when(missing_children),
     ):
         with pytest.raises(ValueError, match="JSON"):
             codec.serialize_control(control)
