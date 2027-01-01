@@ -15,6 +15,7 @@ from typing import Callable, TypeVar
 
 from . import _pof as pof
 from .pof import PofFrame
+from .transport import _Endpoint
 
 MESSAGING, SERVICE, CACHE = 3, 1, 10
 # Message numbers are local to each protocol.
@@ -33,7 +34,13 @@ class Rejected(RuntimeError):
     """The peer reported failure. Do not instantiate remote exceptions."""
 
 
-def connection_fields() -> tuple[object, ...]:
+class Redirect(Exception):
+    def __init__(self, endpoints: list[_Endpoint]):
+        self.endpoints = endpoints
+        super().__init__("Extend proxy redirect")
+
+
+def connection_fields(*, directory: bool = False) -> tuple[object, ...]:
     # Coherence UUID (14) has a millisecond timestamp and six signed words.
     words = struct.unpack(">6i", secrets.token_bytes(24))
     uid = pof.UserType(
@@ -49,14 +56,19 @@ def connection_fields() -> tuple[object, ...]:
             ("NamedCacheProtocol", CACHE),
         )
     }
+    if directory:
+        del versions["CacheServiceProtocol"]
+        del versions["NamedCacheProtocol"]
+        versions["NameServiceProtocol"] = pof.Int32Array((1, 1))
     return uid, pof.Int32(5), versions
 
 
-def frame(channel: int, kind: int, version: int, *fields: object) -> bytes:
+def frame(channel: int, kind: int, version: int, *fields: object, extra: tuple[tuple[int, object], ...] = ()) -> bytes:
     # Only application values inside Binary carry the external 0x15 marker.
     writer = pof._Writer()
     writer.packed(channel)
     properties = list(enumerate(fields))
+    properties.extend(extra)
     if version == CACHE and kind in (PUT, REMOVE):
         # ReturnRequired. Leave Put's expiry (3) absent to use the cache default.
         properties.append((4 if kind == PUT else 2, pof.Compact(True)))
@@ -91,7 +103,17 @@ class Response(pof._Reader):
             if self.packed() != value:
                 raise ProtocolError("Unexpected Extend response field")
 
-    def decode(self, channel: int, version: int, kind: int, request: int, result: Callable[[Response], T]) -> T:
+    def decode(
+        self,
+        channel: int,
+        version: int,
+        kind: int,
+        request: int,
+        result: Callable[[Response], T],
+        *,
+        proxy_open: bool = False,
+        redirected: bool = False,
+    ) -> T:
         self.expect(channel, kind)
         # Channel zero can retain the factory created before negotiation.
         actual = self.packed()
@@ -103,10 +125,14 @@ class Response(pof._Reader):
         field = self.packed()
         if field == 1:
             self.expect(pof._TRUE)
+            if proxy_open:
+                self.redirect()
             raise Rejected("Extend request failed")
         if field != 3:
             raise ProtocolError("Missing Extend result")
         value = result(self)
+        if redirected:
+            self.expect(10, pof._TRUE)
         self.expect(-1)
         if self.pos != len(self.data):
             raise ProtocolError("Trailing Extend response data")
@@ -125,6 +151,58 @@ class Response(pof._Reader):
                 self.expect(pof._INT32)
                 self.packed()
                 last = index
+
+    def address(self) -> _Endpoint:
+        self.expect(2, pof._STRING)
+        host = self.take(self.packed()).decode("ascii")
+        self.expect(pof._INT32)
+        port = self.packed()
+        if 0 <= port <= 65535:
+            return _Endpoint(host, port)
+        # MultiplexedSocketProvider complements the entire 32-bit word.
+        # The result is positive for base ports from 32768 through 65534.
+        base, subport = divmod(~port & 0xFFFFFFFF, 65536)
+        if not subport:
+            raise ProtocolError("Missing Extend subport")
+        return _Endpoint(host, base, subport)
+
+    def lookup(self) -> _Endpoint | None:
+        tag = self.packed()
+        if tag == pof._NULL:
+            return None
+        if tag != pof._ARRAY:
+            raise ProtocolError("Invalid NameService response")
+        return self.address()
+
+    def redirect(self) -> None:
+        # Only a cause-free ConnectionException in a failed proxy open can
+        # redirect us. Never construct remote exceptions or interpret their text.
+        self.expect(3, 3, 0, 0, pof._STRING)
+        if self.take(self.packed()) != b"com.tangosol.net.messaging.ConnectionException":
+            raise Rejected("Extend connection refused")
+        self.expect(1, pof._STRING)
+        self.take(self.packed())
+        self.expect(2, pof._UNIFORM_COLLECTION, pof._STRING)
+        count = self.packed()
+        if not 0 <= count <= 1024:
+            raise ProtocolError("Invalid exception stack size")
+        for _ in range(count):
+            self.take(self.packed())
+        self.expect(3, pof._NULL, -1)
+        if self.pos + 1 >= len(self.data):
+            raise Rejected("Extend connection refused")
+        self.expect(10, pof._TRUE, 11, pof._COLLECTION)
+        count = self.packed()
+        if not 1 <= count <= 32:
+            raise ProtocolError("Invalid redirect count")
+        endpoints = []
+        for _ in range(count):
+            self.expect(pof._ARRAY)
+            endpoints.append(self.address())
+        self.expect(-1)
+        if self.pos != len(self.data):
+            raise ProtocolError("Trailing redirect data")
+        raise Redirect(endpoints)
 
     def channel(self) -> int:
         self.expect(pof._INT32)

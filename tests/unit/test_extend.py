@@ -115,6 +115,10 @@ class Peer:
         assert (host, port) == ("127.0.0.1", 12345)
         return self.reader, self
 
+    def get_extra_info(self, name: str) -> tuple[str, int]:
+        assert name == "peername"
+        return ("127.0.0.1", 12345)
+
     def feed(self, body: bytes) -> None:
         self.reader.feed_data(_pof._packed_bytes(len(body)) + body)
 
@@ -520,8 +524,7 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
             _ = cache.cache_service_info
         with pytest.raises(Unsupported):
             cache.on(MapLifecycleEvent.DESTROYED, lambda name: None)
-        with pytest.raises(Unsupported):
-            session.on(SessionLifecycleEvent.RECONNECTED, lambda: None)
+        session.on(SessionLifecycleEvent.RECONNECTED, lambda: None)
         assert len(peer.sent) == 4
         assert cache.active
         peer.reply(7, 10, 5, {})
@@ -613,27 +616,38 @@ async def test_observed_idle_eof_retires_without_sending_mutation(peer: Peer) ->
     with pytest.raises(ConnectionError) as failure:
         await cache.put("k", "v")
     assert not isinstance(failure.value, coherence.WriteOutcomeUnknown)
-    assert session.closed
-    assert cache.released
+    assert not session.closed
+    assert not session.is_ready()
+    assert cache.active
+    assert peer.closed
     assert len(peer.sent) == 4
     await session.close()
 
 
 @pytest.mark.asyncio
-async def test_failure_retires_all_public_handles_and_never_replays(peer: Peer) -> None:
+async def test_failure_retires_wire_channels_without_replay(peer: Peer, monkeypatch: pytest.MonkeyPatch) -> None:
     session, first = await public_cache(peer)
     ensure_reply(peer, 5, 8)
     second: coherence.NamedMap[str, str] = await session.get_map("another")
     peer.reply(7, 10, 7, pof.Binary(b"invalid"))
     with pytest.raises(coherence.WriteOutcomeUnknown):
         await first.put("k", "v")
-    assert first.released
-    assert second.released
-    assert session.closed
+    assert first.active
+    assert second.active
+    assert not session.closed
     assert not session.is_ready()
     assert not session.capabilities.cache_operations
-    with pytest.raises(ConnectionError):
-        await second.get("k")
+    new = Peer()
+    monkeypatch.setattr(asyncio, "open_connection", new.connect)
+    new.feed(CONNECTED)
+    new.reply(0, 4, 2, pof.Int32(3), kind=12)
+    new.reply(3, 1, 3, "channel:9#NamedCacheProtocol")
+    new.reply(0, 4, 4, pof.Int32(9), kind=14)
+    new.reply(9, 10, 5, {})
+    assert await second.get("k") is None
+    assert len(new.sent) == 5
+    assert session.capabilities.extend_generation == 2
+    assert session.is_ready()
     await session.close()
     assert peer.closed
     assert len(peer.sent) == 7
@@ -657,9 +671,10 @@ async def test_public_cancellation_retains_uncertainty_only_after_dispatch(peer:
         with pytest.raises(asyncio.CancelledError) as after:
             await write
         assert isinstance(after.value.__cause__, coherence.WriteOutcomeUnknown)
-        assert session.closed
+        assert not session.closed
+        assert not session.is_ready()
         assert peer.closed
-        assert cache.released
+        assert cache.active
         assert len(peer.sent) == 5
         await session.close()
 

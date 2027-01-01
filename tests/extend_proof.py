@@ -126,6 +126,8 @@ async def public_exchange(port: int) -> None:
             extend_messaging_version=3,
             extend_cache_service_version=1,
             extend_named_cache_version=10,
+            extend_endpoint=f"127.0.0.1:{port}",
+            extend_generation=1,
         )
         assert await alias.lookup("missing") == coherence.ReadResult(False, None)
         assert await cache.lookup("python-null") == coherence.ReadResult(True, None)

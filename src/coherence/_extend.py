@@ -13,8 +13,10 @@ from typing import AsyncIterator, Callable, TypeVar
 
 from . import _extend_wire as wire
 from ._extend_wire import ProtocolError, Response
+from ._pof import Compact
 from .pof import Binary, Int32, Int64, PofContext, PofFrame
 from .serialization import PofSerializer
+from .transport import ExtendOptions, _Endpoint
 from .write_bundle import WriteOutcomeUnknown
 
 T = TypeVar("T")
@@ -35,7 +37,7 @@ class UncertainWrite(WriteOutcomeUnknown):
 
 
 class Session:
-    """One loopback connection, one outstanding exchange across all channels."""
+    """One physical connection with one outstanding exchange across all channels."""
 
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, codec: PofSerializer):
         self._reader = reader
@@ -43,6 +45,8 @@ class Session:
         self._gate = asyncio.Lock()
         self._deadline = 0.0
         self._timeout = _TIMEOUT
+        self._identity: bytes | None = None
+        self.endpoint = ""
         self.on_retire: Callable[[], None] | None = None
         self._sequence = 0
         self._service = 0
@@ -53,32 +57,68 @@ class Session:
     async def connect(
         cls, port: int, context: PofContext | None = None, *, request_timeout: float = _TIMEOUT
     ) -> Session:
-        if type(port) is not int or not 1 <= port <= 65535:
-            raise ValueError("Invalid loopback port")
-        deadline = _deadline(request_timeout)
-        codec = PofSerializer(context)
-        async with asyncio.timeout_at(deadline):
-            reader, writer = await asyncio.open_connection("127.0.0.1", port)
-            session = cls(reader, writer, codec)
-            session._timeout = request_timeout
-            session._deadline = deadline
-            try:
-                await session._request(
-                    0, wire.MESSAGING, wire.OPEN_CONNECTION, Response.connection, *wire.connection_fields()
-                )
-                session._service = await session._request(
-                    0,
-                    wire.MESSAGING,
-                    wire.OPEN_CHANNEL,
-                    Response.channel,
-                    "CacheServiceProtocol",
-                    "CacheServiceProxy",
-                    reply=12,
-                )
-            except BaseException:
-                await session.close()
-                raise
-            return session
+        # Standalone single-connection entry point for the interoperability proof.
+        from ._extend_route import Route
+
+        return await Route(ExtendOptions(port=port, plaintext=True), "").connect(
+            PofSerializer(context), _deadline(request_timeout)
+        )
+
+    async def negotiate(
+        self,
+        deadline: float,
+        *,
+        cluster: str | None,
+        service: str | None,
+        directory: bool,
+        redirected: bool,
+        identity: bytes | None,
+    ) -> None:
+        self._deadline = deadline
+        protocol, receiver = (
+            ("NameServiceProtocol", "NameService") if directory else ("CacheServiceProtocol", "CacheServiceProxy")
+        )
+        self._identity = identity
+        fields: list[tuple[int, object]] = []
+        if identity is not None:
+            fields.append((4, identity))
+        if cluster is not None:
+            fields.append((6, cluster))
+        if service is not None:
+            fields.append((7, service))
+        if not directory:
+            fields.append((10, Compact(True)))
+            if redirected:
+                fields.append((11, Compact(True)))
+        await self._request(
+            0,
+            wire.MESSAGING,
+            wire.OPEN_CONNECTION,
+            Response.connection,
+            *wire.connection_fields(directory=directory),
+            extra=tuple(fields),
+            proxy_open=not directory,
+            redirected=redirected,
+        )
+        self._service = await self._request(
+            0,
+            wire.MESSAGING,
+            wire.OPEN_CHANNEL,
+            Response.channel,
+            protocol,
+            receiver,
+            extra=self._token(3),
+            reply=12,
+        )
+
+    def _token(self, index: int) -> tuple[tuple[int, object], ...]:
+        return () if self._identity is None else ((index, self._identity),)
+
+    async def discover(self, name: str) -> _Endpoint:
+        endpoint = await self._request(self._service, wire.SERVICE, 1, Response.lookup, name)
+        if endpoint is None:
+            raise LookupError("Extend proxy service not found")
+        return endpoint
 
     async def close(self) -> None:
         self._caches.clear()
@@ -88,6 +128,9 @@ class Session:
                 await self._writer.wait_closed()
         except OSError:
             self._writer.transport.abort()
+        except asyncio.CancelledError:
+            self._writer.transport.abort()
+            raise
 
     @asynccontextmanager
     async def _admit(self, deadline: float | None = None) -> AsyncIterator[None]:
@@ -104,7 +147,7 @@ class Session:
             self._gate.release()
 
     def _check_open(self) -> None:
-        if self._writer.is_closing() or self._reader.at_eof():
+        if self._writer.is_closing() or self._reader.at_eof() or self._reader.exception() is not None:
             self._retire()
             raise ConnectionError("Extend session closed")
 
@@ -139,22 +182,38 @@ class Session:
             raise
 
     async def _request(
-        self, channel: int, version: int, kind: int, result: Callable[[Response], T], *fields: object, reply: int = 0
+        self,
+        channel: int,
+        version: int,
+        kind: int,
+        result: Callable[[Response], T],
+        *fields: object,
+        reply: int = 0,
+        extra: tuple[tuple[int, object], ...] = (),
+        proxy_open: bool = False,
+        redirected: bool = False,
     ) -> T:
         self._sequence += 1
         request = self._sequence
-        packet = wire.frame(channel, kind, version, Int64(request), *fields)
+        packet = wire.frame(channel, kind, version, Int64(request), *fields, extra=extra)
         mutation = version == wire.CACHE and kind in (wire.PUT, wire.REMOVE)
         async with self._dispatch(packet, mutation=mutation):
             response = Response(await wire.read_frame(self._reader))
             if self._writer.is_closing():
                 raise ConnectionError("Extend session closed during request")
-            return response.decode(channel, version, reply, request, result)
+            return response.decode(
+                channel, version, reply, request, result, proxy_open=proxy_open, redirected=redirected
+            )
 
-    async def ensure(self, name: str) -> Cache:
+    async def release_name(self, name: str, deadline: float) -> None:
+        cache = self._caches.get(name)
+        if cache is not None:
+            await cache.release(deadline)
+
+    async def ensure(self, name: str, deadline: float | None = None) -> Cache:
         if type(name) is not str or not name:
             raise ValueError("Expected a cache name")
-        async with self._admit():
+        async with self._admit(deadline):
             if name in self._caches:
                 return self._caches[name]
             channel = await self._request(self._service, wire.SERVICE, wire.ENSURE_CACHE, Response.cache_uri, name)
@@ -162,7 +221,13 @@ class Session:
                 if channel == self._service or any(c._channel == channel for c in self._caches.values()):
                     raise ProtocolError("Cache channel already in use")
                 accepted = await self._request(
-                    0, wire.MESSAGING, wire.ACCEPT_CHANNEL, Response.channel, Int32(channel), reply=14
+                    0,
+                    wire.MESSAGING,
+                    wire.ACCEPT_CHANNEL,
+                    Response.channel,
+                    Int32(channel),
+                    extra=self._token(2),
+                    reply=14,
                 )
                 if accepted != channel:
                     raise ProtocolError("Wrong cache channel accepted")
@@ -194,6 +259,10 @@ class Cache:
         # Freeze both operands before waiting behind any other cache channel.
         encoded = Binary(session._codec.serialize_key(key))
         payload = (Binary(session._codec.serialize(value)),) if kind == wire.PUT else ()
+        return await self.call(kind, encoded, payload, deadline)
+
+    async def call(self, kind: int, encoded: Binary, payload: tuple[Binary, ...], deadline: float) -> PofFrame | None:
+        session = self._session
         async with session._admit(deadline):
             self._check_active()
             if kind == wire.GET_ALL:
@@ -212,9 +281,9 @@ class Cache:
     async def remove(self, key: object) -> PofFrame | None:
         return await self._call(wire.REMOVE, key)
 
-    async def release(self) -> None:
+    async def release(self, deadline: float | None = None) -> None:
         session = self._session
-        async with session._admit():
+        async with session._admit(deadline):
             if session._caches.get(self._name) is self:
                 packet = wire.frame(0, wire.CHANNEL_CLOSED, wire.MESSAGING, Int32(self._channel))
                 async with session._dispatch(packet):

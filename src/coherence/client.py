@@ -2553,15 +2553,17 @@ class Options:
             raise ValueError("Extend requires ExtendOptions and ser_format='pof'")
         if pof_context is not None and not isinstance(pof_context, PofContext):
             raise ValueError("Extend requires a PofContext for portable registrations")
-        if scope != self.DEFAULT_SCOPE:
-            raise OperationNotSupportedError("Extend supports only the default scope")
+        if scope != self.DEFAULT_SCOPE and not extend.proxy_service:
+            raise OperationNotSupportedError("An Extend scope requires an explicit proxy service")
+        extend._service(scope)
         if (
             type(self._request_timeout_seconds) not in (float, int)
             or not math.isfinite(self._request_timeout_seconds)
             or self._request_timeout_seconds <= 0
         ):
             raise ValueError("Expected a finite positive Extend request timeout")
-        return f"127.0.0.1:{extend.port}"
+        host = f"[{extend.host}]" if ":" in extend.host else extend.host
+        return f"{host}:{extend.port}"
 
     @property
     def transport(self) -> Transport:

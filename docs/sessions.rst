@@ -76,9 +76,9 @@ A session uses one transport for its lifetime. Omitting ``transport`` and select
 ``Transport.GRPC`` are equivalent. Different sessions in the same process can use
 different transports. The client never changes providers on a connection failure.
 
-The experimental native Extend profile connects to a POF proxy on IPv4 loopback.
-Use it only with an isolated, trusted test cache. Choose the actual Extend proxy
-port, which is distinct from the gRPC and cluster ports.
+The experimental native Extend profile connects to a POF proxy. For an
+isolated test on numeric loopback, specify the proxy port and opt into
+plaintext explicitly. Use TLS for remote proxies.
 
 .. code-block:: python
 
@@ -104,18 +104,73 @@ port, which is distinct from the gRPC and cluster ports.
 Use ``await Session.create(options)`` to negotiate Messaging 3, CacheService 1 and
 NamedCache 10. The synchronous constructor remains gRPC-only. Extend takes a
 snapshot of the optional ``pof_context`` at connection time and uses the existing
-POF key and value codecs. Use ordinary, undecorated keys. Only the default scope,
-``127.0.0.1``, explicit plaintext and POF are supported. A custom gRPC address,
-channel options, TLS settings, expiry qualifications or non-default readiness
-and reconnect settings conflict with this profile. gRPC address, readiness and
-disconnect environment variables have no effect on Extend.
+POF key and value codecs. Use ordinary, undecorated keys. A custom gRPC
+address, channel options, gRPC TLS settings, expiry qualifications or
+non-default gRPC readiness and reconnect settings conflict with this profile.
+gRPC address, readiness and disconnect environment variables have no effect
+on Extend.
+
+Discovery and proxy identity
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Set ``cluster`` and ``proxy_service`` to look up a proxy through the cluster
+NameService. The following example looks up ``tenant:SecureProxy``. Specify the
+scope once, either in ``Options.scope`` or as a prefix on the service name.
+
+.. code-block:: python
+
+    from coherence import ExtendOptions, ExtendTLS, Options, Transport
+
+    tls = ExtendTLS(
+        server_name="extend.example.com",
+        ca_file="/path/to/ca.pem",
+        cert_file="/path/to/client.pem",
+        key_file="/path/to/client.key",
+    )
+    options = Options(
+        transport=Transport.EXTEND,
+        ser_format="pof",
+        scope="tenant",
+        extend=ExtendOptions(
+            host="directory.example.com", port=7574,
+            cluster="orders", proxy_service="SecureProxy", tls=tls,
+        ),
+    )
+
+For direct TLS, omit ``cluster`` and give the proxy host and port. The proxy
+service name is optional on a direct connection without a scope. Omit
+``ca_file`` for system trust. Omit both client files if the proxy does not
+require mutual TLS. Use an unencrypted PEM key with appropriate file permissions.
+The configured TLS name and trust settings stay fixed through discovery,
+redirection and reconnection. A proxy can supply one ordered redirect list of
+up to 32 targets. Only a TCP connection failure permits trying another target.
+Plaintext requires a numeric loopback address at every hop.
+
+NameService v1 lookup uses a temporary **cleartext** connection on subport 3.
+Specify the ordinary cluster port (1 through 65534). A direct proxy without
+a subport can also use port 65535. Use discovery only on a trusted network.
+Lookup carries the cluster and service
+names and never receives the client certificate or application token. Use
+direct TLS when discovery metadata must remain private.
+
+A deployment with a matching identity asserter can supply an opaque, pre-encoded
+``identity_token`` (1 byte to 8 MiB) in ``ExtendOptions``. It travels only over
+verified proxy TLS at connection and channel establishment. Treat this value as
+a secret. The client has no token issuer, renewal or anonymous retry. The stock
+CE 26.10 test proxy accepts mutual TLS and rejects the test application Subject.
+Check acceptance with the target deployment before relying on application identity.
+
+Cache handles and recovery
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Inspect ``session.transport`` and ``session.capabilities`` for the selected
 provider and its protocol versions. ``session.capabilities.supports("put")``
-checks adapter support for a Python cache method. A closed session reports
-an empty operation set. Support still depends on the arguments, deployment
-and storage configuration. On Extend, ``session.is_ready()`` reports local
-admission while the session is open. It cannot detect an idle peer failure.
+checks adapter support for a Python cache method. Support still depends on the
+arguments, deployment and storage configuration. On Extend, ``extend_endpoint``
+and ``extend_generation`` identify the current proxy and connection. A closed
+or disconnected session reports an empty operation set and no endpoint or
+generation. ``session.is_ready()`` indicates a negotiated cache service.
+It cannot detect a silent peer failure or guarantee storage availability.
 
 * ``get_cache`` and ``get_map`` share a handle by name within one session.
   Reuse requires matching cache options. A second session owns separate handles.
@@ -127,27 +182,36 @@ admission while the session is open. It cannot detect an idle peer failure.
 * ``put`` with default expiry (omitted, ``None`` or zero) and ``remove``
   request the previous value in the mutation itself. Both absence and a
   previous null return ``None``.
-* ``release`` ends local use of all aliases and sends a one-way channel close.
+* ``release`` ends local use of all aliases. It sends a one-way close for a
+  live channel and never reconnects just to close a channel.
   Reacquisition opens a new handle. Releasing a stale handle again has no
   effect. Session close retires its handles and leaves the stored data intact.
-  The local lifecycle events are ``CONNECTED``, ``CLOSED`` and ``RELEASED``.
+  Session close and local release emit ``CLOSED`` and ``RELEASED`` respectively.
 * Other cache operations, including ``destroy``, as well as near caches, listeners
   for entry events, queues, topics and direct gRPC channel access raise
   ``OperationNotSupportedError`` locally.
 
-Each Extend connection admits one exchange at a time with a 16 MiB frame
-limit. A request shares its timeout across admission and wire exchanges,
-including both steps of opening a cache. The configured request timeout or
+Concurrent calls share a queue with one active exchange. Each session admits
+up to 64 calls and 32 MiB of frozen operands, including the active call.
+Exceeding either limit raises ``BufferError``. Frames are limited to 16 MiB.
+A request shares its deadline across queuing, discovery, connection setup,
+channel acquisition and wire exchanges. The configured request timeout or
 ``request_timeout`` override is capped at ten seconds for this profile.
 Cancellation before dispatch sends nothing. A failed exchange after dispatch
 retires the connection. A lost or invalid write confirmation raises
 ``WriteOutcomeUnknown``. Cancellation remains ``asyncio.CancelledError`` with
 that uncertainty as its cause. Check authoritative state before deciding
-whether another write is safe. There is no automatic replay or reconnect.
+whether another write is safe.
 
-This initial profile was tested against a stock CE 26.10 loopback proxy.
-Discovery, redirection, secure endpoints, recovery and broader service profiles
-require separate qualification. Client publication remains separate.
+When a call observes connection loss it fails and emits ``DISCONNECTED``.
+The client never replays that operation. A later call can establish a fresh
+connection, repeating discovery when configured. ``RECONNECTED`` marks a new
+service connection. Unreleased handles open fresh channels on demand. This
+profile has no background reconnect loop or subscription recovery.
+
+The stock CE 26.10 tests use local Java proxies with direct plaintext and
+mutual TLS, scoped discovery, redirects and replacement after graceful and
+abrupt proxy loss. Client publication remains separate.
 
 gRPC readiness and reconnect
 ----------------------------
