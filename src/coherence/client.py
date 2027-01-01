@@ -1739,7 +1739,6 @@ class NamedCacheClient(_NearCacheClient[K, V]):
             codec, stream, _bulk_producer(_BulkKeys(codec, r.keys if keys is not None else None), processor=decode)
         )
 
-    @_pre_call_cache
     async def aggregate(
         self, aggregator: EntryAggregator[R], keys: Optional[set[K]] = None, filter: Optional[Filter] = None
     ) -> Optional[R]:
@@ -1747,8 +1746,9 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         mode = record_mode(aggregator, self._serializer.format)
         selected = filter.frames if isinstance(filter, _ViewKeys) else None
         decode = aggregate_decoder(
-            aggregator, self._request_factory.serializer, r.keys if keys is not None else selected
+            r.aggregator, self._request_factory.serializer, r.keys if keys is not None else selected
         )
+        await _wait_for_cache(self)
         results = await self._client_stub.aggregate(r)
         if decode is not None:
             return cast(R, decode(results.value))
@@ -2164,11 +2164,11 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
             raise
         return dispatcher
 
-    @_pre_call_cache
     async def aggregate(
         self, aggregator: EntryAggregator[R], keys: Optional[set[K]] = None, filter: Optional[Filter] = None
     ) -> Optional[R]:
         dispatcher: UnaryDispatcher[Optional[R]] = self._request_factory.aggregate_request(aggregator, keys, filter)
+        await _wait_for_cache(self)
         await dispatcher.dispatch(self._stream_handler)
         return dispatcher.result()
 

@@ -52,6 +52,14 @@ key or a collision fails the result. For example, JSON keys ``true`` and
 use an entry stream and keep the rows separate. A Python set or dictionary
 can also merge equal keys before the call.
 
+Known composite and reducer contracts come from the final serialized
+request, including controls emitted by application JSON handlers. The
+client validates the complete known result structure and encoded reducer
+keys before invoking application result readers. A cache key can appear
+only once across all groups of one reducer. Separate composite children
+have independent key scopes, even when built from the same reducer object.
+Unknown application aggregator results retain their custom decoding.
+
 Keep the same key schema across all participants. A server can materialize
 a key while building a result map, changing a boxed POF field to a compact
 integer or combining equal objects with a different JSON field order. A

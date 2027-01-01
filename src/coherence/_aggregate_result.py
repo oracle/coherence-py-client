@@ -12,8 +12,6 @@ from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Literal
 
 from . import _pof as wire
-from .aggregator import CompositeAggregator, GroupAggregator, PriorityAggregator, ReducerAggregator
-from .extractor import MultiExtractor
 from .serialization import MAGIC_BYTE, PofSerializer, Serializer, _key_number, _key_object
 
 
@@ -24,26 +22,57 @@ class _Plan:
     width: int = 0
 
 
-def _plan(agent: object, depth: int = 0) -> _Plan | None:
+def _plan(node: Any, native: bool, depth: int = 0) -> _Plan | None:
     if depth > wire._MAX_DEPTH:
         raise ValueError("Aggregate nesting limit exceeded")
-    if isinstance(agent, PriorityAggregator):
-        return _plan(agent.aggregator, depth + 1)
-    if isinstance(agent, GroupAggregator):
-        label = agent.extractor
-        width = len(label.extractors) if isinstance(label, MultiExtractor) else 0
-        return _Plan("group", (_plan(agent.aggregator, depth + 1),), width)
-    if isinstance(agent, ReducerAggregator):
+    if native:
+        if not isinstance(node, wire.UserType):
+            return None
+        name: str | int = node.type_id
+        fields: Any = dict(node.properties)
+        delegate = fields.get(10 if name == 39 else 1)
+        children = fields.get(0)
+        label = fields.get(0)
+        multi = isinstance(label, wire.UserType) and label.type_id == 54
+        labels = dict(label.properties).get(0) if multi else None
+        children = children.values if isinstance(children, wire.ObjectArray) else children
+        labels = labels.values if isinstance(labels, wire.ObjectArray) else labels
+    else:
+        if not isinstance(node, dict):
+            return None
+        name = node.get("@class", "").removeprefix("util.")
+        delegate, children, label = node.get("aggregator"), node.get("aggregators"), node.get("extractor")
+        multi = isinstance(label, dict) and label.get("@class", "").removeprefix("util.") == "extractor.MultiExtractor"
+        labels = label.get("extractors") if isinstance(label, dict) and multi else None
+    if name in (39, "aggregator.PriorityAggregator"):
+        return _plan(delegate, native, depth + 1)
+    if name in (34, "aggregator.GroupAggregator"):
+        width = 0
+        if multi:
+            if not isinstance(labels, (list, tuple)) or len(labels) < 2:
+                raise ValueError("Invalid compound group extractor")
+            width = len(labels)
+        return _Plan("group", (_plan(delegate, native, depth + 1),), width)
+    if name in (250, "aggregator.ReducerAggregator"):
         return _Plan("reduce")
-    if isinstance(agent, CompositeAggregator):
-        children = tuple(_plan(a, depth + 1) for a in agent.aggregators)
-        return _Plan("composite", children)
+    if name in (26, "aggregator.CompositeAggregator"):
+        if not isinstance(children, (list, tuple)):
+            raise ValueError("Invalid composite aggregate children")
+        return _Plan("composite", tuple(_plan(child, native, depth + 1) for child in children))
     return None
 
 
-def aggregate_decoder(agent: object, codec: Serializer, keys: Iterable[bytes] | None) -> Callable[[bytes], Any] | None:
-    """Freeze the result shape and the exact keys already serialized for the request."""
-    plan = _plan(agent)
+def aggregate_decoder(agent: bytes, codec: Serializer, keys: Iterable[bytes] | None) -> Callable[[bytes], Any] | None:
+    """Freeze known contracts from owned request bytes, without application decoding."""
+    native = isinstance(codec, PofSerializer)
+    if native:
+        reader = wire._FrameReader(agent, framed=True)
+        node = reader.read()
+        if reader.pos != len(agent):
+            raise ValueError("Trailing aggregate control bytes")
+    else:
+        node = json.loads(agent[1:], object_pairs_hook=_key_object, parse_int=_Number, parse_float=_Number)
+    plan = _plan(node, native)
     if plan is None:
         return None
     expected = None if keys is None else frozenset(codec._key_identity(k) for k in keys)
@@ -91,6 +120,36 @@ def _json_result(frame: bytes, codec: Serializer, plan: _Plan, expected: frozens
     if not frame.startswith(MAGIC_BYTE):
         raise ValueError("Invalid JSON aggregate result")
     root = json.loads(frame[1:].decode(), object_pairs_hook=_key_object, parse_int=_Number, parse_float=_Number)
+    seen: dict[int, set[bytes]] = {}
+    budget = wire._Budget()
+
+    def validate(node: Any, shape: _Plan | None, depth: int) -> None:
+        budget.consume(depth)
+        if shape is None:
+            return
+        if shape.kind == "composite":
+            if not isinstance(node, list) or len(node) != len(shape.children):
+                raise ValueError("Invalid composite aggregate result")
+            for item, child in zip(node, shape.children, strict=True):
+                validate(item, child, depth + 1)
+            return
+        if not isinstance(node, dict) or not isinstance(node.get("entries"), list):
+            raise ValueError("Expected aggregate map entries")
+        for entry in node["entries"]:
+            budget.consume(depth + 1)
+            if not isinstance(entry, dict):
+                raise ValueError("Expected aggregate map entry")
+            if shape.kind == "reduce":
+                if entry.get("key") is None:
+                    raise ValueError("Missing reducer key")
+                raw = _json_frame(entry["key"], key=True)
+                _check_identity(codec._key_identity(raw), seen.setdefault(id(shape), set()), expected)
+            elif shape.width:
+                _label(entry.get("key"), shape.width)
+            validate(entry.get("value"), shape.children[0] if shape.children else None, depth + 1)
+
+    # Check the complete known structure before a leaf or key invokes application code.
+    validate(root, plan, 0)
 
     def visit(node: Any, shape: _Plan | None) -> Any:
         if shape is None:
@@ -103,7 +162,6 @@ def _json_result(frame: bytes, codec: Serializer, plan: _Plan, expected: frozens
             raise ValueError("Expected aggregate map entries")
         rows: list[tuple[tuple[Any, ...], Any]] = []
         result: dict[Any, Any] = OrderedDict() if node.get("@ordered") is True else {}
-        seen: set[bytes] = set()
         for entry in node["entries"]:
             if not isinstance(entry, dict):
                 raise ValueError("Expected aggregate map entry")
@@ -114,7 +172,6 @@ def _json_result(frame: bytes, codec: Serializer, plan: _Plan, expected: frozens
                     raise ValueError("Missing reducer key")
                 raw = _json_frame(entry["key"], key=True)
                 identity = codec._key_identity(raw)
-                _check_identity(identity, seen, expected)
                 key = codec.deserialize_key(raw)
                 if codec._key_identity(codec.serialize_key(key)) != identity:
                     raise ValueError("Non-reproducible JSON reducer key")
@@ -134,7 +191,44 @@ def _pof_result(frame: bytes, codec: PofSerializer, plan: _Plan, expected: froze
     from ._pof_controls import ResultReader
     from .pof import PofContext
 
-    # Share one reader and its depth, size and value budgets with all leaves.
+    structural = wire._FrameReader(frame, framed=True)
+    seen: dict[int, set[bytes]] = {}
+
+    def validate(shape: _Plan | None, depth: int) -> None:
+        if shape is None:
+            structural.read(depth)
+            return
+        structural.consume(depth)
+        tag = structural.packed()
+        if shape.kind == "composite":
+            if tag not in (wire._ARRAY, wire._COLLECTION) or structural.count() != len(shape.children):
+                raise wire.PofError("Invalid composite aggregate result")
+            for child in shape.children:
+                validate(child, depth + 1)
+            return
+        if tag == 17:
+            if structural.packed() != 0 or structural.packed() != -1:
+                raise wire.PofError("Invalid POF empty result")
+            return
+        if tag != wire._MAP:
+            raise wire.PofError("Expected aggregate map")
+        for _ in range(structural.count(2)):
+            start = structural.pos
+            label = structural.read(depth + 1)
+            if shape.kind == "reduce":
+                raw = wire._MARKER + frame[start : structural.pos]
+                if raw == wire._MARKER + wire._packed_bytes(wire._NULL):
+                    raise wire.PofError("Missing reducer key")
+                _check_identity(raw, seen.setdefault(id(shape), set()), expected)
+            elif shape.width:
+                values = list(label.values) if isinstance(label, wire.ObjectArray) else label
+                _label(values, shape.width)
+            validate(shape.children[0] if shape.children else None, depth + 1)
+
+    validate(plan, 0)
+    if structural.pos != len(frame):
+        raise wire.PofError("Trailing data after POF aggregate result")
+    # Share one application reader and its budgets with all leaves after raw validation.
     reader = ResultReader(codec._context or PofContext(), frame)
 
     def visit(shape: _Plan | None, depth: int) -> Any:
@@ -153,13 +247,11 @@ def _pof_result(frame: bytes, codec: PofSerializer, plan: _Plan, expected: froze
             raise wire.PofError("Expected aggregate map")
         rows: list[tuple[tuple[Any, ...], Any]] = []
         result: dict[Any, Any] = {}
-        seen: set[bytes] = set()
         for _ in range(reader.count(2)):
             start = reader.pos
             key = reader.read(depth + 1)
             if shape.kind == "reduce":
                 raw = wire._MARKER + frame[start : reader.pos]
-                _check_identity(raw, seen, expected)
                 codec._check_received_key(key, raw, codec._encode)
             if shape.width:
                 rows.append((_label(key, shape.width), visit(shape.children[0], depth + 1)))

@@ -101,7 +101,7 @@ def test_pof_row_widths_and_frozen_plan() -> None:
     codec = PofSerializer()
     components = [IDENTITY, E.key()]
     group = A.group_by(MultiExtractor(components), A.count())
-    decoder = aggregate_decoder(A.priority(group), codec, None)
+    decoder = aggregate_decoder(codec.serialize_control(A.priority(group)), codec, None)
     assert decoder
     components.clear()
     frame = bytes.fromhex("155b02 5502 4101 64 4103 5502 4201 64 4104")

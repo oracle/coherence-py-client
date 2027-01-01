@@ -25,6 +25,7 @@ from coherence.event import MapEvent, MapListener
 from coherence.filter import LikeFilter, MapEventFilter
 from coherence.serialization import proxy
 from tests import pof_evolution, pof_frames, pof_hierarchy, pof_map_deltas, pof_nested_edits, pof_opaque
+from tests.aggregate_final import aggregate_final
 from tests.aggregate_results import aggregate_results
 from tests.aggregation_controls import aggregation_controls
 from tests.association import associated_queries, partition_queries, register_routes, routed_keys
@@ -707,6 +708,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                             for service in ("pof", "java"):
                                 runner.run(empty_selection(session, service))
                                 runner.run(aggregate_results(session, service))
+                                runner.run(aggregate_final(session, service))
                                 runner.run(numeric_aggregates(session, service, old_max))
                                 runner.run(decimal_aggregates(session, service))
                                 runner.run(comparator_extrema(session, service))
