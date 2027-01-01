@@ -665,15 +665,19 @@ and put the highest scores first, use the following query.
     )
 
 Use identity, key or a direct public field on a dictionary or an object
-with stored attributes. A null record has null fields. A missing field
-on a non-null record raises an error. Methods and nested paths are
-unsupported. Supported predicates include constant and logical filters,
+with stored attributes. Dotted property expressions such as ``child.active``
+traverse up to 64 direct fields. Paths are frozen when selection starts. A
+null record or parent has null fields. A missing field on a non-null record
+raises an error. Properties, methods, indexed container access and POF
+property indexes are unsupported. Supported predicates include constant and logical filters,
 comparisons, null tests, membership and ranges. Each comparison requires
 the same scalar type on both sides. Use Python signed 64-bit integers,
-POF Int32 or Int64, or strings. Null sorts first ascending and last descending.
+POF Int32 or Int64, strings, or booleans. Boolean false sorts before true;
+booleans never compare as integers. Null sorts first ascending and last descending.
 It fails ordered tests and membership. Strings use Java UTF-16 ordering.
 Ties use ascending serialized keys in either direction. Expressions allow
-64 levels and 65,536 nodes and membership operands combined.
+64 levels and 65,536 nodes, field steps and membership operands combined.
+These local read expressions do not expand proposed-entry write admission.
 
 Unsupported expressions raise locally. For arbitrary Python logic use
 ``select`` with callbacks. For fresh storage results use the source methods.

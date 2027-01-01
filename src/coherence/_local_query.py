@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 from . import _pof
 from . import filter as f
-from .extractor import IdentityExtractor, KeyExtractor, UniversalExtractor
+from .extractor import ChainedExtractor, IdentityExtractor, KeyExtractor, UniversalExtractor
 
 _Test = Callable[[Any, Any], bool]
 _Field = Callable[[Any, Any], Any]
@@ -31,39 +31,55 @@ _ALL = (f.AllFilter, f.AndFilter, f.BetweenFilter)
 _ANY = (f.AnyFilter, f.OrFilter)
 
 
-def _field(expression: object) -> _Field:
+def _field(expression: object, charge: Callable[[], None] | None = None) -> _Field:
     use_key = type(expression) is KeyExtractor
     if type(expression) is KeyExtractor:
         expression = expression.extractor
     if type(expression) is IdentityExtractor:
         return lambda key, value: key if use_key else value
-    if type(expression) is not UniversalExtractor or expression.params is not None:
-        raise ValueError("Expected an identity, key or direct field extractor")
-    name = expression.name
-    if not isinstance(name, str) or not name.isidentifier() or name.startswith("_"):
-        raise ValueError("Expected a public direct field")
+    steps = expression.extractors if type(expression) is ChainedExtractor else (expression,)
+    if not isinstance(steps, (list, tuple)) or not 1 <= len(steps) <= 64:
+        raise ValueError("Local field path must contain 1 to 64 steps")
+    names: list[str] = []
+    for step in steps:
+        if type(step) is not UniversalExtractor or step.params is not None:
+            raise ValueError("Expected an identity, key or direct field path")
+        name = step.name
+        if not isinstance(name, str) or not name.isidentifier() or name.startswith("_"):
+            raise ValueError("Expected a public direct field")
+        if charge is not None:
+            charge()
+        names.append(name)
+    path = tuple(names)
 
     def read(key: Any, value: Any) -> Any:
         obj = key if use_key else value
-        if obj is None:
-            return None
-        # Do not invoke a property getter or resolve a dotted path.
-        fields = obj if type(obj) is dict else vars(obj)
-        if name not in fields:
-            raise ValueError(f"Missing local field {name}")
-        return fields[name]
+        for name in path:
+            if obj is None:
+                return None
+            # Read stored fields only; never invoke a property getter or a method.
+            try:
+                fields = obj if type(obj) is dict else vars(obj)
+            except TypeError as error:
+                raise TypeError("Local field paths require stored fields") from error
+            if name not in fields:
+                raise ValueError(f"Missing local field {name}")
+            obj = fields[name]
+        return obj
 
     return read
 
 
 def _scalar(value: Any) -> bytes | int:
+    if type(value) is bool:
+        return value
     if type(value) is str:
         return value.encode("utf-16-be")
     if type(value) in (_pof.Int32, _pof.Int64):
         value = value.value
     if type(value) is int and -(1 << 63) <= value < 1 << 63:
         return value
-    raise TypeError("Expected a string or signed integer for a local comparison")
+    raise TypeError("Expected a boolean, string or signed integer for a local comparison")
 
 
 def local_order(expression: object) -> _Field:
@@ -84,8 +100,8 @@ def local_order(expression: object) -> _Field:
     return order
 
 
-def _comparison(node: f.ComparisonFilter) -> _Test:
-    read = _field(node.extractor)
+def _comparison(node: f.ComparisonFilter, charge: Callable[[], None]) -> _Test:
+    read = _field(node.extractor, charge)
     target = node.value
     operation = _COMPARE[type(node)]
     if target is None:
@@ -107,7 +123,7 @@ def _comparison(node: f.ComparisonFilter) -> _Test:
 
 
 def _membership(node: f.InFilter, charge: Callable[[], None]) -> _Test:
-    read = _field(node.extractor)
+    read = _field(node.extractor, charge)
     choices: set[bytes | int] = set()
     kind: type | None = None
     operands: Any = node.value
@@ -163,7 +179,7 @@ def local_filter(predicate: f.Filter) -> _Test:
         if type(node) is f.InFilter:
             return _membership(node, charge)
         if isinstance(node, f.ComparisonFilter) and kind in _COMPARE:
-            return _comparison(node)
+            return _comparison(node, charge)
         raise ValueError("Unsupported local predicate")
 
     return compile_node(predicate, 1)
