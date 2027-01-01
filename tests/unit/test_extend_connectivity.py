@@ -102,10 +102,12 @@ def test_only_complete_correlated_redirect_accepted() -> None:
     ):
         with pytest.raises((ValueError, wire.Rejected)):
             decode(malformed)
+    ordinary = wire.Response(data)
     with pytest.raises(wire.Rejected):
-        wire.Response(data).decode(0, 3, 0, 1, wire.Response.connection)
+        ordinary.decode(0, 3, 0, 1, wire.Response.connection)
+    missing_echo = wire.Response(CONNECTED)
     with pytest.raises(wire.ProtocolError):
-        wire.Response(CONNECTED).decode(0, 3, 0, 1, wire.Response.connection, redirected=True)
+        missing_echo.decode(0, 3, 0, 1, wire.Response.connection, redirected=True)
 
 
 def negotiated(*, redirected: bool = False) -> Peer:
@@ -175,8 +177,11 @@ async def test_no_unsafe_redirect(monkeypatch: pytest.MonkeyPatch, failure: str)
         ]
     )
     monkeypatch.setattr(route, "_streams", streams)
-    with pytest.raises((ssl.SSLCertVerificationError, ValueError)):
-        await route.connect(PofSerializer(), asyncio.get_running_loop().time() + 2)
+    codec = PofSerializer()
+    deadline = asyncio.get_running_loop().time() + 2
+    expected = ssl.SSLCertVerificationError if failure == "tls" else ValueError
+    with pytest.raises(expected):
+        await route.connect(codec, deadline)
     assert first.closed
     assert streams.await_count == (2 if failure in ("recursive", "tls") else 1)
     if failure == "recursive":
@@ -232,6 +237,21 @@ async def test_close_interrupts_mutation_and_rejects_waiter(peer: Peer) -> None:
     assert cache.released
     assert len(peer.sent) == 5
     assert peer.closed
+
+
+@pytest.mark.asyncio
+async def test_caller_cancellation_wins_over_simultaneous_session_close(peer: Peer) -> None:
+    session, cache = await public_cache(peer)
+    async with asyncio.timeout(2):
+        write = asyncio.create_task(cache.put("key", "value"))
+        await peer.wrote.wait()
+        write.cancel()
+        await session.close()
+        with pytest.raises(asyncio.CancelledError) as cancelled:
+            await write
+    assert isinstance(cancelled.value.__cause__, WriteOutcomeUnknown)
+    assert peer.closed
+    assert len(peer.sent) == 5
 
 
 @pytest.mark.asyncio

@@ -159,18 +159,23 @@ def options(endpoint: ExtendOptions) -> Options:
 
 async def check_refusals(directory: Path, discovered: ExtendOptions, tls: ExtendTLS) -> None:
     subject = (directory / "subject.pof").read_bytes()
+    missing = options(replace(discovered, proxy_service="Missing"))
     with pytest.raises(LookupError):
-        await Session.create(options(replace(discovered, proxy_service="Missing")))
+        await Session.create(missing)
     for invalid in (replace(tls, server_name="wrong.test"), replace(tls, ca_file=str(directory / "client.pem"))):
+        invalid_tls = options(replace(discovered, tls=invalid))
         with pytest.raises(ssl.SSLCertVerificationError):
-            await Session.create(options(replace(discovered, tls=invalid)))
+            await Session.create(invalid_tls)
     no_client = replace(tls, cert_file=None, key_file=None)
+    missing_cert = options(replace(discovered, tls=no_client))
     with pytest.raises((OSError, asyncio.IncompleteReadError)):
-        await Session.create(options(replace(discovered, tls=no_client)))
+        await Session.create(missing_cert)
+    wrong_cluster = options(replace(discovered, cluster="wrong-cluster"))
     with pytest.raises((Rejected, ConnectionError, asyncio.IncompleteReadError)):
-        await Session.create(options(replace(discovered, cluster="wrong-cluster")))
+        await Session.create(wrong_cluster)
+    unsupported_identity = options(replace(discovered, identity_token=subject))
     with pytest.raises((Rejected, ConnectionError, asyncio.IncompleteReadError, ProtocolError)):
-        await Session.create(options(replace(discovered, identity_token=subject)))
+        await Session.create(unsupported_identity)
     print("Verified Extend refusals for missing service, trust, name, client certificate, cluster and Subject")
 
 

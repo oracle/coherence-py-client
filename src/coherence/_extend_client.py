@@ -121,10 +121,22 @@ class ExtendSession(Session):
             _unsupported()
         super().on(event, callback)
 
+    def _require_open(self, interrupted: asyncio.CancelledError | None = None) -> None:
+        if not self.closed:
+            return
+        if interrupted is not None:
+            # Only translate cancellation of our private transport task by
+            # close(). The caller's own cancellation always takes priority.
+            caller = asyncio.current_task()
+            if caller is not None and caller.cancelling():
+                return
+            if isinstance(interrupted.__cause__, _extend.UncertainWrite):
+                raise interrupted.__cause__ from None
+        raise ConnectionError("Extend session closed") from interrupted
+
     async def _run(self, deadline: float, size: int, operation: Callable[[], Coroutine[Any, Any, T]]) -> T:
         # The bound covers queued frozen operands and the active operation.
-        if self.closed:
-            raise ConnectionError("Extend session closed")
+        self._require_open()
         if self._pending >= _MAX_PENDING or self._pending_bytes + size > _MAX_PENDING_BYTES:
             raise BufferError("Extend pending request limit exceeded")
         self._pending += 1
@@ -141,8 +153,7 @@ class ExtendSession(Session):
             self._pending_bytes -= size
 
     async def _execute(self, deadline: float, operation: Callable[[], Coroutine[Any, Any, T]]) -> T:
-        if self.closed:
-            raise ConnectionError("Extend session closed")
+        self._require_open()
         if asyncio.get_running_loop().time() >= deadline:
             raise TimeoutError("Extend admission deadline expired")
         # Own the transport task so close can interrupt dialing, TLS or an
@@ -152,12 +163,8 @@ class ExtendSession(Session):
         try:
             return await task
         except asyncio.CancelledError as error:
-            caller = asyncio.current_task()
-            if not self.closed or (caller is not None and caller.cancelling()):
-                raise
-            if isinstance(error.__cause__, _extend.UncertainWrite):
-                raise error.__cause__ from None
-            raise ConnectionError("Extend session closed") from error
+            self._require_open(error)
+            raise
         finally:
             self._active = None
 
