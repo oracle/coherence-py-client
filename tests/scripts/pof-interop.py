@@ -50,6 +50,7 @@ from tests.event_projection import event_projection
 from tests.extend_controls import extend_controls
 from tests.extracted_views import extracted_views
 from tests.filtered_pages import filtered_pages, has_numbered_pages
+from tests.final_operands import final_operands
 from tests.index_transfer import run_transfers
 from tests.json_keys import check_json_keys
 from tests.key_views import key_views
@@ -765,6 +766,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(control_lists(session, writer, service))
                                 runner.run(conditional_guards(session, writer, service))
                                 runner.run(nested_arithmetic(session, writer, service))
+                                runner.run(final_operands(session, writer, service))
                                 runner.run(versioned_controls(session, writer, service))
                                 runner.run(bean_paths(session, storage, service))
                                 runner.run(required_extractors(session, writer, service))

@@ -1705,15 +1705,16 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         v = await self._client_stub.size(r)
         return v.value
 
-    @_pre_call_cache
     async def invoke(self, key: K, processor: EntryProcessor[R]) -> Optional[R]:
         r = self._request_factory.invoke_request(key, processor)
-        decode = processor_decoder(processor, self._request_factory.serializer)
-        with _CacheMutation(self, (key,)):
+        codec = self._request_factory.serializer
+        decode = processor_decoder(processor, codec)
+        identities = (codec._key_identity(r.key),)
+        await _wait_for_cache(self)
+        with _CacheMutation(self, None, identities=identities):
             v = await self._client_stub.invoke(r)
             return decode(v.value)
 
-    @_pre_call_cache
     async def invoke_all(
         self,
         processor: EntryProcessor[R],
@@ -1721,12 +1722,16 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         filter: Optional[Filter] = None,
     ) -> AsyncIterator[MapEntry[K, R]]:
         r = self._request_factory.invoke_all_request(processor, keys, filter)
-        if keys is not None and not r.keys:
+        codec = self._request_factory.serializer
+        decode = processor_decoder(processor, codec)
+        frames = tuple(r.keys) if keys is not None else None
+        identities = None if frames is None else tuple(codec._key_identity(frame) for frame in frames)
+        await _wait_for_cache(self)
+        if frames == ():
             # After validating the selector and processor, avoid dispatch
             # and leave all near readers untouched for an empty selection.
             return _EmptyStream()
-        decode = processor_decoder(processor, self._request_factory.serializer)
-        write = _CacheMutation(self, keys)
+        write = _CacheMutation(self, None, identities=identities)
         try:
             stream = self._client_stub.invokeAll(r)
             # A reader can open during the RPC even if no front was attached at dispatch.
@@ -1734,10 +1739,7 @@ class NamedCacheClient(_NearCacheClient[K, V]):
         except BaseException:
             write.finish(True)
             raise
-        codec = self._request_factory.serializer
-        return _Stream(
-            codec, stream, _bulk_producer(_BulkKeys(codec, r.keys if keys is not None else None), processor=decode)
-        )
+        return _Stream(codec, stream, _bulk_producer(_BulkKeys(codec, frames), processor=decode))
 
     async def aggregate(
         self, aggregator: EntryAggregator[R], keys: Optional[set[K]] = None, filter: Optional[Filter] = None
@@ -2133,14 +2135,17 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
         await dispatcher.dispatch(self._stream_handler)
         return dispatcher.result()
 
-    @_pre_call_cache
     async def invoke(self, key: K, processor: EntryProcessor[R]) -> Optional[R]:
         dispatcher: UnaryDispatcher[Optional[R]] = self._request_factory.invoke_request(key, processor)
-        with _CacheMutation(self, (key,)):
+        frames = self._request_factory._invoke_keys(dispatcher)
+        assert frames is not None
+        identities = tuple(self._serializer._key_identity(frame) for frame in frames)
+        await _wait_for_cache(self)
+        self._request_factory._bind_invoke(dispatcher)
+        with _CacheMutation(self, None, identities=identities):
             await dispatcher.dispatch(self._stream_handler)
             return dispatcher.result()
 
-    @_pre_call_cache
     async def invoke_all(
         self,
         processor: EntryProcessor[R],
@@ -2150,12 +2155,16 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
         dispatcher: StreamingDispatcher[MapEntry[K, R]] = self._request_factory.invoke_all_request(
             processor, keys, filter
         )
-        if keys is not None and not keys:
+        frames = self._request_factory._invoke_keys(dispatcher)
+        identities = None if frames is None else tuple(self._serializer._key_identity(frame) for frame in frames)
+        await _wait_for_cache(self)
+        if frames == ():
             # An empty selection must not trigger the whole-cache mutation fence.
             return _EmptyStream()
         # Returning the iterator does not complete the mutation. Finish even if the
         # caller never iterates, cancels, or receives a terminal error after rows.
-        write = _CacheMutation(self, keys)
+        self._request_factory._bind_invoke(dispatcher)
+        write = _CacheMutation(self, None, identities=identities)
         dispatcher._on_terminal = write.finish
         try:
             await dispatcher.dispatch(self._stream_handler)

@@ -31,6 +31,18 @@ or removing an item in the caller's list does not change an existing control.
 These are shallow copies: child controls and nested argument values remain
 shared. Configure those objects before sharing a control between operations.
 
+JSON validation checks known numeric operands, updater/manipulator children,
+and method-invocation options after application encoding, before dispatch.
+Zero operands, nullable ordinary update values, whole-value operations and
+opaque method arguments remain supported. Unknown application control aliases
+keep their own contracts. Method invocation still requires server-side support
+and permission; successful local encoding does not establish either.
+
+Invocations retain their encoded key targets while waiting for readiness.
+Changing a caller-owned key or selection during that wait cannot redirect
+the mutation or its near-cache invalidation. An empty prepared selection
+remains empty even if the caller later adds keys.
+
 .. code-block:: python
 
     reads = Processors.extract("name").and_then(Processors.extract("age"))
