@@ -1432,6 +1432,7 @@ class RequestFactoryV1:
                     cache_request.agent,
                     self._serializer,
                     cache_request.keys.keys.values if keys is not None else selected,
+                    empty_numeric=True,
                 ),
             ),
         )

@@ -177,7 +177,7 @@ JSON sessions and are unavailable for continuous aggregation.
 Choosing numeric arithmetic
 ---------------------------
 
-With a POF session, choose the arithmetic that matches the data. For
+Choose the arithmetic that matches the data. For
 example, suppose a cache holds two Java Long values, ``2**60 + 1`` and
 ``2**60``. Java converts these values through double precision for
 ``sum``, losing the low bit. An explicit Long sum keeps it.
@@ -191,22 +191,32 @@ example, suppose a cache holds two Java Long values, ``2**60 + 1`` and
     assert total == pof.Int64(2**61 + 1)
 
 * ``long_sum``, ``long_min`` and ``long_max`` use Java's
-  ``Number.longValue()`` conversion and return ``pof.Int64``. Fractional
+  ``Number.longValue()`` conversion and return exact Python ``int`` in JSON
+  or ``pof.Int64`` in POF. Fractional
   values truncate toward zero. The sum wraps on signed 64-bit overflow.
 * ``double_sum``, ``double_average``, ``double_min`` and ``double_max``
-  use double precision and return ``pof.Float64``. Use the result's
-  ``.value`` to obtain the Python number.
+  use double precision and return Python ``float`` in JSON or
+  ``pof.Float64`` in POF. For POF use ``.value`` to obtain the Python number.
 * All seven skip null extractions and return ``None`` if no numbers remain.
   They accept a property name or extractor and can be combined with
-  ``priority``, ``group_by`` and ``and_then``. They require POF even inside
-  another aggregator. The stock JSON serializer lacks these aliases.
+  ``priority``, ``group_by`` and ``and_then``. JSON requires the published
+  aliases from `Java #264 <https://github.com/oracle/coherence/issues/264>`_
+  on the deployment. Older servers can reject these requests. Python does
+  not infer support from version labels, substitute decimal arithmetic,
+  retry, or enable these controls for continuous aggregation.
   The existing ``sum`` and ``average`` requests keep their decimal arithmetic.
 
 Check older deployments before using ``double_max``. On affected servers
 even the maximum of two negative numbers or zeros can be Java's smallest
 positive double. Use a server with the
 `Java DoubleMax fix <https://github.com/oracle/coherence/issues/256>`_.
-Python returns the server result unchanged.
+Python returns the server result unchanged. Historical ``double_min``
+can return the largest finite double for an input containing only positive
+infinity; enabling JSON does not change that server arithmetic. JSON quoted
+``NaN`` and infinities are interpreted as numbers only for explicit double
+aggregate results. Ordinary cache strings retain their meaning. On protocol
+1 an empty scalar numeric result is null only after a matching successful
+completion; protocol 0 still requires a result frame.
 
 Continuous aggregation
 ----------------------

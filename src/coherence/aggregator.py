@@ -119,31 +119,46 @@ class DecimalMaxAggregator(_PofNumericAggregator[Decimal]):
     """Return the greatest numeric value after Java BigDecimal conversion."""
 
 
-class LongSumAggregator(_PofNumericAggregator[Int64]):
+class _PrimitiveNumericAggregator(_PofNumericAggregator[R]):
+    """Explicit arithmetic with JSON aliases on qualified Java deployments."""
+
+    def __init__(self, extractor_or_property: ExtractorExpression[T, E]):
+        super().__init__(extractor_or_property)
+        self.parallel = False
+
+
+@proxy("aggregator.LongSum")
+class LongSumAggregator(_PrimitiveNumericAggregator[int | Int64]):
     """Sum Java long values with signed 64-bit wraparound."""
 
 
-class LongMinAggregator(_PofNumericAggregator[Int64]):
+@proxy("aggregator.LongMin")
+class LongMinAggregator(_PrimitiveNumericAggregator[int | Int64]):
     """Return the minimum after Java long conversion."""
 
 
-class LongMaxAggregator(_PofNumericAggregator[Int64]):
+@proxy("aggregator.LongMax")
+class LongMaxAggregator(_PrimitiveNumericAggregator[int | Int64]):
     """Return the maximum after Java long conversion."""
 
 
-class DoubleSumAggregator(_PofNumericAggregator[Float64]):
+@proxy("aggregator.DoubleSum")
+class DoubleSumAggregator(_PrimitiveNumericAggregator[float | Float64]):
     """Sum Java double values."""
 
 
-class DoubleAverageAggregator(_PofNumericAggregator[Float64]):
+@proxy("aggregator.DoubleAverage")
+class DoubleAverageAggregator(_PrimitiveNumericAggregator[float | Float64]):
     """Average Java double values."""
 
 
-class DoubleMinAggregator(_PofNumericAggregator[Float64]):
+@proxy("aggregator.DoubleMin")
+class DoubleMinAggregator(_PrimitiveNumericAggregator[float | Float64]):
     """Return the minimum after Java double conversion."""
 
 
-class DoubleMaxAggregator(_PofNumericAggregator[Float64]):
+@proxy("aggregator.DoubleMax")
+class DoubleMaxAggregator(_PrimitiveNumericAggregator[float | Float64]):
     """Return the maximum after Java double conversion."""
 
 
@@ -657,38 +672,44 @@ class Aggregators:
         return DecimalMaxAggregator(extractor_or_property)
 
     @staticmethod
-    def long_sum(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Int64]:
-        """Sum Java long values with signed 64-bit wraparound. Requires POF. Returns ``Int64`` or ``None``."""
+    def long_sum(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[int | Int64]:
+        """Sum Java long values with signed 64-bit wraparound.
+
+        Returns ``int`` in JSON, ``Int64`` in POF, or ``None``."""
         return LongSumAggregator(extractor_or_property)
 
     @staticmethod
-    def long_min(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Int64]:
-        """Return the minimum after Java long conversion. Requires POF. Returns ``Int64`` or ``None``."""
+    def long_min(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[int | Int64]:
+        """Return the minimum after Java long conversion. Returns ``int`` in JSON, ``Int64`` in POF, or ``None``."""
         return LongMinAggregator(extractor_or_property)
 
     @staticmethod
-    def long_max(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Int64]:
-        """Return the maximum after Java long conversion. Requires POF. Returns ``Int64`` or ``None``."""
+    def long_max(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[int | Int64]:
+        """Return the maximum after Java long conversion. Returns ``int`` in JSON, ``Int64`` in POF, or ``None``."""
         return LongMaxAggregator(extractor_or_property)
 
     @staticmethod
-    def double_sum(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Float64]:
-        """Sum Java double values. Requires POF. Returns ``Float64`` or ``None``."""
+    def double_sum(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[float | Float64]:
+        """Sum Java double values. Returns ``float`` in JSON, ``Float64`` in POF, or ``None``."""
         return DoubleSumAggregator(extractor_or_property)
 
     @staticmethod
-    def double_average(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Float64]:
-        """Average Java double values. Requires POF. Returns ``Float64`` or ``None``."""
+    def double_average(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[float | Float64]:
+        """Average Java double values. Returns ``float`` in JSON, ``Float64`` in POF, or ``None``."""
         return DoubleAverageAggregator(extractor_or_property)
 
     @staticmethod
-    def double_min(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Float64]:
-        """Return the minimum after Java double conversion. Requires POF. Returns ``Float64`` or ``None``."""
+    def double_min(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[float | Float64]:
+        """Return the minimum after Java double conversion.
+
+        Returns ``float`` in JSON, ``Float64`` in POF, or ``None``."""
         return DoubleMinAggregator(extractor_or_property)
 
     @staticmethod
-    def double_max(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[Float64]:
-        """Return the maximum after Java double conversion. Requires POF. Returns ``Float64`` or ``None``."""
+    def double_max(extractor_or_property: ExtractorExpression[T, E]) -> EntryAggregator[float | Float64]:
+        """Return the maximum after Java double conversion.
+
+        Returns ``float`` in JSON, ``Float64`` in POF, or ``None``."""
         return DoubleMaxAggregator(extractor_or_property)
 
     @staticmethod
