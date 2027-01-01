@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copyright (c) 2026 Oracle and/or its affiliates.
+# Copyright (c) 2026, 2027 Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 set -euo pipefail
@@ -22,5 +22,5 @@ env/bin/python -I -m pip check
 # active Poetry environment, including an editable install of the checkout.
 mkdir tests
 touch tests/__init__.py
-cp "$tests"/{installed_wheel,empty_reducers,empty_selection,aggregate_results,bulk_targets}.py tests/
+cp "$tests"/{installed_wheel,wheel_install,empty_reducers,empty_selection,aggregate_results,bulk_targets}.py tests/
 env/bin/python -E -s -m tests.installed_wheel "$wheel" "$fixtures" "$classpath" "$@"

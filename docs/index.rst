@@ -8,6 +8,7 @@
    :hidden:
 
    installation
+   transports
    sessions
    messaging
    concurrent

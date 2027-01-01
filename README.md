@@ -14,7 +14,10 @@ and bounded queries. It supports direct connections, scoped NameService
 discovery, TLS with optional client certificates, and
 [recoverable listeners, near caches and read-only views](https://github.com/oracle/coherence-py-client/blob/main/docs/sessions.rst#native-extend-subscriptions).
 Subscription recovery can miss events during an outage.
-Choose the transport explicitly per session.
+See [Choosing a transport](https://github.com/oracle/coherence-py-client/blob/main/docs/transports.rst)
+for a migration example, the tested server profiles, and the separate
+requirements for native Topics and cache-backed queues. Use a wheel built
+from this source for those checks. The released package may have different capabilities.
 The features and server requirements below describe gRPC.
 
 ## Features

@@ -101,7 +101,12 @@ jobs:
             fi
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
-      - name: Prove native Extend POF cache access on stock CE 26.10
+      - name: Install the candidate wheel outside the checkout
+        run: |
+          poetry build --format wheel --output "$RUNNER_TEMP/candidate"
+          poetry run bash tests/scripts/install-consumer.sh "$RUNNER_TEMP/candidate/"*.whl "$RUNNER_TEMP/consumer"
+
+      - name: Prove native Extend and mixed installed consumers on stock CE 26.10
         if: matrix.coherence.line == '26.10'
         timeout-minutes: 5
         env:
@@ -114,7 +119,7 @@ jobs:
           mvn -B -ntp -f tests/coherence-server/pom.xml -Pgrpc -Dcoherence.version=26.10 \
             org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \
             -Dmdep.outputFile="$EXTEND_GRPC_CLASSPATH"
-          poetry run python -m pytest -q -s tests/extend_proof.py tests/extend_connectivity.py
+          bash tests/scripts/qualify-extend.sh "$RUNNER_TEMP/consumer"
 
       - name: Configure Validation
         if: matrix.python-version == '3.13.x'
@@ -138,7 +143,6 @@ jobs:
         if: env.RUN_LIVE_FIXTURES == 'true'
         timeout-minutes: 10
         run: |
-          poetry build --format wheel --output "$RUNNER_TEMP/candidate"
           poetry run tests/scripts/run-pof-fixtures.sh "$COHERENCE_VERSION" \
             java-interop/prj/test/functional/grpc-client-tck/fixtures "$RUNNER_TEMP/candidate/"*.whl
 
@@ -154,6 +158,7 @@ jobs:
         env:
           COHERENCE_BASE_IMAGE: ${{ matrix.coherence.base }}
           COHERENCE_PROFILE: ${{ matrix.coherence.profile }}
+          WHEEL_CONSUMER: ${{ runner.temp }}/consumer
         shell: bash
         run: |
           poetry run ./tests/scripts/run-tests.sh "$COHERENCE_VERSION" "$COHERENCE_BASE_IMAGE" "$COHERENCE_PROFILE"
