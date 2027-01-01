@@ -17,6 +17,13 @@ and :doc:`pof-profile` for measured application codec calls and client costs.
 Rolling out a schema change
 ---------------------------
 
+Use POF for schema evolution. Ordinary JSON serialization remains supported
+and is the default, but it does not provide a schema-evolution contract for
+retaining unknown fields in typed models. See :ref:`pof-schema-evolution` for
+versioned registrations and unread-field preservation. Switching stored JSON
+data to POF requires compatible server registrations and an explicit migration;
+selecting a different serializer does not migrate existing values.
+
 Keep field indexes and widths stable. For example, the interoperability
 fixture uses Account type 10002 with owner at index 0 and a 64-bit balance
 at index 1. Version 2 adds currency at index 2. A version 1 editor reads
@@ -35,108 +42,6 @@ keep POF writers or migrate the data explicitly.
 These checks cover Python with Java fixtures on gRPC v0 and v1.
 CE 14.1.1 has no gRPC test lane. Joint client compatibility is tracked
 separately in `Coherence issue 219 <https://github.com/oracle/coherence/issues/219>`_.
-
-JSON values across schema versions
-----------------------------------
-
-Use ``JsonEvolvable`` when an older Python model must edit a newer JSON
-value without discarding fields it does not understand. This is opt-in;
-ordinary JSON readers retain their existing behavior. Register aliases and
-field mappings before creating a session.
-
-.. code-block:: python
-
-    from coherence.serialization import JsonEvolvable, mappings, proxy
-
-    @proxy("account")
-    @mappings({"display_name": "owner"})
-    class Account(JsonEvolvable):
-        json_fields = ("display_name", "balance")
-
-        def __init__(self, name: str, balance: int):
-            self.display_name = name
-            self.balance = balance
-
-    # cache belongs to a JSON session. Java's account alias must already
-    # describe a compatible application type on the deployed server.
-    account = await cache.get("Ada")
-    await cache.put("Ada", account.with_changes(balance=43))
-
-If the newer record also contains ``currency``, that property remains in
-the edited value. Its subtree is retained as data without invoking Python
-constructors, handlers or numeric conversion. Unknown numeric tokens,
-string escape spellings, nested objects, arrays, explicit nulls and
-metadata such as ``@version`` survive. In particular, a single escaped
-Character must not be rewritten as a Java String. Whitespace and object
-member order are not a byte-preservation contract. JSON evolution cannot
-recover information already lost in a server-side conversion to JSON.
-
-Declare Python attribute names in the immutable ``json_fields`` tuple.
-``mappings`` assigns their wire names. Each session snapshots those names
-and aliases. Decoding bypasses the constructor, and missing declared
-properties stay absent. ``with_changes(optional=None)`` writes null;
-``without_fields("optional")`` removes that declared property. Neither
-operation changes an unknown property. Copying with these methods is
-shallow for known values; unknown data is privately owned immutable text.
-Use the nested model's ``with_changes`` when editing a child. Replacing
-an entire child intentionally replaces that subtree, including its future
-fields. Reconstructing a fresh object does not transfer future data.
-``flatten_to_dict`` is an ordinary decoded projection; it does not carry
-the retained state or exact fractional tokens into a reconstructed object.
-
-Decoded values can only be written using a compatible alias and field
-mapping. Renaming a Python attribute while keeping the same wire name is
-an application migration: reread with the new registration, rather than
-writing an old instance under a different schema. Wire-field renames and
-unknown-field removal require an explicit application migration. No
-version comparison or automatic version increment is performed.
-
-Supported readers and boundaries
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-* Ordinary dictionaries retain properties, but ordinary floating-point
-  decoding can round fractional JSON tokens. This is not exact future-data
-  retention.
-* Existing ``proxy`` classes accept extra attributes when their object
-  layout permits it. Their serializer omits underscore-prefixed attributes
-  and represents embedded dictionaries as Java maps. They are not an
-  evolution guarantee.
-* ``JsonEvolvable`` supports explicitly declared stored attributes,
-  including slots and required dataclass fields. Class defaults,
-  descriptors, custom state/reduction hooks and jsonpickle handlers on an
-  evolvable model are rejected. Constructors are not a schema reader.
-* Application codecs may handle known field values through the existing
-  JSON stack. Unknown values never pass through those codecs. A custom
-  schema reader that builds a fresh object from selected fields must not
-  claim preservation; use an evolvable model or retain and edit the full
-  original document explicitly. There is no Marshmallow integration.
-
-Duplicate properties, nonfinite bare JSON numbers, invalid Unicode,
-Python object metadata, incompatible bindings, undeclared attributes,
-cyclic containers and ambiguous field mappings fail locally. Each
-retained record and the combined edited record are limited to 16 MiB,
-100,000 JSON values and 64 levels below the root. Known fields use their
-normal codecs; use the existing Decimal/large-integer representations
-when their exact numeric type matters.
-
-These models are values only. They are rejected as cache keys, including
-inside compound keys; key identity remains governed by the existing JSON
-key rules. A cache put replaces the whole value and does not provide an
-atomic property patch or protect against a concurrent writer. Use a
-suitable conditional operation when concurrency requires it.
-
-The interoperability tests have a newer Java application write and read
-an aliased model through both gRPC protocols and both Java and POF
-storage. They independently check nested future properties, null versus
-missing members, metadata, exact integer/decimal values, Character/String
-types and underscore-prefixed fields after single and bulk Python edits.
-The default Java JSON serializer omits null-valued object properties before
-sending them to the client. Those members are absent in the received JSON;
-retention cannot reconstruct them. The live tests check that omission
-explicitly, while array nulls and locally supplied explicit null members
-are retained. Applications must separately qualify their Java alias, serialization
-allowlist, POF registration and schema conversions. POF evolution does
-not imply JSON evolution, or the reverse.
 
 .. _native-pof:
 
@@ -718,6 +623,8 @@ from 0 through 2147483646. Declaration order has no effect. The paired
 * ``read_object(index, cls)`` and ``write_object(index, value, cls)`` handle
   boxed values and registered objects. Missing or null objects read as
   ``None``. Use the exact class, including the width wrapper for boxed numbers.
+
+.. _pof-schema-evolution:
 
 Schema evolution
 ~~~~~~~~~~~~~~~~

@@ -16,8 +16,7 @@ from typing import Any, Callable, Dict, Final, Iterable, Type, TypeVar, cast
 
 import jsonpickle
 
-from . import _json_controls, _json_evolution, _pof
-from ._json_evolution import JsonEvolvable as JsonEvolvable
+from . import _json_controls, _pof
 from .pof import GraphRecord, PofContext, PofFrame, _ValueReader, _ValueWriter, _VectorValue
 
 T = TypeVar("T", covariant=True)
@@ -62,12 +61,6 @@ class _JsonBindings:
             self.types = MappingProxyType(_alias_to_type.copy())
             self.fields = MappingProxyType(_attribute_mappings.copy())
             self.reverse_fields = MappingProxyType(_attribute_mappings_rev.copy())
-        self.evolution = {
-            cls: _json_evolution.schema(cls, alias, self.fields.get(cls, {}))
-            for cls, alias in self.aliases.items()
-            if issubclass(cls, JsonEvolvable)
-        }
-        self.evolution_aliases = {binding.alias: binding for binding in self.evolution.values()}
 
 
 class Serializer(ABC):
@@ -215,31 +208,13 @@ class JSONSerializer(Serializer):
         return frame
 
     def _to_json_from_object(self, obj: object) -> str:
-        if not self._bindings.evolution:
-            return jsonpickle.encode(obj, context=self._pickler)
-        return _json_evolution.encode(self._pickler.flatten(obj))
+        jsn = jsonpickle.encode(obj, context=self._pickler)
+        return jsn
 
     def serialize(self, obj: object) -> bytes:
         jsn: str = self._to_json_from_object(obj)
         b: bytes = MAGIC_BYTE + jsn.encode()
         return b
-
-    def serialize_key(self, key: object) -> bytes:
-        if not self._bindings.evolution:
-            return self.serialize(key)
-        pickler = JavaProxyPickler(self._bindings, evolution=False)
-        text = _json_evolution.encode(pickler.flatten(key))
-        if self._bindings.evolution:
-            _json_evolution.check_key(text, self._bindings.evolution_aliases, self._bindings.types)
-        return MAGIC_BYTE + text.encode()
-
-    def deserialize_key(self, data: bytes) -> Any:
-        if not self._bindings.evolution:
-            return self.deserialize(data)
-        unpickler = JavaProxyUnpickler(bindings=self._bindings, evolution=False)
-        if not data.startswith(MAGIC_BYTE):
-            raise ValueError("Invalid JSON key format")
-        return self._decode_json(data[1:].decode(), unpickler)
 
     def _key_identity(self, frame: bytes) -> bytes:
         # Work on the wire document, before jsonpickle can turn a tagged
@@ -293,13 +268,8 @@ class JSONSerializer(Serializer):
         return self._batch(keys, read=True)
 
     def _to_object_from_json(self, json_str: str) -> T:  # type: ignore
-        return self._decode_json(json_str, self._unpickler)
-
-    def _decode_json(self, json_str: str, unpickler: JavaProxyUnpickler) -> Any:
-        if self._bindings.evolution:
-            node = _json_evolution.prepare(json_str, self._bindings.evolution_aliases, self._bindings.types)
-            return unpickler.restore(node)
-        return jsonpickle.decode(json_str, context=unpickler)
+        o = jsonpickle.decode(json_str, context=self._unpickler)
+        return o
 
     def deserialize(self, value: bytes) -> T:  # type: ignore
         if isinstance(value, bytes):
@@ -522,26 +492,11 @@ class JavaProxyPickler(jsonpickle.Pickler):
     MAX_NUMERIC: Final[int] = (2**63) - 1
     MIN_NUMERIC: Final[int] = (-(2**63)) - 1
 
-    def __init__(self, bindings: _JsonBindings | None = None, *, evolution: bool = True) -> None:
+    def __init__(self, bindings: _JsonBindings | None = None) -> None:
         super().__init__(make_refs=False)
         self._bindings = bindings or _JsonBindings()
-        self._evolution = evolution
-        self._evolution_active: set[int] = set()
 
-    def _flatten(self, obj: Any) -> Any:
-        if isinstance(obj, JsonEvolvable):
-            if not self._evolution:
-                raise TypeError("JsonEvolvable is a value model, not a cache key")
-            binding = self._bindings.evolution.get(type(obj))
-            if binding is None:
-                raise TypeError("Register JsonEvolvable with proxy before creating the serializer")
-            if id(obj) in self._evolution_active:
-                raise ValueError("Cyclic JSON evolution value")
-            self._evolution_active.add(id(obj))
-            try:
-                return _json_evolution.flatten(obj, binding, self._flatten)
-            finally:
-                self._evolution_active.remove(id(obj))
+    def _flatten(self, obj: Any) -> dict[str, str] | None | dict[str, Any] | Decimal:
         if isinstance(obj, GraphRecord):
             raise TypeError("Use pof.encode_graph and a POF cache")
         if isinstance(obj, PofFrame):
@@ -690,24 +645,12 @@ class LargeIntHandler(jsonpickle.handlers.BaseHandler):
 
 
 class JavaProxyUnpickler(jsonpickle.Unpickler):
-    def __init__(
-        self, *args: Any, bindings: _JsonBindings | None = None, evolution: bool = True, **kwargs: Any
-    ) -> None:
+    def __init__(self, *args: Any, bindings: _JsonBindings | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self._bindings = bindings or _JsonBindings()
-        self._evolution = evolution
 
     # noinspection PyUnresolvedReferences
     def _restore(self, obj: Any) -> Any:
-        if isinstance(obj, _json_evolution._Input):
-            if not self._evolution:
-                raise TypeError("JsonEvolvable is a value model, not a cache key")
-            return _json_evolution.restore(
-                obj,
-                lambda text: self.restore(
-                    _json_evolution.prepare(text, self._bindings.evolution_aliases, self._bindings.types), reset=False
-                ),
-            )
         if isinstance(obj, dict):
             metadata: Any = obj.get(_META_CLASS, None)
             if metadata is not None:
