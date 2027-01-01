@@ -459,10 +459,10 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
     assert cache.session is session
     try:
         for argument in (
-            coherence.CacheOptions(42),
+            coherence.CacheOptions(2147483648),
             coherence.CacheOptions(near_cache_options=coherence.NearCacheOptions(ttl=1000)),
         ):
-            with pytest.raises(Unsupported):
+            with pytest.raises((Unsupported, ValueError)):
                 await session.get_cache("new", argument)
         with pytest.raises(ValueError):
             await session.get_cache("test", coherence.CacheOptions())
@@ -470,24 +470,10 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
             with pytest.raises(Unsupported):
                 await getattr(session, operation)("name")
         for operation in (
-            "get_all",
-            "put_if_absent",
-            "put_all",
-            "replace",
-            "replace_mapping",
-            "remove_mapping",
-            "contains_entry",
-            "contains_value",
-            "clear",
             "destroy",
             "truncate",
-            "invoke",
-            "invoke_all",
-            "aggregate",
             "near",
             "is_ready",
-            "size",
-            "is_empty",
             "view",
             "projected_view",
             "extracted_view",
@@ -495,16 +481,8 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
             "updating_view",
             "proposed_view",
             "key_view",
-            "keys",
-            "values",
-            "entries",
-            "add_index",
-            "remove_index",
             "add_map_listener",
             "remove_map_listener",
-            "entries_by",
-            "entries_ordered",
-            "reconcile",
             "entry_pages",
             "key_pages",
             "value_pages",
@@ -516,9 +494,9 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
             with pytest.raises(Unsupported):
                 pager(5)
         with pytest.raises(Unsupported):
-            cache.encoded()
-        for ttl in (1, -1, False):
-            with pytest.raises(Unsupported):
+            await cache.encoded().near()
+        for ttl in (-2, 2147483648, False):
+            with pytest.raises(ValueError):
                 await cache.put("a", "b", ttl=ttl)
         with pytest.raises(Unsupported):
             _ = cache.cache_service_info

@@ -58,6 +58,7 @@ from .topic import TopicLifecycleEvent as TopicLifecycleEvent
 from .topic import TopicPosition as TopicPosition
 from .transport import ExtendOptions as ExtendOptions
 from .transport import ExtendTLS as ExtendTLS
+from .transport import KeyAssociation as KeyAssociation
 from .transport import SessionCapabilities as SessionCapabilities
 from .transport import Transport as Transport
 from .util import QueryIterator as QueryIterator

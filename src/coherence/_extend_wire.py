@@ -73,10 +73,14 @@ def frame(channel: int, kind: int, version: int, *fields: object, extra: tuple[t
         # ReturnRequired. Leave Put's expiry (3) absent to use the cache default.
         properties.append((4 if kind == PUT else 2, pof.Compact(True)))
     writer.write_record(kind, version, properties, 0)
-    size = len(writer.data)
+    return packet(writer.data)
+
+
+def packet(body: bytes | bytearray) -> bytes:
+    size = len(body)
     if size > _MAX_FRAME:
         raise pof.LimitError("Extend frame too large")
-    return pof._packed_bytes(size) + writer.data
+    return pof._packed_bytes(size) + body
 
 
 async def read_frame(reader: asyncio.StreamReader) -> bytes:
@@ -113,6 +117,7 @@ class Response(pof._Reader):
         *,
         proxy_open: bool = False,
         redirected: bool = False,
+        entry_set: bool = False,
     ) -> T:
         self.expect(channel, kind)
         # Channel zero can retain the factory created before negotiation.
@@ -128,7 +133,12 @@ class Response(pof._Reader):
             if proxy_open:
                 self.redirect()
             raise Rejected("Extend request failed")
-        if field != 3:
+        if entry_set:
+            # Response format 2 (entry set) is stored in property 5.
+            if field != 2:
+                raise ProtocolError("Expected Extend entry set")
+            self.expect(-44, 5)
+        elif field != 3:
             raise ProtocolError("Missing Extend result")
         value = result(self)
         if redirected:

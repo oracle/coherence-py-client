@@ -8,22 +8,47 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Callable, Coroutine, Never, TypeVar, cast
+from typing import Any, AsyncIterator, Callable, Coroutine, Iterable, Never, TypeVar, cast
 
 from pymitter import EventEmitter
 
-from . import _extend, _extend_wire
+from . import _extend
+from . import _extend_operations as op
+from . import _extend_wire, _pof
+from ._aggregate_result import aggregate_decoder
 from ._extend_route import Route
-from .client import CacheOptions, NamedCache, OperationNotSupportedError, Options, Session, _pre_call_session
+from ._extend_stream import Rows
+from ._pof_query import decode_record, record_mode
+from ._processor_result import processor_decoder
+from ._query_keys import query_keys
+from .aggregator import EntryAggregator
+from .client import (
+    CacheOptions,
+    EncodedCache,
+    NamedCache,
+    OperationNotSupportedError,
+    Options,
+    Session,
+    _EmptyStream,
+    _pre_call_session,
+)
+from .comparator import Comparator, _validate_value_comparator
+from .entry import MapEntry
 from .event import MapLifecycleEvent, SessionLifecycleEvent
-from .pof import Binary, PofFrame
-from .serialization import PofSerializer
-from .transport import _BASIC, SessionCapabilities, Transport
+from .extractor import ValueExtractor
+from .filter import Filter, Filters, _PageFilter
+from .pof import PofFrame
+from .processor import EntryProcessor
+from .serialization import PofSerializer, Serializer, _FrameSerializer
+from .transport import _EXTEND, SessionCapabilities, Transport
+from .util import QueryIterator
 
 _MAX_PENDING = 64
 _MAX_PENDING_BYTES = 32 << 20
 T = TypeVar("T")
 K = TypeVar("K")
+R = TypeVar("R")
+E = TypeVar("E")
 V = TypeVar("V")
 
 
@@ -99,7 +124,7 @@ class ExtendSession(Session):
             return SessionCapabilities(Transport.EXTEND, frozenset())
         return SessionCapabilities(
             Transport.EXTEND,
-            _BASIC,
+            _EXTEND,
             extend_messaging_version=_extend_wire.MESSAGING,
             extend_cache_service_version=_extend_wire.SERVICE,
             extend_named_cache_version=_extend_wire.CACHE,
@@ -172,10 +197,10 @@ class ExtendSession(Session):
     async def get_cache(self, name: str, cache_options: CacheOptions | None = None) -> NamedCache[K, V]:
         if type(name) is not str or not name.strip():
             raise ValueError("Expected a cache name")
-        if cache_options is not None and (
-            cache_options.default_expiry != 0 or cache_options.near_cache_options is not None
-        ):
-            raise OperationNotSupportedError("Extend requires default expiry and no near cache")
+        if cache_options is not None:
+            if cache_options.near_cache_options is not None:
+                raise OperationNotSupportedError("Extend near caches require subscriptions")
+            op.expiry(cache_options.default_expiry)
         deadline = _extend._deadline(self.options.request_timeout_seconds)
 
         async def acquire() -> NamedCache[K, V]:
@@ -234,6 +259,7 @@ class _ExtendCache(NamedCache[K, V]):
         self._owner = owner
         self._name = name
         self._options = options
+        self._default_expiry = options.default_expiry if options else 0
         self._emitter = EventEmitter()
 
     @property
@@ -274,40 +300,269 @@ class _ExtendCache(NamedCache[K, V]):
         if self.released:
             raise RuntimeError("Extend cache released")
 
-    async def _call(self, kind: int, key: K, value: V | None = None) -> PofFrame | None:
-        owner = self._owner
+    def _start(self) -> float:
         self._check_active()
-        deadline = _extend._deadline(owner.options.request_timeout_seconds)
-        encoded = Binary(owner._codec.serialize_key(key))
-        payload = (Binary(owner._codec.serialize(value)),) if kind == _extend_wire.PUT else ()
+        return _extend._deadline(self._owner.options.request_timeout_seconds)
 
-        async def invoke() -> PofFrame | None:
-            self._check_active()
-            connection = await owner._current(deadline)
-            channel = await connection.ensure(self.name, deadline)
-            self._check_active()
-            return await channel.call(kind, encoded, payload, deadline)
+    async def _exchange(
+        self, request: op.Request[T], deadline: float, previous: _extend.Cache | None = None
+    ) -> tuple[T, _extend.Cache]:
+        owner = self._owner
 
-        size = len(encoded.value) + sum(len(item.value) for item in payload)
-        return await owner._run(deadline, size, invoke)
+        async def execute() -> tuple[T, _extend.Cache]:
+            self._check_active()
+            if previous is not None:
+                # A cookie belongs to this physical channel, even if a
+                # replacement happens to have the same numeric identifier.
+                if previous._session is not owner._connection:
+                    raise ConnectionError("Extend continuation lost its connection")
+                channel = previous
+            else:
+                connection = await owner._current(deadline)
+                channel = await connection.ensure(self.name, deadline)
+            self._check_active()
+            return await channel.execute(request, deadline), channel
+
+        return await owner._run(deadline, len(request.fields), execute)
+
+    async def _send(self, request: op.Request[T], deadline: float) -> T:
+        value, _ = await self._exchange(request, deadline)
+        return value
+
+    async def _stream(
+        self, traversal: op.Traversal, deadline: float, decode: Callable[[bytes, bytes], T]
+    ) -> QueryIterator[T]:
+        first, channel = await self._exchange(traversal.request(), deadline)
+
+        async def fetch(cookie: bytes) -> op.Page:
+            page, _ = await self._exchange(traversal.request(cookie), deadline, channel)
+            return page
+
+        return Rows(first, deadline, fetch, decode)
+
+    def _key(self, key: K) -> op.Key:
+        return op.Key.freeze(self._owner._codec, key)
+
+    async def _read(self, key: K) -> PofFrame | None:
+        deadline = self._start()
+        return await self._send(op.lookup(self._key(key)), deadline)
 
     async def get(self, key: K) -> V | None:
         return await self.get_or_default(key)
 
     async def get_or_default(self, key: K, default_value: V | None = None) -> V | None:
-        frame = await self._call(_extend_wire.GET_ALL, key)
+        frame = await self._read(key)
         return default_value if frame is None else self._decode(frame)
 
     async def contains_key(self, key: K) -> bool:
-        return await self._call(_extend_wire.GET_ALL, key) is not None
+        return await self._read(key) is not None
+
+    async def contains_entry(self, key: K, value: V) -> bool:
+        deadline = self._start()
+        request = op.lookup(self._key(key))
+        expected = self._owner._codec.serialize(value)
+        frame = await self._send(request, deadline)
+        return frame is not None and frame.data == expected
+
+    async def contains_value(self, value: V) -> bool:
+        deadline = self._start()
+        fields = op.ints(1) + op.binary(self._owner._codec.serialize(value))
+        return await self._send(op.Request(op.CONTAINS_VALUE, fields, op.flag), deadline)
+
+    async def size(self) -> int:
+        return await self._send(op.Request(op.SIZE, b"", op.size), self._start())
+
+    async def is_empty(self) -> bool:
+        return await self.size() == 0
+
+    async def clear(self) -> None:
+        await self._send(op.Request(op.CLEAR, b"", op.ack), self._start())
+
+    def encoded(self) -> EncodedCache[K]:
+        self._check_active()
+        return _Encoded(self)
+
+    async def get_all(self, keys: set[K]) -> AsyncIterator[MapEntry[K, V]]:
+        return await self._get_all(keys, self._owner._codec)
+
+    async def _get_all(self, keys: set[K], codec: Serializer) -> AsyncIterator[MapEntry[K, Any]]:
+        deadline = self._start()
+        batch = op.keys(codec, keys, unique=False)
+        if not batch:
+            return _EmptyStream()
+        rows = op.Traversal(codec, _extend_wire.GET_ALL, op.selection(batch), (k.frame for k in batch))
+        return await self._stream(rows, deadline, lambda key, value: MapEntry._from_wire(codec, key, value))
 
     async def put(self, key: K, value: V, ttl: int | None = None) -> V | None:
-        if ttl is not None and (type(ttl) is not int or ttl != 0):
-            raise OperationNotSupportedError("Extend requires default expiry")
-        return self._decode(await self._call(_extend_wire.PUT, key, value))
+        deadline = self._start()
+        expiry = op.expiry(ttl, self._default_expiry)
+        request = op.put(self._key(key), self._owner._codec.serialize(value), expiry)
+        return self._decode(await self._send(request, deadline))
+
+    async def put_all(self, map: dict[K, V], ttl: int | None = None) -> None:
+        await self._put_all(map, ttl, self._owner._codec)
+
+    async def _put_all(self, entries: dict[K, Any], ttl: int | None, codec: Serializer) -> None:
+        deadline = self._start()
+        request = op.put_all(codec, entries, op.expiry(ttl))
+        if request is not None:
+            await self._send(request, deadline)
+
+    async def put_if_absent(self, key: K, value: V, ttl: int | None = None) -> V | None:
+        deadline = self._start()
+        expiry = op.expiry(ttl, self._default_expiry)
+        codec = self._owner._codec
+        request = op.put_if_absent(self._key(key), codec.serialize(value), expiry)
+        return codec.deserialize(await self._send(request, deadline))
 
     async def remove(self, key: K) -> V | None:
-        return self._decode(await self._call(_extend_wire.REMOVE, key))
+        deadline = self._start()
+        return self._decode(await self._send(op.remove(self._key(key)), deadline))
+
+    async def remove_mapping(self, key: K, value: V) -> bool:
+        deadline = self._start()
+        request = op.conditional(self._key(key), self._owner._codec.serialize(value))
+        return await self._send(request, deadline)
+
+    async def replace(self, key: K, value: V) -> V | None:
+        deadline = self._start()
+        target = self._key(key)
+        codec = self._owner._codec
+        agent = op.record(479, op.inline(codec.serialize(value)))
+        return codec.deserialize(await self._send(op.invoke(target, agent), deadline))
+
+    async def replace_mapping(self, key: K, old_value: V, new_value: V) -> bool:
+        deadline = self._start()
+        codec = self._owner._codec
+        request = op.conditional(self._key(key), codec.serialize(old_value), codec.serialize(new_value))
+        return await self._send(request, deadline)
+
+    def _processor(self, processor: EntryProcessor[R]) -> tuple[bytes, Callable[[bytes], R]]:
+        if not isinstance(processor, EntryProcessor):
+            raise TypeError("Expected an entry processor")
+        codec = self._owner._codec
+        agent = op.inline(codec.serialize_control(processor))
+        return agent, processor_decoder(processor, codec)
+
+    async def invoke(self, key: K, processor: EntryProcessor[R]) -> R | None:
+        deadline = self._start()
+        target = self._key(key)
+        agent, decode = self._processor(processor)
+        return decode(await self._send(op.invoke(target, agent), deadline))
+
+    def _predicate(self, predicate: Filter | None, *, query: bool = False) -> bytes:
+        if predicate is None:
+            predicate = Filters.always()
+        if not isinstance(predicate, Filter):
+            raise TypeError("Expected a filter")
+        if isinstance(predicate, _PageFilter):
+            raise OperationNotSupportedError("Extend LimitFilter pages require separate anchor state")
+        return self._owner._codec._serialize_predicate(predicate, query=query)
+
+    def _selection(self, keys: Iterable[K] | None, predicate: Filter | None) -> tuple[bytes, tuple[bytes, ...] | None]:
+        if keys is None:
+            return op.ints(1) + op.inline(self._predicate(predicate)), None
+        if predicate is not None:
+            raise ValueError("Keys and filter are mutually exclusive")
+        batch = op.keys(self._owner._codec, keys)
+        return op.selection(batch), tuple(key.frame for key in batch)
+
+    async def invoke_all(
+        self,
+        processor: EntryProcessor[R],
+        keys: set[K] | tuple[K, ...] | None = None,
+        filter: Filter | None = None,
+    ) -> AsyncIterator[MapEntry[K, R]]:
+        deadline = self._start()
+        target, frames = self._selection(keys, filter)
+        agent, decode = self._processor(processor)
+        if frames == ():
+            return _EmptyStream()
+        code = op.INVOKE_KEYS if frames is not None else op.INVOKE_FILTER
+        codec = self._owner._codec
+        rows = op.Traversal(codec, code, target + op.ints(2) + agent, frames)
+        return await self._stream(
+            rows, deadline, lambda key, value: MapEntry._from_result(codec, key, value, decode=decode)
+        )
+
+    async def aggregate(
+        self, aggregator: EntryAggregator[R], keys: set[K] | None = None, filter: Filter | None = None
+    ) -> R | None:
+        deadline = self._start()
+        if not isinstance(aggregator, EntryAggregator):
+            raise TypeError("Expected an entry aggregator")
+        codec = self._owner._codec
+        mode = record_mode(aggregator, codec.format, keys)
+        target, frames = self._selection(keys, filter)
+        agent = codec.serialize_control(aggregator)
+        decode = aggregate_decoder(agent, codec, frames) or codec.deserialize_result
+        code = op.AGGREGATE_FILTER if frames is None else op.AGGREGATE_KEYS
+        request = op.Request(code, target + op.ints(2) + op.inline(agent), op.result)
+        result = await self._send(request, deadline)
+        if mode is not None:
+            return cast(R, decode_record(result, mode))
+        return cast(R, decode(result))
+
+    async def _index(
+        self, extractor: ValueExtractor[T, E], add: bool, ordered: bool, comparator: Comparator | None
+    ) -> None:
+        deadline = self._start()
+        if not isinstance(extractor, ValueExtractor) or type(ordered) is not bool:
+            raise TypeError("Expected an extractor and boolean index order")
+        codec = self._owner._codec
+        fields = op.ints(1, _pof._TRUE) if add else b""
+        fields += op.ints(2) + op.inline(codec._serialize_index(extractor))
+        if ordered:
+            fields += op.ints(3, _pof._TRUE)
+        if comparator is not None:
+            _validate_value_comparator(comparator)
+            fields += op.ints(4) + op.inline(codec._serialize_comparator(comparator))
+        await self._send(op.Request(op.INDEX, fields, op.ack), deadline)
+
+    async def add_index(
+        self, extractor: ValueExtractor[T, E], ordered: bool = False, comparator: Comparator | None = None
+    ) -> None:
+        await self._index(extractor, True, ordered, comparator)
+
+    async def remove_index(self, extractor: ValueExtractor[T, E]) -> None:
+        await self._index(extractor, False, False, None)
+
+    async def _query(
+        self, predicate: Filter | None, decode: Callable[[bytes, bytes], T], comparator: Comparator | None = None
+    ) -> QueryIterator[T]:
+        deadline = self._start()
+        if comparator is not None:
+            raise OperationNotSupportedError("Use entries_by or entries_ordered for a bounded local order")
+        codec = self._owner._codec
+        frame = self._predicate(predicate, query=True)
+        allowed = query_keys(codec, frame)
+        if allowed == ():
+            return _EmptyStream()
+        rows = op.Traversal(codec, op.QUERY, op.ints(1) + op.inline(frame), allowed)
+        return await self._stream(rows, deadline, decode)
+
+    async def entries(
+        self, filter: Filter | None = None, comparator: Comparator | None = None, by_page: bool = False
+    ) -> QueryIterator[MapEntry[K, V]]:
+        codec = self._owner._codec
+        return await self._query(filter, lambda k, v: MapEntry._from_wire(codec, k, v, retain_value=True), comparator)
+
+    async def _view_entries(self, filter: Filter) -> QueryIterator[MapEntry[K, V]]:
+        return await self.entries(filter)
+
+    async def keys(self, filter: Filter | None = None, by_page: bool = False) -> QueryIterator[K]:
+        return await self._query(filter, lambda key, _: self._owner._codec.deserialize_key(key))
+
+    async def values(
+        self, filter: Filter | None = None, comparator: Comparator | None = None, by_page: bool = False
+    ) -> QueryIterator[V]:
+        codec = self._owner._codec
+
+        def project(key: bytes, value: bytes) -> V:
+            codec.deserialize_key(key)
+            return codec.deserialize(value)
+
+        return await self._query(filter, project, comparator)
 
     async def release(self) -> None:
         if self.released:
@@ -328,28 +583,9 @@ class _ExtendCache(NamedCache[K, V]):
     # Keep optional profiles gated even for empty selections and local helpers.
     add_map_listener = _unavailable
     remove_map_listener = _unavailable
-    get_all = _unavailable
-    put_if_absent = _unavailable
-    put_all = _unavailable
-    clear = _unavailable
     destroy = _unavailable
     truncate = _unavailable
-    remove_mapping = _unavailable
-    replace = _unavailable
-    replace_mapping = _unavailable
-    contains_entry = _unavailable
-    contains_value = _unavailable
-    is_empty = _unavailable
     is_ready = _unavailable
-    size = _unavailable
-    invoke = _unavailable
-    invoke_all = _unavailable
-    aggregate = _unavailable
-    add_index = _unavailable
-    remove_index = _unavailable
-    values = _unavailable
-    keys = _unavailable
-    entries = _unavailable
     view = _unavailable
     writable_view = _unavailable
     updating_view = _unavailable
@@ -357,12 +593,43 @@ class _ExtendCache(NamedCache[K, V]):
     key_view = _unavailable
     projected_view = _unavailable
     extracted_view = _unavailable
-    reconcile = _unavailable
-    entries_ordered = _unavailable
-    entries_by = _unavailable
     entry_pages = _unavailable
     key_pages = _unavailable
     value_pages = _unavailable
     entry_pager = _unsupported
     key_pager = _unsupported
     value_pager = _unsupported
+
+
+class _Encoded(EncodedCache[K]):
+    """Retain the typed key binding and parent handle, forwarding only value frames."""
+
+    def __init__(self, parent: _ExtendCache[K, Any]):
+        self._parent = parent
+        self._serializer = _FrameSerializer(parent._owner._codec)
+
+    async def get(self, key: K) -> PofFrame | None:
+        return await self._parent._read(key)
+
+    async def get_all(self, keys: set[K]) -> AsyncIterator[MapEntry[K, PofFrame]]:
+        return await self._parent._get_all(keys, self._serializer)
+
+    async def put(self, key: K, value: PofFrame, ttl: int | None = None) -> PofFrame | None:
+        cache = self._parent
+        deadline = cache._start()
+        expiry = op.expiry(ttl, cache._default_expiry)
+        return await cache._send(op.put(cache._key(key), self._serializer.serialize(value), expiry), deadline)
+
+    async def put_all(self, entries: dict[K, PofFrame], ttl: int = 0) -> None:
+        await self._parent._put_all(entries, ttl, self._serializer)
+
+    async def put_if_absent(self, key: K, value: PofFrame, ttl: int | None = None) -> PofFrame | None:
+        cache = self._parent
+        deadline = cache._start()
+        expiry = op.expiry(ttl, cache._default_expiry)
+        request = op.put_if_absent(cache._key(key), self._serializer.serialize(value), expiry)
+        return PofFrame(await cache._send(request, deadline))
+
+    near = _unavailable
+    read_bundler = _unsupported
+    write_bundler = _unsupported

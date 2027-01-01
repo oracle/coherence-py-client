@@ -11,6 +11,7 @@ import math
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Callable, TypeVar
 
+from . import _extend_operations as op
 from . import _extend_wire as wire
 from ._extend_wire import ProtocolError, Response
 from ._pof import Compact
@@ -270,6 +271,26 @@ class Cache:
                     self._channel, wire.CACHE, kind, lambda r: r.singleton(encoded.value), [encoded]
                 )
             return await session._request(self._channel, wire.CACHE, kind, Response.previous, encoded, *payload)
+
+    async def execute(self, request: op.Request[T], deadline: float) -> T:
+        session = self._session
+        async with session._admit(deadline):
+            self._check_active()
+            session._sequence += 1
+            sequence = session._sequence
+            packet = request.packet(self._channel, sequence)
+            async with session._dispatch(packet, mutation=request.mutation):
+                response = Response(await wire.read_frame(session._reader))
+                if session._writer.is_closing():
+                    raise ConnectionError("Extend session closed during request")
+                return response.decode(
+                    self._channel,
+                    wire.CACHE,
+                    request.reply,
+                    sequence,
+                    request.decode,
+                    entry_set=request.code == op.QUERY,
+                )
 
     async def lookup(self, key: object) -> PofFrame | None:
         """No row returns None. A present null retains its complete POF frame."""

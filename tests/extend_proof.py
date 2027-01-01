@@ -17,9 +17,14 @@ from typing import Any
 import pytest
 
 import coherence
+from coherence import _extend_operations as op
 from coherence import pof
 from coherence._extend import Session
+from coherence.aggregator import Aggregators
+from coherence.extractor import Extractors
+from coherence.filter import Filters
 from coherence.pof import PortableField
+from coherence.processor import Processors
 from coherence.serialization import PofSerializer
 
 FIXTURES = Path(__file__).parent / "fixtures" / "extend"
@@ -30,6 +35,11 @@ CORE_SHA256 = "1c973969ab3a469d4aa9d7a4d9a1d6841fb2063ff8766252160f19df6f6fa4cf"
 class Key:
     tenant: str | None
     number: int
+
+
+class Associated(Key, coherence.KeyAssociation):
+    def get_associated_key(self) -> str | None:
+        return self.tenant
 
 
 def write_key(writer: pof.PofWriter, key: Key) -> None:
@@ -51,6 +61,7 @@ class Parcel(Asset):
 
 def old_model() -> pof.PofContext:
     context = pof.PofContext()
+    context.register(10004, Associated, read=lambda r: Associated(r.read_string(0), r.read_int64(1)), write=write_key)
     context.register(10001, Key, read=lambda r: Key(r.read_string(0), r.read_int64(1)), write=write_key)
     context.register_portable(
         8101, Asset, version=1, fields=[PortableField(0, "number", pof.Int64), PortableField(1, "name", str)]
@@ -104,7 +115,128 @@ async def exchange(port: int) -> None:
         await other.put("written", "survived")
 
 
-async def public_exchange(port: int) -> None:
+async def operations(session: coherence.Session, name: str) -> None:
+    data: coherence.NamedCache[Any, Any] = await session.get_cache(name)
+    await data.clear()
+    assert await data.is_empty()
+    wide = pof.Int64(9007199254740993)
+    await data.put_all({"a": pof.Int32(7), "b": pof.Int32(7), "nullable": None, "wide": wide, "changed": pof.Int32(31)})
+    assert await data.size() == 5
+    frames = data.encoded()
+    encoded_wide = await frames.get("wide")
+    assert encoded_wide is not None and await frames.get("missing") is None
+    null = pof.PofFrame(bytes.fromhex("1564"))
+    assert await frames.get("nullable") == null
+    assert await frames.put("copy", null) is None
+    await frames.put_all({"copy": encoded_wide})
+    assert await frames.put_if_absent("copy", null) == encoded_wide
+    assert {r.key: r.value async for r in await frames.get_all({"copy", "nullable", "missing"})} == {
+        "copy": encoded_wide,
+        "nullable": null,
+    }
+    assert await data.remove("copy") == wide
+    assert await data.contains_entry("nullable", None) and not await data.contains_entry("missing", None)
+    assert await data.contains_value(wide)
+    found = {r.key: r.value async for r in await data.get_all({"a", "missing", "nullable", "wide"})}
+    assert found == {"a": pof.Int32(7), "nullable": None, "wide": wide}
+    assert await data.put_if_absent("changed", pof.Int32(50)) == pof.Int32(31)
+    assert not await data.replace_mapping("changed", pof.Int32(50), pof.Int32(99))
+    assert await data.replace_mapping("changed", pof.Int32(31), pof.Int32(32))
+    assert await data.replace("changed", pof.Int32(33)) == pof.Int32(32)
+    assert await data.remove_mapping("changed", pof.Int32(33))
+    assert await data.put_if_absent("changed", pof.Int32(41)) is None
+    write = Processors.conditional_put(Filters.always(), pof.Int32(42))
+    assert [r async for r in await data.invoke_all(write, keys=set())] == []
+    assert await data.aggregate(Aggregators.count(), keys=set()) == pof.Int32(0)
+    assert await data.invoke("changed", Processors.extract()) == pof.Int32(41)
+    assert await data.invoke("changed", write.and_then(Processors.extract())) == [None, pof.Int32(42)]
+    result = {r.key: r.value async for r in await data.invoke_all(Processors.extract(), keys={"a", "changed"})}
+    assert result == {"a": pof.Int32(7), "changed": pof.Int32(42)}
+    identity = Extractors.identity()
+    assert await data.aggregate(Aggregators.count().and_then(Aggregators.long_sum(identity)), keys={"wide"}) == [
+        pof.Int32(1),
+        wide,
+    ]
+    await data.add_index(identity)
+    try:
+        match = Filters.equals(identity, pof.Int32(7))
+        assert {k async for k in await data.keys(match)} == {"a", "b"}
+        assert [v async for v in await data.values(Filters.for_keys(match, ["b", "changed"]))] == [pof.Int32(7)]
+        ranked = await data.entries_by(identity, match, max_entries=2, max_bytes=1024)
+        assert [row.key for row in ranked] == ["a", "b"]
+    finally:
+        await data.remove_index(identity)
+    restored = await data.reconcile(["nullable", "missing", "b", "b"], max_entries=4, max_bytes=1024)
+    assert [(r.key, r.value) for r in restored] == [("nullable", None), ("b", pof.Int32(7))]
+    provider = session.capabilities.transport.value
+    print(f"Verified {provider} bulk, conditional, processor, aggregate, index and query calls")
+
+
+async def native_operations(session: coherence.Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    related: coherence.NamedCache[Any, Any] = await session.get_cache("associated")
+    first, second = Associated("north", 100), Associated("north", 200)
+    assert await related.get(first) == pof.Int64(71)
+    await related.put_all({first: pof.Int64(73), second: pof.Int64(79)})
+    assert {r.key: r.value async for r in await related.get_all({first, second})} == {
+        first: pof.Int64(73),
+        second: pof.Int64(79),
+    }
+
+    data: coherence.NamedCache[Any, Any] = await session.get_cache("timers")
+    assert not await data.remove_mapping("missing", None)
+    assert await data.invoke("missing", Processors.extract()) is None
+    assert await data.aggregate(Aggregators.long_sum(Extractors.identity())) is None
+    await data.put("nullable", None)
+    assert await data.put_if_absent("nullable", pof.Int32(7)) is None
+    assert await data.get("nullable") == pof.Int32(7)
+    assert await data.replace_mapping("nullable", pof.Int32(7), None)
+    assert await data.remove_mapping("nullable", None)
+    await data.put("never", pof.Int32(4), ttl=-1)
+    assert await data.put_if_absent("never", pof.Int32(5), ttl=1500) == pof.Int32(4)
+    await data.put("single", pof.Int32(1), ttl=1500)
+    await data.put_all({"bulk": pof.Int32(2)}, ttl=1500)
+    assert await data.put_if_absent("absent", pof.Int32(3), ttl=1500) is None
+    assert {r.key: r.value async for r in await data.entries()} == {
+        "single": pof.Int32(1),
+        "bulk": pof.Int32(2),
+        "absent": pof.Int32(3),
+        "never": pof.Int32(4),
+    }
+    async with asyncio.timeout(10):
+        while {k async for k in await data.keys()} != {"never"}:
+            await asyncio.sleep(0.05)
+
+    pages: coherence.NamedCache[pof.Int32, str] = await session.get_cache("pages")
+    read_page = op.Traversal.read
+    counts: list[int] = []
+
+    def observe(traversal: op.Traversal, response: Any) -> op.Page:
+        page = read_page(traversal, response)
+        counts.append(len(page.rows))
+        return page
+
+    with monkeypatch.context() as patch:
+        patch.setattr(op.Traversal, "read", observe)
+        rows = {r.key: r.value async for r in await pages.entries(by_page=True)}
+        assert len(counts) > 1 and len(rows) == sum(counts) == 257
+        assert all(value == str(key.value) + "-" + "x" * 4096 for key, value in rows.items())
+        query = counts.copy()
+        counts.clear()
+        assert {r.key: r.value async for r in await pages.invoke_all(Processors.extract())} == rows
+        assert len(counts) > 1 and sum(counts) == 257
+    # Abort between two replies. Java checks the independently stored prefix.
+    marker = "changed-" + "x" * 4096
+    change = Processors.conditional_put(Filters.always(), marker).and_then(Processors.extract())
+    partial = await pages.invoke_all(change)
+    assert (await anext(partial)).value == [None, marker]
+    await partial.aclose()
+    changed = sum([value == marker async for value in await pages.values()])
+    assert 0 < changed < len(rows)
+    print(f"Verified partial invocation persisted {changed} changes after close")
+    print(f"Verified Extend association, expiry and 257 partitions, Query {query}, InvokeFilter {counts}")
+
+
+async def public_exchange(port: int, grpc: int | None, monkeypatch: pytest.MonkeyPatch) -> None:
     options = coherence.Options(
         transport=coherence.Transport.EXTEND,
         extend=coherence.ExtendOptions(port=port, plaintext=True),
@@ -122,13 +254,16 @@ async def public_exchange(port: int) -> None:
         assert alias is cache and other is not cache
         assert first.capabilities == coherence.SessionCapabilities(
             coherence.Transport.EXTEND,
-            frozenset({"get", "lookup", "get_or_default", "contains_key", "put", "remove", "release"}),
+            first.capabilities.cache_operations,
             extend_messaging_version=3,
             extend_cache_service_version=1,
             extend_named_cache_version=10,
             extend_endpoint=f"127.0.0.1:{port}",
             extend_generation=1,
         )
+        expected = {"get_all", "put_all", "invoke_all", "aggregate", "entries_by", "encoded"}
+        assert expected <= first.capabilities.cache_operations
+        assert not first.capabilities.supports("is_ready")
         assert await alias.lookup("missing") == coherence.ReadResult(False, None)
         assert await cache.lookup("python-null") == coherence.ReadResult(True, None)
         assert await other.lookup("zero") == coherence.ReadResult(True, pof.Int32(0))
@@ -157,6 +292,16 @@ async def public_exchange(port: int) -> None:
         fresh: coherence.NamedCache[Any, Any] = await first.get_cache("parcels")
         await cache.release()
         assert fresh is not cache and await fresh.get(key) == changed
+        await operations(first, "operations")
+        await native_operations(first, monkeypatch)
+        if grpc:
+            client = await coherence.Session.create(
+                coherence.Options(
+                    address=f"127.0.0.1:{grpc}", ser_format="pof", pof_context=old_model(), ready_timeout_seconds=5
+                )
+            )
+            stack.push_async_callback(client.close)
+            await operations(client, "grpc-operations")
         await first.close()
         assert fresh.released and other.active
         assert await other.put(key, previous) == changed
@@ -180,7 +325,7 @@ def free_port(exclude: int = 0) -> int:
 
 
 @pytest.mark.asyncio
-async def test_java_extend(tmp_path: Path) -> None:
+async def test_java_extend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     jar = Path(os.environ["EXTEND_COHERENCE_JAR"]).resolve(strict=True)
     if hashlib.sha256(jar.read_bytes()).hexdigest() != CORE_SHA256:
         raise ValueError("Expected the stock Coherence CE 26.10 core JAR")
@@ -195,6 +340,12 @@ async def test_java_extend(tmp_path: Path) -> None:
     proxy = free_port()
     cluster = free_port(proxy)
     classpath = os.pathsep.join(map(str, [tmp_path, FIXTURES, jar]))
+    grpc = None
+    if extra := os.environ.get("EXTEND_GRPC_CLASSPATH"):
+        classpath += os.pathsep + Path(extra).read_text().strip()
+        grpc = free_port(proxy)
+        while grpc == cluster:
+            grpc = free_port(proxy)
     peer = await asyncio.create_subprocess_exec(
         "java",
         "-Xmx384m",
@@ -207,6 +358,9 @@ async def test_java_extend(tmp_path: Path) -> None:
         "-Dcoherence.pof.config=pof.xml",
         "-Dcoherence.serializer=pof",
         f"-Dproof.port={proxy}",
+        f"-Dproof.grpc={str(grpc is not None).lower()}",
+        f"-Dcoherence.grpc.server.port={grpc or 0}",
+        "-Dcoherence.grpc.server.address=127.0.0.1",
         "-cp",
         classpath,
         "sample.Peer",
@@ -217,7 +371,7 @@ async def test_java_extend(tmp_path: Path) -> None:
         async with asyncio.timeout(90):
             assert peer.stdout and (await peer.stdout.readline()).strip() == b"READY"
             await exchange(proxy)
-            await public_exchange(proxy)
+            await public_exchange(proxy, grpc, monkeypatch)
             out, _ = await peer.communicate(b"updated\n")
             assert peer.returncode == 0 and out.strip() == b"VERIFIED"
     finally:

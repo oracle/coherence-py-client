@@ -8,8 +8,18 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
+
+
+class KeyAssociation(ABC):
+    """Opt in to the same POF partition affinity as a Java KeyAssociation key."""
+
+    @abstractmethod
+    def get_associated_key(self) -> object | None:
+        """Return a stable routing key, or None to route on the full key."""
+        ...
 
 
 class Transport(Enum):
@@ -143,7 +153,7 @@ class SessionCapabilities:
 
 
 _BASIC = frozenset({"get", "lookup", "get_or_default", "contains_key", "put", "remove", "release"})
-_GRPC = _BASIC.union(
+_COMMON = _BASIC.union(
     {
         "get_all",
         "put_all",
@@ -154,11 +164,8 @@ _GRPC = _BASIC.union(
         "contains_entry",
         "contains_value",
         "clear",
-        "destroy",
-        "truncate",
         "size",
         "is_empty",
-        "is_ready",
         "invoke",
         "invoke_all",
         "aggregate",
@@ -167,6 +174,17 @@ _GRPC = _BASIC.union(
         "keys",
         "values",
         "entries",
+        "entries_ordered",
+        "entries_by",
+        "reconcile",
+    }
+)
+_EXTEND = _COMMON.union({"encoded"})
+_GRPC = _COMMON.union(
+    {
+        "destroy",
+        "truncate",
+        "is_ready",
         "entry_pages",
         "key_pages",
         "value_pages",
@@ -186,9 +204,6 @@ _GRPC = _BASIC.union(
         "writable_view",
         "updating_view",
         "proposed_view",
-        "reconcile",
-        "entries_ordered",
-        "entries_by",
     }
 )
 
