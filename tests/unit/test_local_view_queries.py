@@ -89,7 +89,7 @@ def test_direct_fields_and_bounded_operands() -> None:
         check({"id": "ok"}, {"n": True})
     with pytest.raises(TypeError):
         local_filter(F.equals("n", pof.Int64(1)))("k", {"n": pof.Int32(1)})
-    for property_name in ("x.y", "length()", "_private"):
+    for property_name in ("x.y()", "length()", "_private"):
         with pytest.raises(ValueError):
             local_filter(F.never().And(F.equals(property_name, "bad")))
     cycle: Any = F.all([])

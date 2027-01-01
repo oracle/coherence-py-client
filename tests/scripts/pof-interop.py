@@ -56,6 +56,7 @@ from tests.json_keys import check_json_keys
 from tests.json_primitives import json_primitives, numeric_support
 from tests.key_views import key_views
 from tests.listener_delivery import listener_delivery
+from tests.local_paths import local_paths
 from tests.local_view_queries import local_view_queries
 from tests.near_fills import near_fills
 from tests.near_invalidation import java_writer, near_invalidation
@@ -781,6 +782,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(reconcile_rows(session, writer, service))
                                 runner.run(ordered_query(session, writer, service))
                                 runner.run(local_view_queries(session, writer, service))
+                                runner.run(local_paths(session, writer, service))
                                 runner.run(view_outcomes(session, writer, service))
                                 runner.run(query_close(session, service))
                                 runner.run(filtered_pages(session, writer, service, numbered_pages))
