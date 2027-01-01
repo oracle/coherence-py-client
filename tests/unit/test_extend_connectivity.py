@@ -81,6 +81,38 @@ def decode(data: bytes) -> None:
     wire.Response(data).decode(0, 3, 0, 1, wire.Response.connection, proxy_open=True)
 
 
+@pytest.mark.parametrize(
+    "encoded, base, sub",
+    [
+        (65535, 65535, 0),
+        (-65545, 1, 8),
+        (-2147483648, 32767, 65535),
+        (2147483639, 32768, 8),
+        (1018167287, 50000, 8),
+        (65536, 65534, 65535),
+    ],
+)
+def test_java_multiplexed_ports(encoded: int, base: int, sub: int) -> None:
+    # Stock CE 26.10 MultiplexedSocketProvider.getPort(base, sub).
+    address = endpoint("proxy", encoded)
+    directory = wire.Response(_pof.encode_raw(address))
+    expected = _Endpoint("proxy", base, sub)
+    assert directory.lookup() == expected
+    packet = redirect(address)
+    with pytest.raises(wire.Redirect) as result:
+        decode(packet)
+    assert result.value.endpoints == [expected]
+
+
+def test_invalid_multiplexed_ports() -> None:
+    with pytest.raises(ValueError):
+        ExtendOptions(port=65535, tls=TLS, cluster="cluster", proxy_service="service")
+    for port in (-9, 1018167295):  # Ephemeral base 0 or subport 0
+        directory = wire.Response(_pof.encode_raw(endpoint("proxy", port)))
+        with pytest.raises(ValueError):
+            directory.lookup()
+
+
 def test_only_complete_correlated_redirect_accepted() -> None:
     data = redirect(endpoint("one", 3001), endpoint("two", ~((3002 << 16) | 4)))
     with pytest.raises(wire.Redirect) as error:

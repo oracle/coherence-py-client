@@ -157,10 +157,11 @@ class Response(pof._Reader):
         host = self.take(self.packed()).decode("ascii")
         self.expect(pof._INT32)
         port = self.packed()
-        if port >= 0:
+        if 0 <= port <= 65535:
             return _Endpoint(host, port)
-        # Multiplexed ports encode the complement of (base << 16 | subport).
-        base, subport = divmod(~port, 65536)
+        # MultiplexedSocketProvider complements the entire 32-bit word.
+        # The result is positive for base ports from 32768 through 65534.
+        base, subport = divmod(~port & 0xFFFFFFFF, 65536)
         if not subport:
             raise ProtocolError("Missing Extend subport")
         return _Endpoint(host, base, subport)

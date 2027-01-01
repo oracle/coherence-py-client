@@ -43,6 +43,8 @@ class _Endpoint:
         object.__setattr__(self, "host", _host(self.host))
         if type(self.port) is not int or not 1 <= self.port <= 65535 or not 0 <= self.subport <= 65535:
             raise ValueError("Invalid Extend port")
+        if self.port == 65535 and self.subport:
+            raise ValueError("Extend port 65535 cannot carry a subport")
 
     def __str__(self) -> str:
         host = f"[{self.host}]" if ":" in self.host else self.host
@@ -90,7 +92,7 @@ class ExtendOptions:
             raise ValueError("Choose explicit plaintext or verified Extend TLS")
         if self.tls is not None and not isinstance(self.tls, ExtendTLS):
             raise TypeError("Expected ExtendTLS")
-        self._check_endpoint(_Endpoint(self.host, self.port))
+        self._check_endpoint(_Endpoint(self.host, self.port, 3 if self.cluster is not None else 0))
         if self.cluster is not None:
             _name(self.cluster)
             if self.proxy_service is None:

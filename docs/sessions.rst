@@ -147,7 +147,9 @@ up to 32 targets. Only a TCP connection failure permits trying another target.
 Plaintext requires a numeric loopback address at every hop.
 
 NameService v1 lookup uses a temporary **cleartext** connection on subport 3.
-Use discovery only on a trusted network. Lookup carries the cluster and service
+Specify the ordinary cluster port (1 through 65534). A direct proxy without
+a subport can also use port 65535. Use discovery only on a trusted network.
+Lookup carries the cluster and service
 names and never receives the client certificate or application token. Use
 direct TLS when discovery metadata must remain private.
 
