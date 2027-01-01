@@ -19,6 +19,8 @@ import subprocess
 import sys
 import uuid
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -203,6 +205,7 @@ class Cluster:
                 f"{LABEL}={self.owner}",
                 "--hostname",
                 f"server{number}",
+                "--log-driver=k8s-file",
                 "--memory=3g",
                 "--pids-limit=2048",
             ]
@@ -220,6 +223,9 @@ class Cluster:
                 flags = ["-Dcoherence.wka=127.0.0.1" if f.startswith("-Dcoherence.wka=") else f for f in flags]
                 # Match the stock NameService suite: no fixture HTTP server on host networking.
                 flags[-1] = "com.tangosol.net.DefaultCacheServer"
+                flags = [
+                    f"-Dcoherence.cluster={self.owner}" if f.startswith("-Dcoherence.cluster=") else f for f in flags
+                ]
                 flags = [
                     f
                     for f in flags
@@ -273,14 +279,52 @@ class Cluster:
             raise RuntimeError("; ".join(failures))
 
 
-async def ready() -> None:
+async def discovered_proxy(expected_cluster: str) -> str:
+    from coherence.nslookup import AsyncNSLookup
+
+    # Read-only startup polling. Do not use the resolver's localhost fallback as proof.
+    while True:
+        lookup = AsyncNSLookup("127.0.0.1", 7574)
+        try:
+            async with asyncio.timeout(3):
+                await lookup.connect(("127.0.0.1", 7574))
+                info = await lookup.discover_cluster_info()
+            if info.cluster_name != expected_cluster:
+                raise RuntimeError(f"NameService belongs to another cluster: {info.cluster_name}")
+            if info.grpc_proxy_endpoints:
+                if info.grpc_proxy_endpoints != ["127.0.0.1", "1408"]:
+                    raise RuntimeError(f"Unexpected advertised proxy: {info.grpc_proxy_endpoints}")
+                print(
+                    json.dumps(
+                        {"nameservice_cluster": info.cluster_name, "advertised_proxy": info.grpc_proxy_endpoints}
+                    ),
+                    flush=True,
+                )
+                return "127.0.0.1:1408"
+        except (OSError, TimeoutError):
+            pass  # The owned member may not have opened or registered its service yet.
+        finally:
+            if getattr(lookup, "writer", None) is not None:
+                await asyncio.wait_for(lookup.close(), timeout=3)
+        await asyncio.sleep(0.25)
+
+
+async def ready(expected_cluster: str | None = None) -> None:
     from coherence import Session
     from tests import session_options
 
     # Only this startup probe opts into readiness; test/product defaults are unchanged.
     async with asyncio.timeout(180):
-        session = await Session.create(session_options(180))
+        options = session_options(180)
+        expected_address = None
+        if options.address.startswith("coherence:///"):
+            if not expected_cluster:
+                raise ValueError("Discovery readiness requires the owned cluster name")
+            expected_address = await discovered_proxy(expected_cluster)
+        session = await Session.create(options)
         try:
+            if expected_address and session.options.address != expected_address:
+                raise RuntimeError("NameService resolution fell back or returned an unexpected proxy")
             cache = await session.get_cache("podman-readiness")
             if not await cache.is_ready():
                 raise RuntimeError("Cache service is not ready")
@@ -288,6 +332,26 @@ async def ready() -> None:
             print(f"service-ready protocol={session._protocol_version}", flush=True)
         finally:
             await session.close()
+
+
+@contextmanager
+def finish_cleanup() -> Iterator[None]:
+    """Defer stop signals through cleanup, then stop before admitting another phase."""
+    pending = []
+    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
+
+    def defer(signum: int, frame: Any) -> None:
+        pending.append(signum)
+
+    for sig in previous:
+        signal.signal(sig, defer)
+    try:
+        yield
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+        if pending:
+            raise KeyboardInterrupt(f"signal {pending[0]} received during cleanup")
 
 
 def run(args: argparse.Namespace) -> None:
@@ -335,13 +399,17 @@ def run(args: argparse.Namespace) -> None:
             result: dict[str, Any] = {"mode": mode, "discovery": discovery, "passed": False}
             try:
                 cluster.start(certs)
-                command([sys.executable, "-m", "tests.podman", "ready"], env=env, log=phase / "ready.log", timeout=200)
+                probe = [sys.executable, "-m", "tests.podman", "ready"]
+                if discovery:
+                    probe += ["--cluster", cluster.owner]
+                command(probe, env=env, log=phase / "ready.log", timeout=200)
                 target = "test-nslookup" if discovery else args.target
                 command(["make", target], env=env, log=phase / "tests.log", timeout=args.timeout)
                 result["passed"] = True
             finally:
                 try:
-                    cluster.close()
+                    with finish_cleanup():
+                        cluster.close()
                 except BaseException:
                     result["passed"] = False
                     raise
@@ -367,7 +435,7 @@ def main() -> None:
     runner.add_argument("--target", choices=("test", "test-with-ai"), default="test-with-ai")
     runner.add_argument("--discovery", action="store_true")
     runner.add_argument("--timeout", type=float, default=1800)
-    commands.add_parser("ready")
+    commands.add_parser("ready").add_argument("--cluster")
     args = parser.parse_args()
 
     def interrupted(signum: int, frame: Any) -> None:
@@ -379,7 +447,7 @@ def main() -> None:
     elif args.action == "run":
         run(args)
     else:
-        asyncio.run(ready())
+        asyncio.run(ready(args.cluster))
 
 
 if __name__ == "__main__":

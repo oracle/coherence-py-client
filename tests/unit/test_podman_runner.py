@@ -88,3 +88,85 @@ def test_tls_fixture_settings_and_storage_configuration_are_preserved() -> None:
     assert "-Dcoherence.security.ca.cert=/certs/guardians-ca.crt" in secure
     assert plain[-1] == secure[-1] == "com.oracle.coherence.python.testing.RestServer"
     assert runner.launch_arguments("member2", "jakarta,-javax,scope", False)[2] == "-Dcoherence.scope=test"
+
+
+@pytest.mark.asyncio
+async def test_discovery_requires_registered_owned_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from coherence import nslookup
+
+    attempts = []
+    closed = []
+
+    class Lookup:
+        def __init__(self, host: str, port: int):
+            self.writer: Any = None
+
+        async def connect(self, address: tuple[str, int]) -> None:
+            attempts.append(address)
+            if len(attempts) == 1:
+                raise ConnectionRefusedError("not started yet")
+            self.writer = True
+
+        async def discover_cluster_info(self) -> Any:
+            return SimpleNamespace(
+                cluster_name="owned", grpc_proxy_endpoints=[] if len(attempts) == 2 else ["127.0.0.1", "1408"]
+            )
+
+        async def close(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(nslookup, "AsyncNSLookup", Lookup)
+    assert await runner.discovered_proxy("owned") == "127.0.0.1:1408"
+    assert attempts == [("127.0.0.1", 7574)] * 3
+    assert len(closed) == 2
+
+    with pytest.raises(RuntimeError, match="another cluster"):
+        await runner.discovered_proxy("different-owner")
+    assert len(closed) == 3
+
+
+@pytest.mark.asyncio
+async def test_discovery_cannot_pass_using_resolver_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    import coherence
+    import tests
+
+    closed = []
+
+    class Session:
+        options = SimpleNamespace(address="localhost:1408")
+
+        @staticmethod
+        async def create(options: Any) -> Any:
+            return Session()
+
+        async def close(self) -> None:
+            closed.append(True)
+
+    async def discovered(cluster: str) -> str:
+        return "127.0.0.1:1408"
+
+    monkeypatch.setattr(coherence, "Session", Session)
+    monkeypatch.setattr(tests, "session_options", lambda _: SimpleNamespace(address="coherence:///127.0.0.1:7574"))
+    monkeypatch.setattr(runner, "discovered_proxy", discovered)
+    with pytest.raises(RuntimeError, match="fell back"):
+        await runner.ready("owned")
+    assert closed == [True]
+
+
+def test_signal_during_cleanup_is_deferred_and_stops_next_phase() -> None:
+    import signal
+
+    original = signal.getsignal(signal.SIGTERM)
+    finished = []
+    with pytest.raises(KeyboardInterrupt, match="during cleanup"):
+        with runner.finish_cleanup():
+            handler = signal.getsignal(signal.SIGTERM)
+            assert callable(handler)
+            handler(signal.SIGTERM, None)
+            finished.append(True)
+    assert finished == [True]
+    assert signal.getsignal(signal.SIGTERM) == original

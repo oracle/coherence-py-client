@@ -99,7 +99,10 @@ when only bridge integration is intended; that does not qualify NameService:
 ```
 
 Startup waits for actual cache-service negotiation and an operation, not merely a
-REST endpoint or a fixed sleep. The existing session tests include readiness,
+REST endpoint or a fixed sleep. Discovery additionally polls the read-only NameService
+registration for this run's unique cluster name, checks the exact advertised proxy,
+and rejects resolver fallback. An unrelated service already occupying the discovery
+ports cannot satisfy that check. The existing session tests include readiness,
 outage, retained-handle reconnect and listener recovery for v0/v1 where supported.
 TLS reconnect remains end to end through the opaque relay used by those tests.
 This does not establish changed-NameService-endpoint failover or replay of an
@@ -109,12 +112,15 @@ uncertain mutation.
 
 Keep the build and run directories. They contain environment information, Maven
 and image-build logs, JAR/image identities, readiness and pytest output, server
-logs, container inspection/exit records, and cleanup/results JSON. A successful
+logs, container inspection/exit records, and cleanup/results JSON. Containers use
+the explicit `k8s-file` log driver so fixture output belongs to the container rather
+than depending on the host journal's shared retention policy. A successful
 command alone is not a replacement for reviewing these receipts.
 
 Names and ownership labels are unique per phase. On success, test failure, timeout,
 SIGINT or SIGTERM, the runner stops and removes only its own containers and network,
-and checks their absence. Test subprocess groups have a finite timeout; there is
+and checks their absence. Stop signals received during cleanup are deferred until
+cleanup finishes, then prevent the next phase from starting. Test subprocess groups have a finite timeout; there is
 no automatic retry. SIGKILL or host failure cannot execute cleanup: use the labels
 and exact names in retained receipts to inspect/remove abandoned task resources.
 Do not use global `podman system prune` for cleanup. Built images and evidence stay
