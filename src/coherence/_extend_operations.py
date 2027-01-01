@@ -72,7 +72,10 @@ class Key:
 
     @classmethod
     def freeze(cls, codec: Serializer, key: object) -> Key:
-        frame = codec.serialize_key(key)
+        return cls.from_frame(codec, key, codec.serialize_key(key))
+
+    @classmethod
+    def from_frame(cls, codec: Serializer, key: object, frame: bytes) -> Key:
         associated = key.get_associated_key() if isinstance(key, KeyAssociation) else None
         route = frame if associated is None else codec.serialize_key(associated)
         # Binary.calculateNaturalPartition(0) uses Coherence's complemented
@@ -122,6 +125,7 @@ class Request(Generic[T]):
     code: int
     fields: bytes
     decode: Callable[[wire.Response], T]
+    targets: tuple[bytes, ...] | None = None
 
     def __post_init__(self) -> None:
         # Reserve the largest possible channel, header, request ID and terminator.
@@ -181,15 +185,15 @@ def put(key: Key, value: bytes, ttl: int) -> Request[PofFrame | None]:
     fields = ints(1) + key.binary + ints(2) + binary(value)
     if ttl:
         fields += ints(3, pof._INT64, ttl)
-    return Request(wire.PUT, fields + ints(4, pof._TRUE), wire.Response.previous)
+    return Request(wire.PUT, fields + ints(4, pof._TRUE), wire.Response.previous, (key.frame,))
 
 
 def remove(key: Key) -> Request[PofFrame | None]:
-    return Request(wire.REMOVE, ints(1) + key.binary + ints(2, pof._TRUE), wire.Response.previous)
+    return Request(wire.REMOVE, ints(1) + key.binary + ints(2, pof._TRUE), wire.Response.previous, (key.frame,))
 
 
 def invoke(key: Key, control: bytes) -> Request[bytes]:
-    return Request(INVOKE, ints(1) + key.binary + ints(2) + control, result)
+    return Request(INVOKE, ints(1) + key.binary + ints(2) + control, result, (key.frame,))
 
 
 def _bool_result(response: wire.Response, *, absent: bool = False) -> bool:
@@ -207,7 +211,9 @@ def conditional(key: Key, old: bytes, new: bytes | None = None) -> Request[bool]
     # RemoveValue compares an absent entry as if it were a mapped null.
     agent = record(91, record(84), record(478, inline(old))) if new is None else record(480, inline(old), inline(new))
     absent = new is None
-    return Request(INVOKE, ints(1) + key.binary + ints(2) + agent, lambda r: _bool_result(r, absent=absent))
+    return Request(
+        INVOKE, ints(1) + key.binary + ints(2) + agent, lambda r: _bool_result(r, absent=absent), (key.frame,)
+    )
 
 
 def _expiring_result(response: wire.Response) -> bytes:
@@ -231,7 +237,7 @@ def put_if_absent(key: Key, value: bytes, ttl: int) -> Request[bytes]:
     read = record(95, identity)
     write = record(91, record(74, identity), record(473, inline(value), ints(pof._INT64, ttl)))
     agent = record(90, ints(pof._ARRAY, 2) + read + write)
-    return Request(INVOKE, invoke(key, agent).fields, _expiring_result)
+    return Request(INVOKE, invoke(key, agent).fields, _expiring_result, (key.frame,))
 
 
 def _empty_map(response: wire.Response) -> None:
@@ -253,8 +259,8 @@ def put_all(codec: Serializer, entries: dict[Any, Any], ttl: int) -> Request[Non
     payload = _sequence(pof._MAP, len(batch), rows())
     if ttl:
         processor = record(493, payload, ints(pof._INT64, ttl))
-        return Request(INVOKE_KEYS, selection(batch) + ints(2) + processor, _empty_map)
-    return Request(PUT_ALL, ints(1) + payload, ack)
+        return Request(INVOKE_KEYS, selection(batch) + ints(2) + processor, _empty_map, tuple(k.frame for k in batch))
+    return Request(PUT_ALL, ints(1) + payload, ack, tuple(k.frame for k in batch))
 
 
 @dataclass(frozen=True, slots=True)
@@ -269,7 +275,8 @@ class Traversal:
     def __init__(self, codec: Serializer, code: int, fields: bytes, allowed: Iterable[bytes] | None):
         self._code = code
         self._fields = fields
-        self._keys = _BulkKeys(codec, allowed)
+        self._allowed = tuple(allowed) if allowed is not None else None
+        self._keys = _BulkKeys(codec, self._allowed)
         self._rows = 0
         self._bytes = 0
         self._cookies: set[bytes] = set()
@@ -278,7 +285,7 @@ class Traversal:
         fields = self._fields
         if cookie is not None:
             fields += ints(3) + binary(cookie)
-        return Request(self._code, fields, self.read)
+        return Request(self._code, fields, self.read, self._allowed)
 
     def read(self, response: wire.Response) -> Page:
         self._bytes += len(response.data)

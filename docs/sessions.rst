@@ -175,7 +175,7 @@ It cannot detect a silent peer failure or guarantee storage availability.
 * ``get_cache`` and ``get_map`` share a handle by name within one session.
   Reuse requires matching cache options. A second session owns separate handles.
 * ``lookup`` returns a ``ReadResult`` in one service operation on either provider,
-  bypassing any gRPC near cache. A stored null has ``present=True`` and
+  bypassing any near cache. A stored null has ``present=True`` and
   ``value=None``. Extend implements ``get``, ``lookup``, ``get_or_default``
   and ``contains_key`` with a singleton GetAll. Only an absent entry selects
   the default.
@@ -186,7 +186,9 @@ It cannot detect a silent peer failure or guarantee storage availability.
   Reacquisition opens a new handle. Releasing a stale handle again has no
   effect. Session close retires its handles and leaves the stored data intact.
   Session close and local release emit ``CLOSED`` and ``RELEASED`` respectively.
-* ``destroy``, ``truncate`` and direct gRPC channel access raise
+* ``truncate`` clears the data and emits a lifecycle notification without
+  sending one delete per entry. ``destroy`` removes the backing cache.
+  Both affect other clients. Direct gRPC channel access raises
   ``OperationNotSupportedError`` locally.
 
 Concurrent calls share a queue with one active exchange. Each session admits
@@ -204,8 +206,9 @@ whether another write is safe.
 When a call observes connection loss it fails and emits ``DISCONNECTED``.
 The client never replays that operation. A later call can establish a fresh
 connection, repeating discovery when configured. ``RECONNECTED`` marks a new
-service connection. Unreleased handles open fresh channels on demand. This
-profile has no background reconnect loop or subscription recovery.
+service connection. Unreleased handles open fresh channels on demand.
+Caches with live subscriptions also initiate recovery in the background.
+Check the view's own readiness before relying on its contents.
 
 The stock CE 26.10 tests use local Java proxies with direct plaintext and
 mutual TLS, scoped discovery, redirects and replacement after graceful and
@@ -293,8 +296,66 @@ After an ambiguous write, check current state before deciding how to proceed.
 
 Cache-level readiness needs NamedCache 11. Maintained aggregates require
 NamedCache 13 plus registration ownership, recovery and removal semantics.
-This profile negotiates neither. Entry events, near readers, continuous views,
-bundlers, remote lifecycle operations, queues and topics remain outside it.
+This profile negotiates neither. Write-enabled views, bundlers, queues and
+topics remain outside it.
+
+Native Extend subscriptions
+---------------------------
+
+Use ``add_map_listener`` and ``remove_map_listener`` with a key, a POF filter
+or no selector for all entries. The listener object owns its registrations.
+Removing one selector leaves the other selectors active. Overlapping routes
+deliver once per object on each incoming notification. Two identical messages
+are still separate events.
+
+.. code-block:: python
+
+    from coherence.event import MapListener
+
+    async def observe(cache):
+        listener = MapListener().on_any(lambda event: print(event.key, event.type))
+        await cache.add_map_listener(listener, "order-17")
+        try:
+            async with await cache.near() as reader:
+                return await reader.get("order-17")
+        finally:
+            await cache.remove_map_listener(listener, "order-17")
+
+Registration waits for the proxy's acknowledgement. Events can arrive while
+registration is pending. The reader applies internal invalidations before it
+queues user callbacks. A callback can await a cache operation. Keep synchronous
+callbacks short. The per-cache worker accepts up to 1,024 pending notifications.
+Overflow discards the backlog, retires the shared connection and starts recovery.
+The native protocol has no separate synchronous registration flag.
+
+Use ``MapListener(priming=True)`` for one key or an unconditional explicit key
+set. The client installs the ordinary route first. A temporary connection per
+key obtains the initial value using the same routing and identity configuration.
+This preserves old values on ordinary updates and directs each refresh to the
+requesting owner. Concurrent updates can interleave with priming. Recovery
+refreshes only the remaining priming owners. A lite event can omit values.
+``listen_projected`` delivers transformed payloads only to the selected routes.
+NamedCache 10 reports synthetic, priming and expiry flags.
+
+An idle subscription keeps the socket reader active. A lost connection or
+a no-storage notification invalidates near entries and withdraws view images.
+The client opens fresh channels and waits for acknowledgements before admitting
+new fills. Only live routes return. Events during a gap can be lost. Recovery
+does not replay writes or provide a durable event log. A clean remote cache
+channel close retires the handle. Local ``release`` stops its listeners, readers
+and views without destroying data. Reacquire the cache to start again.
+
+* Use ``near()`` or ``encoded().near()`` for an independent reader. The default
+  invalidates cached rows. Present and auto modes register keys on demand.
+  Explicit listener-free mode allows stale hits until expiry. Attached
+  ``NearCacheOptions`` support invalidate, present, auto and refresh modes.
+  Legacy update mode is unsupported. Local writes fence fills before and after
+  dispatch, even when confirmation is lost.
+* Read-only ``view``, ``key_view``, ``projected_view`` and ``extracted_view``
+  subscribe before scanning. They repair changed keys against the source,
+  subject to the configured size and work limits. On truncate or recovery,
+  ``await view.wait_ready()`` waits for a complete rebuilt image. A scan can
+  overlap writes and provides no point-in-time snapshot.
 
 gRPC readiness and reconnect
 ----------------------------

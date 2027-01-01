@@ -179,7 +179,21 @@ _COMMON = _BASIC.union(
         "reconcile",
     }
 )
-_EXTEND = _COMMON.union({"encoded"})
+_EXTEND = _COMMON.union(
+    {
+        "encoded",
+        "add_map_listener",
+        "remove_map_listener",
+        "listen_projected",
+        "near",
+        "view",
+        "key_view",
+        "projected_view",
+        "extracted_view",
+        "destroy",
+        "truncate",
+    }
+)
 _GRPC = _COMMON.union(
     {
         "destroy",

@@ -9,8 +9,10 @@ from __future__ import annotations
 import asyncio
 import math
 from contextlib import asynccontextmanager
-from typing import AsyncIterator, Callable, TypeVar
+from contextvars import Context
+from typing import AsyncIterator, Awaitable, Callable, TypeVar
 
+from . import _extend_notice as notice
 from . import _extend_operations as op
 from . import _extend_wire as wire
 from ._extend_wire import ProtocolError, Response
@@ -33,6 +35,11 @@ def _deadline(timeout: float) -> float:
     return asyncio.get_running_loop().time() + min(seconds, _TIMEOUT)
 
 
+def _destroyed(response: Response) -> None:
+    if not op.flag(response):
+        raise ProtocolError("Cache destruction was not acknowledged")
+
+
 class UncertainWrite(WriteOutcomeUnknown):
     """The peer may have applied the change. Never replay it automatically."""
 
@@ -49,6 +56,10 @@ class Session:
         self._identity: bytes | None = None
         self.endpoint = ""
         self.on_retire: Callable[[], None] | None = None
+        self._watching = False
+        self._expect_reply = False
+        self._idle: asyncio.Task[Response] | None = None
+        self.on_notification: Callable[[Cache, notice.EntryEvent | None, bool], Awaitable[None]] | None = None
         self._sequence = 0
         self._service = 0
         self._caches: dict[str, Cache] = {}
@@ -121,8 +132,69 @@ class Session:
             raise LookupError("Extend proxy service not found")
         return endpoint
 
+    def watch(self) -> None:
+        """Keep the single response reader active between operations for notifications."""
+        self._watching = True
+        self._arm()
+
+    def _arm(self) -> None:
+        if self._watching and self._idle is None and not self._gate.locked() and not self._writer.is_closing():
+            self._idle = asyncio.create_task(self._next_response(), context=Context())
+            self._idle.add_done_callback(self._idle_done)
+
+    def _idle_done(self, task: asyncio.Task[Response]) -> None:
+        if not task.cancelled() and task.exception() is not None and self._idle is task:
+            self._retire()
+
+    async def _response(self) -> Response:
+        if self._idle is None:
+            return await self._next_response()
+        try:
+            return await self._idle
+        finally:
+            self._idle = None
+
+    async def _next_response(self) -> Response:
+        while True:
+            frame = await wire.read_frame(self._reader)
+            reader = Response(frame)
+            channel, kind = reader.packed(), reader.packed()
+            close = channel == 0 and kind == wire.CHANNEL_CLOSED
+            if close:
+                channel = notice.closed_channel(reader)
+            elif channel and kind == notice.NO_STORAGE:
+                # There is no positive restoration notification in NamedCache 10.
+                # Withdraw all fronts before trying fresh registration channels.
+                reader.expect(wire.CACHE, -1)
+                raise ConnectionError("Extend storage unavailable")
+            elif not channel or kind != notice.EVENT:
+                if not self._expect_reply:
+                    raise ProtocolError("Unsolicited Extend response")
+                return Response(frame)
+            cache = next((c for c in self._caches.values() if c._channel == channel), None)
+            if cache is None:
+                raise ProtocolError("Unknown notification channel")
+            message = None if close else notice.event(reader)
+            if self.on_notification is not None:
+                await self.on_notification(cache, message, close)
+            if close:
+                self._caches.pop(cache._name, None)
+            self._check_open()
+
+    async def destroy(self, cache: Cache, deadline: float) -> None:
+        async with self._admit(deadline):
+            cache._check_active()
+            await self._request(self._service, wire.SERVICE, 2, _destroyed, cache._name)
+            self._caches.pop(cache._name, None)
+
     async def close(self) -> None:
         self._caches.clear()
+        self._watching = False
+        self.on_notification = None
+        idle, self._idle = self._idle, None
+        if idle is not None:
+            idle.cancel()
+            await asyncio.gather(idle, return_exceptions=True)
         self._writer.close()
         try:
             async with asyncio.timeout(_TIMEOUT):
@@ -146,6 +218,7 @@ class Session:
             yield
         finally:
             self._gate.release()
+            self._arm()
 
     def _check_open(self) -> None:
         if self._writer.is_closing() or self._reader.at_eof() or self._reader.exception() is not None:
@@ -153,13 +226,18 @@ class Session:
             raise ConnectionError("Extend session closed")
 
     def _retire(self) -> None:
+        self._watching = False
+        self.on_notification = None
+        idle = self._idle
+        if idle is not None and not idle.done() and idle is not asyncio.current_task():
+            idle.cancel()
         self._caches.clear()
         self._writer.transport.abort()
         if self.on_retire is not None:
             self.on_retire()
 
     @asynccontextmanager
-    async def _dispatch(self, packet: bytes, *, mutation: bool = False) -> AsyncIterator[None]:
+    async def _dispatch(self, packet: bytes, *, mutation: bool = False, reply: bool = True) -> AsyncIterator[None]:
         # Honor pending cancellation before handing any bytes to the stream.
         await asyncio.sleep(0)
         self._check_open()
@@ -167,6 +245,7 @@ class Session:
             raise TimeoutError("Extend deadline expired before dispatch")
         try:
             async with asyncio.timeout_at(self._deadline):
+                self._expect_reply = reply
                 self._writer.write(packet)
                 await self._writer.drain()
                 yield
@@ -181,6 +260,8 @@ class Session:
                 if isinstance(error, Exception):
                     raise unknown from error
             raise
+        finally:
+            self._expect_reply = False
 
     async def _request(
         self,
@@ -197,9 +278,11 @@ class Session:
         self._sequence += 1
         request = self._sequence
         packet = wire.frame(channel, kind, version, Int64(request), *fields, extra=extra)
-        mutation = version == wire.CACHE and kind in (wire.PUT, wire.REMOVE)
+        mutation = (version == wire.CACHE and kind in (wire.PUT, wire.REMOVE)) or (
+            version == wire.SERVICE and kind == 2
+        )
         async with self._dispatch(packet, mutation=mutation):
-            response = Response(await wire.read_frame(self._reader))
+            response = await self._response()
             if self._writer.is_closing():
                 raise ConnectionError("Extend session closed during request")
             return response.decode(
@@ -280,7 +363,7 @@ class Cache:
             sequence = session._sequence
             packet = request.packet(self._channel, sequence)
             async with session._dispatch(packet, mutation=request.mutation):
-                response = Response(await wire.read_frame(session._reader))
+                response = await session._response()
                 if session._writer.is_closing():
                     raise ConnectionError("Extend session closed during request")
                 return response.decode(
@@ -307,6 +390,6 @@ class Cache:
         async with session._admit(deadline):
             if session._caches.get(self._name) is self:
                 packet = wire.frame(0, wire.CHANNEL_CLOSED, wire.MESSAGING, Int32(self._channel))
-                async with session._dispatch(packet):
+                async with session._dispatch(packet, reply=False):
                     # One-way notification. Release never destroys stored data.
                     session._caches.pop(self._name, None)

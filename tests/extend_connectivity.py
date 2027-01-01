@@ -19,7 +19,8 @@ import pytest
 
 from coherence import ExtendOptions, ExtendTLS, NamedCache, Options, Session, Transport, WriteOutcomeUnknown, pof
 from coherence._extend_wire import ProtocolError, Rejected
-from coherence.event import SessionLifecycleEvent
+from coherence.event import MapListener, SessionLifecycleEvent
+from coherence.filter import Filters
 from tests.extend_proof import CORE_SHA256, FIXTURES, free_port
 
 Member = asyncio.subprocess.Process
@@ -285,10 +286,46 @@ async def test_java_connectivity(tmp_path: Path) -> None:
                 assert_route(session, b, 1)
                 retained: NamedCache[str, pof.Int32] = await session.get_cache("routes")
                 assert await retained.get("key") == pof.Int32(42)
+                watched: NamedCache[str, pof.Int32] = await via.get_cache("routes")
+                values: asyncio.Queue[pof.Int32 | None] = asyncio.Queue()
+                removed: list[str] = []
+                listener = MapListener[str, pof.Int32]().on_any(lambda event: values.put_nowait(event.new))
+                former = MapListener[str, pof.Int32]().on_any(lambda event: removed.append(event.key))
+                await watched.add_map_listener(listener, "key")
+                await watched.add_map_listener(listener)
+                primes: asyncio.Queue[bool] = asyncio.Queue()
+                priming = MapListener[str, pof.Int32](priming=True).on_any(
+                    lambda event: primes.put_nowait(event.priming)
+                )
+                await watched.add_map_listener(priming, "key")
+                assert await primes.get()
+                await watched.add_map_listener(former, "key")
+                await watched.remove_map_listener(former, "key")
+                front = await watched.near()
+                view = await watched.view(Filters.always())
+                assert await front.get("key") == await view.get("key") == pof.Int32(42)
+                gaps: asyncio.Queue[bool] = asyncio.Queue()
+                via.on(SessionLifecycleEvent.DISCONNECTED, lambda: gaps.put_nowait(view.ready))
                 events: list[str] = []
                 session.on(SessionLifecycleEvent.DISCONNECTED, lambda: events.append("lost"))
                 session.on(SessionLifecycleEvent.RECONNECTED, lambda: events.append("ready"))
             await command(first, "1")
+            async with asyncio.timeout(25):
+                assert await gaps.get() is False
+                await view.wait_ready()
+                assert await primes.get() and values.empty()
+                assert via.capabilities.extend_endpoint == observer.capabilities.extend_endpoint
+                assert via.capabilities.extend_generation and via.capabilities.extend_generation >= 2
+                assert await cache.put("key", pof.Int32(43)) == pof.Int32(42)
+                assert await values.get() == pof.Int32(43) and not await primes.get()
+                while await front.get("key") != pof.Int32(43) or await view.get("key") != pof.Int32(43):
+                    await asyncio.sleep(0.01)
+                assert await cache.put("key", pof.Int32(42)) == pof.Int32(43)
+                assert await values.get() == pof.Int32(42) and not removed
+                await view.close()
+                await front.close()
+                await watched.release()
+                print(f"Verified Extend subscriptions, near reader and view recovery, abrupt={abrupt}")
             with pytest.raises((OSError, ValueError, asyncio.IncompleteReadError)):
                 await retained.get("key")
             assert not session.is_ready()

@@ -14,7 +14,7 @@ from copy import copy
 from dataclasses import dataclass, field
 from enum import Enum, unique
 from inspect import isawaitable
-from typing import Awaitable, Callable, Generic, Optional, TypeVar, cast
+from typing import TYPE_CHECKING, Awaitable, Callable, Generic, Optional, TypeVar, cast
 
 # noinspection PyPackageRequirements
 import grpc
@@ -40,6 +40,9 @@ from .messages_pb2 import MapEventResponse, MapListenerRequest, MapListenerRespo
 from .serialization import Serializer
 from .services_pb2_grpc import NamedCacheServiceStub
 from .util import RequestFactory, RequestFactoryV1, RequestIdGenerator
+
+if TYPE_CHECKING:
+    from ._extend_notice import EntryEvent
 
 E = TypeVar("E")
 K = TypeVar("K")
@@ -113,7 +116,7 @@ class MapEvent(Generic[K, V]):
     def __init__(
         self,
         source: coherence.client.NamedMap[K, V],
-        response: MapEventResponse | MapEventMessage,
+        response: MapEventResponse | MapEventMessage | EntryEvent,
         serializer: Serializer,
     ) -> None:
         """
@@ -132,14 +135,14 @@ class MapEvent(Generic[K, V]):
         self._key_bytes: bytes = response.key
         self._new_value_bytes: bytes = response.newValue
         self._old_value_bytes: bytes = response.oldValue
-        self._expired: bool | None = response.expired if isinstance(response, MapEventMessage) else None
+        self._expired: bool | None = getattr(response, "expired", None)
         self._synthetic: bool = response.synthetic or bool(response.id & 8)
         self._priming: bool = response.priming or bool(response.id & 64)
         self._transformed = response.transformationState == response.TRANSFORMED
 
     @property
     def expired(self) -> bool | None:
-        """The server's expiry flag on v1, or None on v0 where the field is unavailable."""
+        """The server's expiry flag on Extend or gRPC v1, or None on gRPC v0."""
         return self._expired
 
     @property
@@ -670,7 +673,7 @@ class _MapEventsManager(Generic[K, V], ABC):
             return None
         return self._key_map.get(identity)
 
-    async def _deliver(self, message: MapEventResponse | MapEventMessage) -> None:
+    async def _deliver(self, message: MapEventResponse | MapEventMessage | EntryEvent) -> None:
         event: MapEvent[K, V] = MapEvent(self._named_map, message, self._serializer)
         if event.priming and self._prime is not None:
             pending_group, _, pending = self._prime

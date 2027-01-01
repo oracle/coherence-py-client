@@ -11,7 +11,9 @@ This source tree also has an [experimental native Extend profile](https://github
 for [POF cache operations](https://github.com/oracle/coherence-py-client/blob/main/docs/sessions.rst#native-extend-cache-operations),
 including bulk and conditional writes, expiry, processors, aggregates, indexes
 and bounded queries. It supports direct connections, scoped NameService
-discovery, TLS with optional client certificates, and recovery on a later call.
+discovery, TLS with optional client certificates, and
+[recoverable listeners, near caches and read-only views](https://github.com/oracle/coherence-py-client/blob/main/docs/sessions.rst#native-extend-subscriptions).
+Subscription recovery can miss events during an outage.
 Choose the transport explicitly per session.
 The features and server requirements below describe gRPC.
 

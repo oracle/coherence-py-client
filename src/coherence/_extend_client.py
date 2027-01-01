@@ -16,6 +16,8 @@ from . import _extend
 from . import _extend_operations as op
 from . import _extend_wire, _pof
 from ._aggregate_result import aggregate_decoder
+from ._extend_listeners import ExtendEvents
+from ._extend_notice import EntryEvent
 from ._extend_route import Route
 from ._extend_stream import Rows
 from ._pof_query import decode_record, record_mode
@@ -30,15 +32,17 @@ from .client import (
     Options,
     Session,
     _EmptyStream,
+    _NearCacheClient,
     _pre_call_session,
 )
 from .comparator import Comparator, _validate_value_comparator
 from .entry import MapEntry
-from .event import MapLifecycleEvent, SessionLifecycleEvent
+from .event import MapLifecycleEvent, MapListener, SessionLifecycleEvent
 from .extractor import ValueExtractor
 from .filter import Filter, Filters, _PageFilter
+from .near import _CacheMutation
 from .pof import PofFrame
-from .processor import EntryProcessor
+from .processor import EntryProcessor, ExtractorProcessor
 from .serialization import PofSerializer, Serializer, _FrameSerializer
 from .transport import _EXTEND, SessionCapabilities, Transport
 from .util import QueryIterator
@@ -80,6 +84,7 @@ class ExtendSession(Session):
         self._pending = 0
         self._pending_bytes = 0
         self._active: asyncio.Task[Any] | None = None
+        self._lifecycle = False
         self._install(connection)
 
     @classmethod
@@ -95,14 +100,38 @@ class ExtendSession(Session):
     def _install(self, connection: _extend.Session) -> None:
         self._connection = connection
         self._generation += 1
+        connection.on_notification = self._notification
         connection.on_retire = lambda: self._lost(connection)
         if self._generation > 1:
             _emit(self._emitter, SessionLifecycleEvent.RECONNECTED.value)
+
+    async def _notification(self, channel: _extend.Cache, message: EntryEvent | None, closed: bool) -> None:
+        cache = cast("_ExtendCache[Any, Any] | None", self._caches.get(channel._name))
+        if (
+            channel._session is not self._connection
+            or cache is None
+            or channel._session._caches.get(channel._name) is not channel
+        ):
+            return
+        if closed:
+            self._released(cache, destroyed=True)
+        elif message is not None:
+            if message.priming:
+                raise _extend_wire.ProtocolError("Unexpected priming event on an ordinary channel")
+            await cache._events_manager._deliver(message)
+        else:
+            cache._invalidate_near_cache()
+            for reader in tuple(cache._readers.active):
+                reader._reset()
+            for emitter in (cache._internal_emitter, cache._emitter, self._emitter):
+                _emit(emitter, MapLifecycleEvent.TRUNCATED.value, cache.name)
 
     def _lost(self, connection: _extend.Session) -> None:
         connection.on_retire = None
         if self._connection is connection:
             self._connection = None
+            for cache in tuple(self._caches.values()):
+                cast("_ExtendCache[Any, Any]", cache)._events_manager.gap()
             _emit(self._emitter, SessionLifecycleEvent.DISCONNECTED.value)
 
     async def _current(self, deadline: float) -> _extend.Session:
@@ -142,8 +171,10 @@ class ExtendSession(Session):
     def on(
         self, event: MapLifecycleEvent | SessionLifecycleEvent, callback: Callable[[str], None] | Callable[[], None]
     ) -> None:
-        if event != MapLifecycleEvent.RELEASED and not isinstance(event, SessionLifecycleEvent):
-            _unsupported()
+        if event in (MapLifecycleEvent.TRUNCATED, MapLifecycleEvent.DESTROYED):
+            self._lifecycle = True
+            for cache in self._caches.values():
+                cast("_ExtendCache[Any,Any]", cache)._watch()
         super().on(event, callback)
 
     def _require_open(self, interrupted: asyncio.CancelledError | None = None) -> None:
@@ -198,8 +229,9 @@ class ExtendSession(Session):
         if type(name) is not str or not name.strip():
             raise ValueError("Expected a cache name")
         if cache_options is not None:
-            if cache_options.near_cache_options is not None:
-                raise OperationNotSupportedError("Extend near caches require subscriptions")
+            front = cache_options.near_cache_options
+            if front is not None and front.mode == "update":
+                raise OperationNotSupportedError("Use invalidation or refresh for Extend near caches")
             op.expiry(cache_options.default_expiry)
         deadline = _extend._deadline(self.options.request_timeout_seconds)
 
@@ -218,15 +250,25 @@ class ExtendSession(Session):
             if current is None:
                 current = _ExtendCache(self, name, cache_options)
                 self._caches[name] = current
+                if self._lifecycle:
+                    current._watch()
             return current
 
-        return await self._run(deadline, len(name.encode()), acquire)
+        result = cast("_ExtendCache[K, V]", await self._run(deadline, len(name.encode()), acquire))
+        if result._near_cache is not None:
+            async with asyncio.timeout_at(deadline):
+                await result._initialize()
+        return result
 
-    def _released(self, cache: _ExtendCache[Any, Any]) -> None:
+    def _released(self, cache: _ExtendCache[Any, Any], *, destroyed: bool = False) -> None:
         if self._caches.get(cache.name) is cache:
             del self._caches[cache.name]
-            _emit(self._emitter, MapLifecycleEvent.RELEASED.value, cache.name)
-            _emit(cache._emitter, MapLifecycleEvent.RELEASED.value, cache.name)
+            cache._destroyed = destroyed
+            cache._stop_readers()
+            cache._events_manager._close()
+            event = MapLifecycleEvent.DESTROYED if destroyed else MapLifecycleEvent.RELEASED
+            _emit(self._emitter, event.value, cache.name)
+            _emit(cache._emitter, event.value, cache.name)
 
     async def close(self) -> None:
         async with self._close_lock:
@@ -254,13 +296,41 @@ class ExtendSession(Session):
     get_topic = _unavailable
 
 
-class _ExtendCache(NamedCache[K, V]):
+class _ExtendCache(_NearCacheClient[K, V]):
+    _events_manager: ExtendEvents[K, V]
+
     def __init__(self, owner: ExtendSession, name: str, options: CacheOptions | None):
         self._owner = owner
         self._name = name
         self._options = options
         self._default_expiry = options.default_expiry if options else 0
         self._emitter = EventEmitter()
+        self._internal_emitter = EventEmitter()
+        self._session = owner
+        self._serializer = owner._codec
+        self._destroyed = False
+        self._events_manager = ExtendEvents(self)
+        self._init_near_cache(options, legacy_v0=False)
+        self._initializing = asyncio.Lock()
+
+    async def _initialize(self) -> None:
+        # Registration serializes on the same connection as cache acquisition.
+        async with self._initializing:
+            self._check_active()
+            if self._near_cache is not None and self._near_cache_listener is None:
+                try:
+                    await self._post_create()
+                    self._check_active()
+                except BaseException:
+                    await self.release()
+                    raise
+
+    def _watch(self) -> None:
+        self._events_manager.lifecycle = True
+        if self._owner._connection is not None:
+            self._owner._connection.watch()
+        else:
+            self._events_manager._lost()
 
     @property
     def name(self) -> str:
@@ -276,19 +346,20 @@ class _ExtendCache(NamedCache[K, V]):
 
     @property
     def destroyed(self) -> bool:
-        return False
+        return self._destroyed
 
     @property
     def released(self) -> bool:
-        return self._owner.closed or self._owner._caches.get(self.name) is not self
+        return not self.destroyed and (self._owner.closed or self._owner._caches.get(self.name) is not self)
 
     @property
     def cache_service_info(self) -> Never:
         _unsupported()
 
     def on(self, event: MapLifecycleEvent, callback: Callable[[str], None]) -> None:
-        if event != MapLifecycleEvent.RELEASED:
-            _unsupported()
+        if event in (MapLifecycleEvent.DESTROYED, MapLifecycleEvent.TRUNCATED):
+            self._check_active()
+            self._watch()
         self._emitter.on(event.value, callback)
 
     def _decode(self, frame: PofFrame | None) -> V | None:
@@ -297,7 +368,7 @@ class _ExtendCache(NamedCache[K, V]):
         return self._owner._serializer.deserialize(frame.data)
 
     def _check_active(self) -> None:
-        if self.released:
+        if not self.active:
             raise RuntimeError("Extend cache released")
 
     def _start(self) -> float:
@@ -323,6 +394,13 @@ class _ExtendCache(NamedCache[K, V]):
             self._check_active()
             return await channel.execute(request, deadline), channel
 
+        if request.mutation and request.code != op.INDEX:
+            with (
+                _CacheMutation.for_frames(self, request.targets)
+                if request.targets is not None
+                else _CacheMutation(self, None)
+            ):
+                return await owner._run(deadline, len(request.fields), execute)
         return await owner._run(deadline, len(request.fields), execute)
 
     async def _send(self, request: op.Request[T], deadline: float) -> T:
@@ -347,14 +425,11 @@ class _ExtendCache(NamedCache[K, V]):
         deadline = self._start()
         return await self._send(op.lookup(self._key(key)), deadline)
 
-    async def get(self, key: K) -> V | None:
-        return await self.get_or_default(key)
-
-    async def get_or_default(self, key: K, default_value: V | None = None) -> V | None:
+    async def _get_remote(self, key: K, default: V | None = None) -> V | None:
         frame = await self._read(key)
-        return default_value if frame is None else self._decode(frame)
+        return default if frame is None else self._decode(frame)
 
-    async def contains_key(self, key: K) -> bool:
+    async def _contains_remote(self, key: K) -> bool:
         return await self._read(key) is not None
 
     async def contains_entry(self, key: K, value: V) -> bool:
@@ -382,7 +457,7 @@ class _ExtendCache(NamedCache[K, V]):
         self._check_active()
         return _Encoded(self)
 
-    async def get_all(self, keys: set[K]) -> AsyncIterator[MapEntry[K, V]]:
+    async def _get_all_remote(self, keys: set[K]) -> AsyncIterator[MapEntry[K, V]]:
         return await self._get_all(keys, self._owner._codec)
 
     async def _get_all(self, keys: set[K], codec: Serializer) -> AsyncIterator[MapEntry[K, Any]]:
@@ -550,6 +625,18 @@ class _ExtendCache(NamedCache[K, V]):
     async def _view_entries(self, filter: Filter) -> QueryIterator[MapEntry[K, V]]:
         return await self.entries(filter)
 
+    async def _view_key_frames(self, predicate: Filter) -> QueryIterator[bytes]:
+        return await self._query(predicate, lambda key, _: key)
+
+    async def _view_extract(self, processor: ExtractorProcessor[E], predicate: Filter) -> QueryIterator[MapEntry[K, E]]:
+        deadline = self._start()
+        codec = self._owner._codec
+        frame = self._predicate(predicate, query=True)
+        agent, decode = self._processor(processor)
+        fields = op.ints(1) + op.inline(frame) + op.ints(2) + agent
+        rows = op.Traversal(codec, op.INVOKE_FILTER, fields, query_keys(codec, frame))
+        return await self._stream(rows, deadline, lambda k, v: MapEntry._from_result(codec, k, v, decode=decode))
+
     async def keys(self, filter: Filter | None = None, by_page: bool = False) -> QueryIterator[K]:
         return await self._query(filter, lambda key, _: self._owner._codec.deserialize_key(key))
 
@@ -564,8 +651,43 @@ class _ExtendCache(NamedCache[K, V]):
 
         return await self._query(filter, project, comparator)
 
+    async def add_map_listener(
+        self, listener: MapListener[K, V], listener_for: K | Filter | None = None, lite: bool = False
+    ) -> None:
+        self._check_active()
+        if listener_for is None or isinstance(listener_for, Filter):
+            await self._events_manager._register_filter_listener(listener, listener_for, lite)
+        else:
+            await self._events_manager._register_key_listener(listener, listener_for, lite)
+
+    async def remove_map_listener(self, listener: MapListener[K, V], listener_for: K | Filter | None = None) -> None:
+        self._check_active()
+        if listener_for is None or isinstance(listener_for, Filter):
+            await self._events_manager._remove_filter_listener(listener, listener_for)
+        else:
+            await self._events_manager._remove_key_listener(listener, listener_for)
+
+    async def truncate(self) -> None:
+        await self._send(op.Request(op.CLEAR, op.ints(1, _pof._TRUE), op.ack), self._start())
+
+    async def destroy(self) -> None:
+        if self.destroyed:
+            return
+        deadline = self._start()
+        owner = self._owner
+
+        async def destroy_channel() -> None:
+            self._check_active()
+            connection = await owner._current(deadline)
+            channel = await connection.ensure(self.name, deadline)
+            self._check_active()
+            await connection.destroy(channel, deadline)
+            owner._released(self, destroyed=True)
+
+        await owner._run(deadline, 0, destroy_channel)
+
     async def release(self) -> None:
-        if self.released:
+        if not self.active:
             return
         owner = self._owner
         owner._released(self)
@@ -581,18 +703,12 @@ class _ExtendCache(NamedCache[K, V]):
         await owner._run(deadline, 0, release_channel)
 
     # Keep optional profiles gated even for empty selections and local helpers.
-    add_map_listener = _unavailable
-    remove_map_listener = _unavailable
-    destroy = _unavailable
-    truncate = _unavailable
+    read_bundler = _unsupported
+    write_bundler = _unsupported
     is_ready = _unavailable
-    view = _unavailable
     writable_view = _unavailable
     updating_view = _unavailable
     proposed_view = _unavailable
-    key_view = _unavailable
-    projected_view = _unavailable
-    extracted_view = _unavailable
     entry_pages = _unavailable
     key_pages = _unavailable
     value_pages = _unavailable
@@ -606,30 +722,36 @@ class _Encoded(EncodedCache[K]):
 
     def __init__(self, parent: _ExtendCache[K, Any]):
         self._parent = parent
+        self._cache = cast(Any, parent)
         self._serializer = _FrameSerializer(parent._owner._codec)
+        near = parent._near_cache
+        self._front = near if near is not None and near.options.encoded else None
 
-    async def get(self, key: K) -> PofFrame | None:
-        return await self._parent._read(key)
+    async def _get_remote(self, key: K, default: PofFrame | None = None) -> PofFrame | None:
+        frame = await self._parent._read(key)
+        return default if frame is None else frame
 
-    async def get_all(self, keys: set[K]) -> AsyncIterator[MapEntry[K, PofFrame]]:
+    async def _get_all_remote(self, keys: set[K]) -> AsyncIterator[MapEntry[K, PofFrame]]:
         return await self._parent._get_all(keys, self._serializer)
 
     async def put(self, key: K, value: PofFrame, ttl: int | None = None) -> PofFrame | None:
         cache = self._parent
+        await self._before_write()
         deadline = cache._start()
         expiry = op.expiry(ttl, cache._default_expiry)
         return await cache._send(op.put(cache._key(key), self._serializer.serialize(value), expiry), deadline)
 
     async def put_all(self, entries: dict[K, PofFrame], ttl: int = 0) -> None:
+        await self._before_write()
         await self._parent._put_all(entries, ttl, self._serializer)
 
     async def put_if_absent(self, key: K, value: PofFrame, ttl: int | None = None) -> PofFrame | None:
         cache = self._parent
+        await self._before_write()
         deadline = cache._start()
         expiry = op.expiry(ttl, cache._default_expiry)
         request = op.put_if_absent(cache._key(key), self._serializer.serialize(value), expiry)
         return PofFrame(await cache._send(request, deadline))
 
-    near = _unavailable
     read_bundler = _unsupported
     write_bundler = _unsupported
