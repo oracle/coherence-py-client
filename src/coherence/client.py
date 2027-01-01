@@ -198,7 +198,11 @@ async def _wait_for_cache(cache: _NearCacheClient[Any, Any]) -> None:
         else:
             await session._wait_for_ready()
             if not cache._events_manager._ready.is_set():
-                raise ConnectionError("Cache is recovering and is not ready")
+                if not session._ready:
+                    raise ConnectionError("Cache is recovering and the connection is not ready")
+                # A healthy channel can still need cache-stream repair. Preserve
+                # its bounded ACK wait, including protection of near-cache fills.
+                await cache._events_manager._wait_ready()
     else:
         await session._wait_for_ready()
     if not cache.active or cache._session.closed is True:
@@ -3169,8 +3173,8 @@ async def watch_channel_state(session: Session) -> None:
                     event = SessionLifecycleEvent.CONNECTED if first_connect else SessionLifecycleEvent.RECONNECTED
                     first_connect = False
                     COH_LOG.info(f"Session [{session.session_id}] {event.name.lower()} to [{session.options.address}].")
-                    await emitter.emit_async(event.value)
                     await session._set_ready(True)
+                    await emitter.emit_async(event.value)
             elif connected:
                 # One deadline per outage, even if gRPC alternates between non-ready states.
                 connected = False

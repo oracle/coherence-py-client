@@ -262,3 +262,45 @@ async def test_relay_close_drains_connections_accepted_during_cleanup() -> None:
             first.set()
             second.set()
             await asyncio.gather(closing, *relay._tasks, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("event", [SessionLifecycleEvent.CONNECTED, SessionLifecycleEvent.RECONNECTED])
+async def test_connected_callback_can_wait_for_readiness(event: SessionLifecycleEvent) -> None:
+    async with disconnected() as session:
+        state = State.READY
+        session.channel.get_state.side_effect = lambda connect: state  # type: ignore[attr-defined]
+
+        async def advance(previous: State) -> None:
+            nonlocal state
+            state = next(changes)
+
+        changes = iter([State.IDLE, State.READY, State.SHUTDOWN])
+        session.channel.wait_for_state_change = advance  # type: ignore[method-assign]
+        admitted = []
+
+        async def on_connected() -> None:
+            await session._wait_for_ready()
+            admitted.append(session.is_ready())
+
+        session.on(event, on_connected)
+        await watch_channel_state(session)
+        assert admitted == [True]
+
+
+@pytest.mark.asyncio
+async def test_fail_fast_connected_stream_repair_still_waits_for_ack() -> None:
+    async with disconnected(0) as session:
+        cache = NamedCacheClientV1("readiness", session, session._serializer)
+        await session._set_ready(True)
+        cache._events_manager._ready.clear()
+        pending = asyncio.create_task(_wait_for_cache(cache))
+        try:
+            await asyncio.sleep(0)
+            assert not pending.done()
+            cache._events_manager._ready.set()
+            await pending
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+            await cache.release()

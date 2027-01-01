@@ -155,6 +155,12 @@ async def readiness(source: Options, protocol: int, service: str) -> None:
             session.on(Lifecycle.DISCONNECTED, event.set)
         waiting.on(Lifecycle.RECONNECTED, reconnected[0].set)
         fast.on(Lifecycle.RECONNECTED, reconnected[1].set)
+        callback_reads: asyncio.Queue[Any] = asyncio.Queue()
+
+        async def read_on_reconnect() -> None:
+            callback_reads.put_nowait(await cache.get("key"))
+
+        waiting.on(Lifecycle.RECONNECTED, read_on_reconnect)
         await relay.pause()
         async with asyncio.timeout(10):
             await asyncio.gather(*(event.wait() for event in disconnected))
@@ -194,6 +200,9 @@ async def readiness(source: Options, protocol: int, service: str) -> None:
             async with asyncio.timeout(12):
                 assert await pending == "during"
                 await asyncio.gather(*(event.wait() for event in reconnected))
+                assert await callback_reads.get() == "during"
+                # A connectivity notification is not a listener-recovery ACK.
+                await asyncio.gather(cache._events_manager._wait_ready(), fast_cache._events_manager._wait_ready())
             assert await waiting.get_cache(name) is cache and await fast.get_cache(name) is fast_cache
             assert await near.get("key") == "during"
             assert cache._events_manager._ready.is_set() and fast_cache._events_manager._ready.is_set()

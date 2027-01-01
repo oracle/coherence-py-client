@@ -81,11 +81,15 @@ APIs with a documented overall deadline retain that deadline.
 
 The default readiness timeout is zero. Zero or negative values select fail-fast
 operation: v0 surfaces the gRPC connection error, and v1 raises
-``ConnectionError`` when its cache stream is recovering. This is not an
-application retry policy. For compatibility, ``Session.is_ready()`` returns
+``ConnectionError`` when both its cache stream and connection are unavailable.
+A connected v1 handle still waits for cache-stream repair acknowledgements,
+bounded by the request timeout. This is not an application retry policy. For compatibility, ``Session.is_ready()`` returns
 ``True`` for an open fail-fast session even during an outage; it is not a probe
 of server availability. Positive-readiness sessions report channel readiness,
 which does not by itself prove that every cache's subscriptions are restored.
+The channel gate opens before ``CONNECTED`` and ``RECONNECTED`` callbacks run,
+so they can make cache calls. V1 calls still await subscription recovery when
+readiness is enabled; lifecycle notifications alone are not an ACK barrier.
 
 Concurrent waiters have independent deadlines and cancellation. Cancelling a
 cache call before admission does not dispatch it; closing the session wakes its
