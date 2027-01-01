@@ -295,3 +295,27 @@ def test_nested_vector_uses_enclosing_aliases() -> None:
         restored: DocumentChunk = original.deserialize(data)
         assert isinstance(restored.vector, FloatVector)
         assert restored.vector.array == [1.0]
+
+
+def test_ordinary_json_numeric_null_and_unknown_alias() -> None:
+    codec = JSONSerializer()
+    value: Any = codec.deserialize(b'\x15{"n":9007199254740993,"f":1.234567890123456789,"null":null}')
+    assert value["n"] == 9007199254740993 and type(value["n"]) is int
+    assert type(value["f"]) is float and value["null"] is None
+    assert codec.deserialize(b'\x15{"@class":"unknown.Type","value":"data"}') == {
+        "@class": "unknown.Type",
+        "value": "data",
+    }
+
+
+def test_ordinary_serializer_overrides_still_apply_to_keys() -> None:
+    class Custom(JSONSerializer):
+        def serialize(self, obj: object) -> bytes:
+            return b'\x15"custom"'
+
+        def deserialize(self, value: bytes) -> Any:
+            return "custom"
+
+    codec = Custom()
+    assert codec.serialize_key("original") == b'\x15"custom"'
+    assert codec.deserialize_key(b'\x15"original"') == "custom"
