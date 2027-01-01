@@ -110,7 +110,7 @@ jobs:
           curl --fail --silent --show-error --retry 3 --max-time 60 \
             https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar \
             --output "$EXTEND_COHERENCE_JAR"
-          poetry run python -m pytest -q -s tests/extend_proof.py
+          poetry run python -m pytest -q -s tests/extend_proof.py tests/extend_connectivity.py
 
       - name: Configure Validation
         if: matrix.python-version == '3.13.x'

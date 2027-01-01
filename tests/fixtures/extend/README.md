@@ -25,9 +25,9 @@ running the peer. It uses a temporary class directory and two local ports.
 
 ```sh
 poetry install
-poetry run python -m pytest -q tests/unit/test_extend.py
+poetry run python -m pytest -q tests/unit/test_extend*.py
 export EXTEND_COHERENCE_JAR="$HOME/.m2/repository/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar"
-poetry run python -m pytest -q -s tests/extend_proof.py
+poetry run python -m pytest -q -s tests/extend_proof.py tests/extend_connectivity.py
 ```
 
 The first test suite uses recorded and scripted replies and requires no
@@ -76,7 +76,24 @@ retires the connection. A lost or invalid confirmation raises
 cancellation nor local completion guarantees rollback. The proof never
 replays a mutation.
 
-Use only an isolated cache on IPv4 loopback. There is no handling for
-unsolicited events, remote destroy, associated or decorated keys, discovery,
-redirects, TLS, authentication or reconnect. Richer cache operations and separate messaging profiles are tracked under
+## Routing and recovery
+
+[Python #576](https://github.com/oracle/coherence-py-client/issues/576) adds a
+[separate live test](../../extend_connectivity.py) using the
+[Go routing fixtures](https://github.com/oracle/coherence-go-client/tree/9970a1b7f33818e3fca0c7e088aff347f7d777b7/coherence/internal/extend/testdata)
+`Routing.java` and `routing.xml`. It needs keytool and OpenSSL with
+`req -addext` on PATH. It generates temporary certificates for mutual TLS,
+runs on local ports and checks the same stock JAR digest.
+
+The first Java member owns storage and NameService. A second proxy attracts
+redirects. The test checks direct and scoped connections, fixed TLS authority,
+refusals and independent readback. An opaque relay drops a write confirmation.
+After cancellation, the next read sees a newer update by another session.
+The test stops the second member gracefully, then repeats with another member
+and a planned SIGKILL. Each time, the retained handle recovers on a later call
+using the first member. Java verifies storage and the test checks process exits.
+
+Use only isolated test caches. The profile excludes unsolicited events, remote
+destroy and associated or decorated keys. Richer cache operations and separate
+messaging profiles are tracked under
 [epic #573](https://github.com/oracle/coherence-py-client/issues/573).
