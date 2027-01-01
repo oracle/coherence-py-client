@@ -146,6 +146,8 @@ class SessionCapabilities:
     extend_named_cache_version: int | None = None
     extend_endpoint: str | None = None
     extend_generation: int | None = None
+    extend_topic_service_version: int | None = None
+    extend_named_topic_version: int | None = None
 
     def supports(self, operation: str) -> bool:
         """Check a NamedCache operation by Python method name."""

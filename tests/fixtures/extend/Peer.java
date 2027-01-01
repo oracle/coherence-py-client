@@ -105,6 +105,7 @@ public final class Peer {
                 }
             }
             seedPages();
+            TopicPeer.seed();
             NamedCache<Associated, Long> related = CacheFactory.getCache("associated");
             related.put(new Associated("north", 100L), 71L);
             System.out.println("READY");
@@ -137,6 +138,7 @@ public final class Peer {
             if (Boolean.getBoolean("proof.grpc")) {
                 verifyOperations("grpc-operations");
             }
+            TopicPeer.verify();
             System.out.println("VERIFIED");
         } finally {
             CacheFactory.shutdown();

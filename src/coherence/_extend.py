@@ -48,6 +48,8 @@ class UncertainWrite(WriteOutcomeUnknown):
 class Session:
     """One physical connection with one outstanding exchange across all channels."""
 
+    _topic_profile = False
+
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, codec: PofSerializer):
         self._reader = reader
         self._writer = writer
@@ -92,6 +94,8 @@ class Session:
         protocol, receiver = (
             ("NameServiceProtocol", "NameService") if directory else ("CacheServiceProtocol", "CacheServiceProxy")
         )
+        if self._topic_profile:
+            protocol, receiver = "TopicServiceProtocol", "TopicServiceProxy"
         self._identity = identity
         fields: list[tuple[int, object]] = []
         if identity is not None:
@@ -109,7 +113,7 @@ class Session:
             wire.MESSAGING,
             wire.OPEN_CONNECTION,
             Response.connection,
-            *wire.connection_fields(directory=directory),
+            *wire.connection_fields(directory=directory, topics=self._topic_profile),
             extra=tuple(fields),
             proxy_open=not directory,
             redirected=redirected,
@@ -139,8 +143,10 @@ class Session:
         self._watching = True
         self._arm()
 
-    def _arm(self) -> None:
-        if self._watching and self._idle is None and not self._gate.locked() and not self._writer.is_closing():
+    def _arm(self, *, between_requests: bool = False) -> None:
+        if self._gate.locked() and not between_requests:
+            return
+        if self._watching and self._idle is None and not self._writer.is_closing():
             self._idle = asyncio.create_task(self._next_response(), context=Context())
             self._idle.add_done_callback(self._idle_done)
 
@@ -251,12 +257,16 @@ class Session:
             self.on_retire()
 
     @asynccontextmanager
-    async def _dispatch(self, packet: bytes, *, mutation: bool = False, reply: bool = True) -> AsyncIterator[None]:
+    async def _dispatch(
+        self, packet: bytes, *, mutation: bool = False, reply: bool = True, guard: Callable[[], None] | None = None
+    ) -> AsyncIterator[None]:
         # Honor pending cancellation before handing any bytes to the stream.
         await asyncio.sleep(0)
         self._check_open()
         if asyncio.get_running_loop().time() >= self._deadline:
             raise TimeoutError("Extend deadline expired before dispatch")
+        if guard is not None:
+            guard()
         try:
             async with asyncio.timeout_at(self._deadline):
                 self._expect_reply = reply

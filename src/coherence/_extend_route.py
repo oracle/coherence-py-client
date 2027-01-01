@@ -57,17 +57,17 @@ class Route:
                 context.load_cert_chain(tls.cert_file, tls.key_file, password=b"")
             self._tls = context
 
-    async def connect(self, codec: PofSerializer, deadline: float) -> Session:
+    async def connect(self, codec: PofSerializer, deadline: float, *, factory: type[Session] = Session) -> Session:
         opts = self._options
         target = _Endpoint(opts.host, opts.port)
         async with asyncio.timeout_at(deadline):
             if opts.cluster is not None:
                 target = await self._discover(codec, deadline)
             try:
-                return await self._open(target, codec, deadline)
+                return await self._open(target, codec, deadline, factory=factory)
             except Redirect as redirect:
                 targets = redirect.endpoints
-            return await self._redirect(target, targets, codec, deadline)
+            return await self._redirect(target, targets, codec, deadline, factory)
 
     async def _discover(self, codec: PofSerializer, deadline: float) -> _Endpoint:
         opts = self._options
@@ -80,7 +80,7 @@ class Route:
             await directory.close()
 
     async def _redirect(
-        self, source: _Endpoint, targets: list[_Endpoint], codec: PofSerializer, deadline: float
+        self, source: _Endpoint, targets: list[_Endpoint], codec: PofSerializer, deadline: float, factory: type[Session]
     ) -> Session:
         seen = {source}
         for target in targets:
@@ -91,7 +91,7 @@ class Route:
         last: _DialFailed | None = None
         for target in targets:
             try:
-                return await self._open(target, codec, deadline, redirected=True)
+                return await self._open(target, codec, deadline, redirected=True, factory=factory)
             except Redirect as error:
                 raise ProtocolError("Recursive Extend redirect") from error
             except _DialFailed as error:
@@ -129,13 +129,14 @@ class Route:
         codec: PofSerializer,
         deadline: float,
         *,
+        factory: type[Session] = Session,
         directory: bool = False,
         redirected: bool = False,
     ) -> Session:
         opts = self._options
         opts._check_endpoint(target)
         reader, writer = await self._streams(target, directory)
-        connection = Session(reader, writer, codec)
+        connection = factory(reader, writer, codec)
         try:
             peer = writer.get_extra_info("peername")
             connection.endpoint = str(_Endpoint(peer[0], peer[1], target.subport))

@@ -2986,7 +2986,7 @@ class Session:
         return await self._queues.get(name, queue_pb.PagedQueue)
 
     async def get_topic(self, name: str) -> NamedTopic[V]:
-        """Open a named topic on a v1 session with TopicService support."""
+        """Open a named topic over gRPC v1 or a separately negotiated Extend Topics connection."""
         return await self._topics.get(name)
 
     async def get_deque(self, name: str) -> NamedDeque[V]:

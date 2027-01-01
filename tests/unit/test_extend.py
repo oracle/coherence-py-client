@@ -466,7 +466,7 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
                 await session.get_cache("new", argument)
         with pytest.raises(ValueError):
             await session.get_cache("test", coherence.CacheOptions())
-        for operation in ("get_topic", "get_queue", "get_paged_queue", "get_deque"):
+        for operation in ("get_queue", "get_paged_queue", "get_deque"):
             with pytest.raises(Unsupported):
                 await getattr(session, operation)("name")
         for operation in (
