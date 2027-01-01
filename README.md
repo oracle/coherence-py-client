@@ -42,6 +42,10 @@ docker run -d -p 1408:1408 ghcr.io/oracle/coherence-ce:25.03.2
 python3 -m pip install coherence-client
 ```
 
+The [LangChain vector store](https://github.com/oracle/coherence-py-client/tree/main/integrations/langchain)
+is a separate Python package. Its guide covers installation, async document
+updates, metadata filters, and retrieval with cosine distance.
+
 ## Documentation
 
 [https://oracle.github.io/coherence-py-client/](https://oracle.github.io/coherence-py-client/)
