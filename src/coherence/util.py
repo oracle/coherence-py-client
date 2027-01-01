@@ -1174,7 +1174,7 @@ class RequestFactoryV1:
 
         return self._unary(request, BytesValueTransformer(self._serializer), expiry=permission)
 
-    def put_all_request(self, kv_map: dict[K, V], ttl: Optional[int] = 0) -> Dispatcher:
+    def put_all_request(self, kv_map: dict[K, V], ttl: Optional[int] = 0) -> UnaryDispatcher[None]:
         permission = self._qualified(ttl, bulk=True)
         request: NamedCacheRequest = self._create_named_cache_request(
             V1PutAllRequest(
@@ -1312,6 +1312,34 @@ class RequestFactoryV1:
                 self._serializer, control_result=processor_decoder(processor, self._serializer), expected_key=frame
             ),
         )
+
+    def _write_keys(self, dispatcher: ResponseObserver) -> tuple[bytes, ...]:
+        """Read submitted ordinary-write keys without calling application encoders."""
+        named = NamedCacheRequest()
+        if not dispatcher._request.message.Unpack(named):
+            raise ValueError("Expected a prepared cache write")
+        if named.type == NamedCacheRequestType.PutAll:
+            batch = V1PutAllRequest()
+            if named.message.Unpack(batch):
+                return tuple(row.key for row in batch.entries)
+        elif named.type == NamedCacheRequestType.Remove:
+            key = BytesValue()
+            if named.message.Unpack(key):
+                return (key.value,)
+        else:
+            kinds = {
+                NamedCacheRequestType.Put: V1PutRequest,
+                NamedCacheRequestType.PutIfAbsent: V1PutRequest,
+                NamedCacheRequestType.RemoveMapping: BinaryKeyAndValue,
+                NamedCacheRequestType.Replace: BinaryKeyAndValue,
+                NamedCacheRequestType.ReplaceMapping: V1ReplaceMappingRequest,
+            }
+            kind = kinds.get(named.type)
+            if kind is not None:
+                payload = kind()
+                if named.message.Unpack(payload):
+                    return (payload.key,)
+        raise ValueError("Expected a prepared keyed cache write")
 
     def _invoke_keys(self, dispatcher: ResponseObserver) -> tuple[bytes, ...] | None:
         """Read frozen targets without invoking application serializers again."""

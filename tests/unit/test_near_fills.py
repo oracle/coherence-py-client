@@ -168,6 +168,8 @@ async def test_overlapping_writes_fence_before_and_after_timeout(front: Any) -> 
     two.result.side_effect = TimeoutError()
     factory = front._request_factory
     factory.get_request = MagicMock(side_effect=[old, reply(11), reply(12)])
+    one._request = factory.put_request("a", 11)._request
+    two._request = factory.put_request("a", 12)._request
     factory.put_request = MagicMock(side_effect=[one, two])
     factory.contains_key_request = MagicMock(return_value=reply(False))
     near = front._near_cache

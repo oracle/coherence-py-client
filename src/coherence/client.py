@@ -1289,11 +1289,11 @@ class EncodedCache(Generic[K]):
         expiry = cache._default_expiry if ttl is None else ttl
         if isinstance(cache, NamedCacheClientV1):
             request: UnaryDispatcher[PofFrame | None] = self._v1(cache).put_request(key, value, expiry)
-            with _CacheMutation(cache, (key,)):
+            with _CacheMutation.for_frames(cache, self._v1(cache)._write_keys(request)):
                 await request.dispatch(cache._stream_handler)
                 return request.result()
         put = self._v0.put_request(key, value, expiry)
-        with _CacheMutation(cache, (key,)):
+        with _CacheMutation.for_frames(cache, (put.key,)):
             reply = await cache._client_stub.put(put)
             return PofFrame(reply.value) if reply.value else None
 
@@ -1304,11 +1304,11 @@ class EncodedCache(Generic[K]):
         expiry = cache._default_expiry if ttl is None else ttl
         if isinstance(cache, NamedCacheClientV1):
             request: UnaryDispatcher[PofFrame | None] = self._v1(cache).put_if_absent_request(key, value, expiry)
-            with _CacheMutation(cache, (key,)):
+            with _CacheMutation.for_frames(cache, self._v1(cache)._write_keys(request)):
                 await request.dispatch(cache._stream_handler)
                 return request.result()
         put = self._v0.put_if_absent_request(key, value, expiry)
-        with _CacheMutation(cache, (key,)):
+        with _CacheMutation.for_frames(cache, (put.key,)):
             reply = await cache._client_stub.putIfAbsent(put)
             return PofFrame(reply.value) if reply.value else None
 
@@ -1318,11 +1318,11 @@ class EncodedCache(Generic[K]):
         cache = self._cache
         if isinstance(cache, NamedCacheClientV1):
             request = self._v1(cache).put_all_request(entries, ttl)
-            with _CacheMutation(cache, entries):
+            with _CacheMutation.for_frames(cache, self._v1(cache)._write_keys(request)):
                 await request.dispatch(cache._stream_handler)
         else:
             put = self._v0.put_all_request(entries, ttl)
-            with _CacheMutation(cache, entries):
+            with _CacheMutation.for_frames(cache, (row.key for row in put.entry)):
                 await cache._client_stub.putAll(put)
 
 
@@ -1593,21 +1593,21 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def put(self, key: K, value: V, ttl: Optional[int] = None) -> Optional[V]:
         p = self._request_factory.put_request(key, value, ttl if ttl is not None else self._default_expiry)
-        with _CacheMutation(self, (key,)):
+        with _CacheMutation.for_frames(self, (p.key,)):
             v = await self._client_stub.put(p)
             return self._request_factory.serializer.deserialize(v.value) if v.value else None
 
     @_pre_call_cache
     async def put_if_absent(self, key: K, value: V, ttl: Optional[int] = None) -> Optional[V]:
         p = self._request_factory.put_if_absent_request(key, value, ttl if ttl is not None else self._default_expiry)
-        with _CacheMutation(self, (key,)):
+        with _CacheMutation.for_frames(self, (p.key,)):
             v = await self._client_stub.putIfAbsent(p)
             return self._request_factory.serializer.deserialize(v.value) if v.value else None
 
     @_pre_call_cache
     async def put_all(self, map: dict[K, V], ttl: Optional[int] = 0) -> None:
         p = self._request_factory.put_all_request(map, ttl)
-        with _CacheMutation(self, map):
+        with _CacheMutation.for_frames(self, (row.key for row in p.entry)):
             await self._client_stub.putAll(p)
 
     @_pre_call_cache
@@ -1638,28 +1638,28 @@ class NamedCacheClient(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def remove(self, key: K) -> Optional[V]:
         r = self._request_factory.remove_request(key)
-        with _CacheMutation(self, (key,)):
+        with _CacheMutation.for_frames(self, (r.key,)):
             v = await self._client_stub.remove(r)
             return self._request_factory.serializer.deserialize(v.value) if v.value else None
 
     @_pre_call_cache
     async def remove_mapping(self, key: K, value: V) -> bool:
         r = self._request_factory.remove_mapping_request(key, value)
-        with _CacheMutation(self, (key,)):
+        with _CacheMutation.for_frames(self, (r.key,)):
             v = await self._client_stub.removeMapping(r)
             return v.value
 
     @_pre_call_cache
     async def replace(self, key: K, value: V) -> Optional[V]:
         r = self._request_factory.replace_request(key, value)
-        with _CacheMutation(self, (key,)):
+        with _CacheMutation.for_frames(self, (r.key,)):
             v = await self._client_stub.replace(r)
             return self._request_factory.serializer.deserialize(v.value) if v.value else None
 
     @_pre_call_cache
     async def replace_mapping(self, key: K, old_value: V, new_value: V) -> bool:
         r = self._request_factory.replace_mapping_request(key, old_value, new_value)
-        with _CacheMutation(self, (key,)):
+        with _CacheMutation.for_frames(self, (r.key,)):
             v = await self._client_stub.replaceMapping(r)
             return v.value
 
@@ -1985,7 +1985,7 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
         dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.put_request(
             key, value, ttl if ttl is not None else self._default_expiry
         )
-        with _CacheMutation(self, (key,)):
+        with _CacheMutation.for_frames(self, self._request_factory._write_keys(dispatcher)):
             await dispatcher.dispatch(self._stream_handler)
             return dispatcher.result()
 
@@ -1994,7 +1994,7 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
         dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.put_if_absent_request(
             key, value, ttl if ttl is not None else self._default_expiry
         )
-        with _CacheMutation(self, (key,)):
+        with _CacheMutation.for_frames(self, self._request_factory._write_keys(dispatcher)):
             await dispatcher.dispatch(self._stream_handler)
             return dispatcher.result()
 
@@ -2029,8 +2029,8 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
 
     @_pre_call_cache
     async def put_all(self, kv_map: dict[K, V], ttl: Optional[int] = 0) -> None:
-        dispatcher: Dispatcher = self._request_factory.put_all_request(kv_map, ttl)
-        with _CacheMutation(self, kv_map):
+        dispatcher = self._request_factory.put_all_request(kv_map, ttl)
+        with _CacheMutation.for_frames(self, self._request_factory._write_keys(dispatcher)):
             await dispatcher.dispatch(self._stream_handler)
 
     @_pre_call_cache
@@ -2072,14 +2072,14 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def remove(self, key: K) -> Optional[V]:
         dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.remove_request(key)
-        with _CacheMutation(self, (key,)):
+        with _CacheMutation.for_frames(self, self._request_factory._write_keys(dispatcher)):
             await dispatcher.dispatch(self._stream_handler)
             return dispatcher.result()
 
     @_pre_call_cache
     async def remove_mapping(self, key: K, value: V) -> bool:
         dispatcher: UnaryDispatcher[bool] = self._request_factory.remove_mapping_request(key, value)
-        with _CacheMutation(self, (key,)) as write:
+        with _CacheMutation.for_frames(self, self._request_factory._write_keys(dispatcher)) as write:
             await dispatcher.dispatch(self._stream_handler)
             changed = dispatcher.result()
             write.unchanged = not changed
@@ -2088,14 +2088,14 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
     @_pre_call_cache
     async def replace(self, key: K, value: V) -> Optional[V]:
         dispatcher: UnaryDispatcher[Optional[V]] = self._request_factory.replace_request(key, value)
-        with _CacheMutation(self, (key,)):
+        with _CacheMutation.for_frames(self, self._request_factory._write_keys(dispatcher)):
             await dispatcher.dispatch(self._stream_handler)
             return dispatcher.result()
 
     @_pre_call_cache
     async def replace_mapping(self, key: K, old_value: V, new_value: V) -> bool:
         dispatcher: UnaryDispatcher[bool] = self._request_factory.replace_mapping_request(key, old_value, new_value)
-        with _CacheMutation(self, (key,)) as write:
+        with _CacheMutation.for_frames(self, self._request_factory._write_keys(dispatcher)) as write:
             await dispatcher.dispatch(self._stream_handler)
             changed = dispatcher.result()
             write.unchanged = not changed

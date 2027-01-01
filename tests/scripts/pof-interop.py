@@ -59,6 +59,7 @@ from tests.key_views import key_views
 from tests.listener_delivery import listener_delivery
 from tests.local_paths import local_paths
 from tests.local_view_queries import local_view_queries
+from tests.mutation_fences import mutation_fences
 from tests.near_fills import near_fills
 from tests.near_invalidation import java_writer, near_invalidation
 from tests.near_lifecycle import near_lifecycle
@@ -770,6 +771,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(processor_branches(session, writer, service))
                                 runner.run(control_lists(session, writer, service))
                                 runner.run(bulk_freeze(session, writer, service))
+                                runner.run(mutation_fences(session, writer, service))
                                 runner.run(conditional_guards(session, writer, service))
                                 runner.run(nested_arithmetic(session, writer, service))
                                 runner.run(final_operands(session, writer, service))

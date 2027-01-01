@@ -249,6 +249,12 @@ class _CacheMutation(Mutation[K, V]):
             self.finish(True)
             raise
 
+    @classmethod
+    def for_frames(cls, cache: _NearCacheClient[K, V], frames: Iterable[bytes]) -> _CacheMutation[K, V]:
+        """Fence the identities already bound to the outgoing request."""
+        identities = tuple(cache._serializer._key_identity(frame) for frame in frames)
+        return cls(cache, None, identities=identities)
+
     def finish(self, failed: bool) -> None:
         group, self._group = self._group, None
         if group is None:
