@@ -225,6 +225,8 @@ class JSONSerializer(Serializer):
         return b
 
     def serialize_key(self, key: object) -> bytes:
+        if not self._bindings.evolution:
+            return self.serialize(key)
         pickler = JavaProxyPickler(self._bindings, evolution=False)
         text = _json_evolution.encode(pickler.flatten(key))
         if self._bindings.evolution:
@@ -232,6 +234,8 @@ class JSONSerializer(Serializer):
         return MAGIC_BYTE + text.encode()
 
     def deserialize_key(self, data: bytes) -> Any:
+        if not self._bindings.evolution:
+            return self.deserialize(data)
         unpickler = JavaProxyUnpickler(bindings=self._bindings, evolution=False)
         if not data.startswith(MAGIC_BYTE):
             raise ValueError("Invalid JSON key format")

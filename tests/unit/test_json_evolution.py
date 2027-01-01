@@ -331,3 +331,16 @@ def test_invalid_alias_is_rejected(codec: JSONSerializer, alias: Any) -> None:
     proxy(alias)(Old)
     with pytest.raises(ValueError, match="alias"):
         JSONSerializer()
+
+
+def test_ordinary_serializer_overrides_still_apply_to_keys() -> None:
+    class Custom(JSONSerializer):
+        def serialize(self, obj: object) -> bytes:
+            return b'\x15"custom"'
+
+        def deserialize(self, value: bytes) -> Any:
+            return "custom"
+
+    codec = Custom()
+    assert codec.serialize_key("original") == b'\x15"custom"'
+    assert codec.deserialize_key(b'\x15"original"') == "custom"
