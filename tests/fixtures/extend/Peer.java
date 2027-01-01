@@ -12,6 +12,8 @@ import com.tangosol.io.pof.PortableObject;
 import com.tangosol.net.CacheFactory;
 import com.tangosol.net.DefaultCacheServer;
 import com.tangosol.net.NamedCache;
+import com.tangosol.net.PartitionedService;
+import com.tangosol.net.cache.KeyAssociation;
 
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
@@ -19,8 +21,8 @@ import java.io.IOException;
 import java.util.Objects;
 
 public final class Peer {
-    public static final class Key implements PortableObject {
-        private String tenant;
+    public static class Key implements PortableObject {
+        String tenant;
         private long id;
 
         public Key() {}
@@ -42,6 +44,41 @@ public final class Peer {
         }
     }
 
+    public static final class Associated extends Key implements KeyAssociation<String> {
+        public Associated() {}
+        Associated(String tenant, long id) { super(tenant, id); }
+        public String getAssociatedKey() { return tenant; }
+    }
+
+    // Put one 4 KiB entry in each partition so even the first, randomly
+    // selected partition gives the proxy a nonzero size estimate.
+    private static void seedPages() {
+        NamedCache<Integer, String> pages = CacheFactory.getCache("pages");
+        var service = (PartitionedService) pages.getCacheService();
+        var strategy = service.getKeyPartitioningStrategy();
+        var partitions = new java.util.HashSet<Integer>();
+        var rows = new java.util.HashMap<Integer, String>();
+        for (int key = 100; key < 50000 && partitions.size() < 257; key++) {
+            if (partitions.add(strategy.getKeyPartition(key))) {
+                rows.put(key, key + "-" + "x".repeat(4096));
+            }
+        }
+        if (partitions.size() != 257) {
+            throw new AssertionError("Incomplete page fixture");
+        }
+        pages.putAll(rows);
+    }
+
+    private static void verifyOperations(String name) {
+        NamedCache<String, Object> data = CacheFactory.getCache(name);
+        if (data.size() != 5 || !data.containsKey("nullable") || data.get("nullable") != null
+                || data.containsKey("missing") || !Long.valueOf(9007199254740993L).equals(data.get("wide"))
+                || !Integer.valueOf(42).equals(data.get("changed"))
+                || !Integer.valueOf(7).equals(data.get("a")) || !Integer.valueOf(7).equals(data.get("b"))) {
+            throw new AssertionError("Unexpected stored operations for " + name + ": " + data.entrySet());
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         try {
             new DefaultCacheServer(CacheFactory.getConfigurableCacheFactory()).startServices();
@@ -58,6 +95,18 @@ public final class Peer {
             cache.put(key, parcel);
             cache.put("nullable", null);
             cache.put("zero", 0);
+            if (Boolean.getBoolean("proof.grpc")) {
+                // Keep the standalone native proof runnable with only coherence.jar.
+                Class<?> controller = Class.forName("com.oracle.coherence.grpc.proxy.common.GrpcServerController");
+                Object server = controller.getField("INSTANCE").get(null);
+                controller.getMethod("start").invoke(server);
+                if (!Integer.getInteger("coherence.grpc.server.port").equals(controller.getMethod("getPort").invoke(server))) {
+                    throw new AssertionError("Wrong gRPC proxy port");
+                }
+            }
+            seedPages();
+            NamedCache<Associated, Long> related = CacheFactory.getCache("associated");
+            related.put(new Associated("north", 100L), 71L);
             System.out.println("READY");
             var commands = new BufferedReader(new InputStreamReader(System.in));
             String expected = commands.readLine();
@@ -73,6 +122,20 @@ public final class Peer {
                     || !cache.containsKey("python-null") || cache.get("python-null") != null
                     || !"survived".equals(cache.get("written"))) {
                 throw new AssertionError("Independent storage readback failed");
+            }
+            if (related.size() != 2 || !Long.valueOf(73).equals(related.get(new Associated("north", 100L)))
+                    || !Long.valueOf(79).equals(related.get(new Associated("north", 200L)))) {
+                throw new AssertionError("Unexpected associated storage keys");
+            }
+            NamedCache<Integer, String> pages = CacheFactory.getCache("pages");
+            String marker = "changed-" + "x".repeat(4096);
+            long changes = pages.values().stream().filter(marker::equals).count();
+            if (pages.size() != 257 || changes == 0 || changes >= pages.size()) {
+                throw new AssertionError("Expected a partially applied invocation");
+            }
+            verifyOperations("operations");
+            if (Boolean.getBoolean("proof.grpc")) {
+                verifyOperations("grpc-operations");
             }
             System.out.println("VERIFIED");
         } finally {

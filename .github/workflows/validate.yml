@@ -110,6 +110,10 @@ jobs:
           curl --fail --silent --show-error --retry 3 --max-time 60 \
             https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar \
             --output "$EXTEND_COHERENCE_JAR"
+          export EXTEND_GRPC_CLASSPATH="$RUNNER_TEMP/extend-classpath"
+          mvn -B -ntp -f tests/coherence-server/pom.xml -Pgrpc -Dcoherence.version=26.10 \
+            org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \
+            -Dmdep.outputFile="$EXTEND_GRPC_CLASSPATH"
           poetry run python -m pytest -q -s tests/extend_proof.py tests/extend_connectivity.py
 
       - name: Configure Validation

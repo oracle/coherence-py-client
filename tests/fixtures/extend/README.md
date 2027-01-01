@@ -21,12 +21,18 @@ The test uses a direct TCP connection to the Java proxy.
 Use the project’s Poetry environment and JDK 21 on PATH. The live test
 verifies the SHA-256 of the Maven Central
 `com.oracle.coherence.ce:coherence:26.10` core JAR before compiling or
-running the peer. It uses a temporary class directory and two local ports.
+running the peer. It uses a temporary class directory and local ports.
+For the same-member gRPC comparison used in CI, include the Maven
+classpath steps below. Omit them to run with the core JAR alone.
 
 ```sh
 poetry install
 poetry run python -m pytest -q tests/unit/test_extend*.py
 export EXTEND_COHERENCE_JAR="$HOME/.m2/repository/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar"
+export EXTEND_GRPC_CLASSPATH="$(mktemp -d)/classpath"
+mvn -B -ntp -f tests/coherence-server/pom.xml -Pgrpc -Dcoherence.version=26.10 \
+  org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \
+  -Dmdep.outputFile="$EXTEND_GRPC_CLASSPATH"
 poetry run python -m pytest -q -s tests/extend_proof.py tests/extend_connectivity.py
 ```
 
@@ -37,7 +43,7 @@ CI jobs with the original 26.10 core pinned independently of later patches.
 ## What the live test proves
 
 The [Go proof](https://github.com/oracle/coherence-go-client/tree/88b1e9fbf9c0253f89db0c7ad96d08bdc6838313/coherence/internal/extend/testdata)
-supplies the four portable classes and two XML resources used here.
+supplies the four portable classes and the original XML resources adapted here.
 [Peer.java](Peer.java) adapts its Java storage observer to check Python
 writes. Java instruments the classes with PortableTypeGenerator, starts
 one storage member with a TCP proxy and seeds a parcel under a composite
@@ -64,6 +70,24 @@ application key and value is a Java Binary containing a complete POF frame.
   Reacquiring the cache leaves its contents intact. Releasing the old handle
   again cannot affect the new handle. The second connection remains usable
   after the first closes. Java reads back the final state and exits cleanly.
+
+## Operations and continuation
+
+[Python #577](https://github.com/oracle/coherence-py-client/issues/577) adds
+the association and partition fixtures from [Go #466](https://github.com/oracle/coherence-go-client/pull/466).
+Both providers run the same POF reads, frame forwarding, conditional writes,
+empty selections, composite results, wide Long aggregation, indexes and
+bounded ordering against separate caches on the same member. Java checks
+the final rows, null membership and exact numeric types independently.
+
+The native test uses an associated key (10004) with the same tenant and
+different long IDs. It checks single, conditional and batch expiry. One
+4 KiB value in each of 257 partitions forces multiple responses for Query
+and InvokeFilter. A second filtered invocation stops after the first
+fragment. Java verifies that a strict subset of the updates persisted.
+Scripted tests exercise malformed responses, unrequested keys, reused
+channels, cancellation and traversal limits without sending malformed
+requests to a running cluster.
 
 ## Bounds and failures
 

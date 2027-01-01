@@ -104,7 +104,7 @@ plaintext explicitly. Use TLS for remote proxies.
 Use ``await Session.create(options)`` to negotiate Messaging 3, CacheService 1 and
 NamedCache 10. The synchronous constructor remains gRPC-only. Extend takes a
 snapshot of the optional ``pof_context`` at connection time and uses the existing
-POF key and value codecs. Use ordinary, undecorated keys. A custom gRPC
+POF key and value codecs. Supply application keys without routing decorations. A custom gRPC
 address, channel options, gRPC TLS settings, expiry qualifications or
 non-default gRPC readiness and reconnect settings conflict with this profile.
 gRPC address, readiness and disconnect environment variables have no effect
@@ -179,16 +179,14 @@ It cannot detect a silent peer failure or guarantee storage availability.
   ``value=None``. Extend implements ``get``, ``lookup``, ``get_or_default``
   and ``contains_key`` with a singleton GetAll. Only an absent entry selects
   the default.
-* ``put`` with default expiry (omitted, ``None`` or zero) and ``remove``
-  request the previous value in the mutation itself. Both absence and a
+* ``put`` and ``remove`` request the previous value in the mutation itself. Both absence and a
   previous null return ``None``.
 * ``release`` ends local use of all aliases. It sends a one-way close for a
   live channel and never reconnects just to close a channel.
   Reacquisition opens a new handle. Releasing a stale handle again has no
   effect. Session close retires its handles and leaves the stored data intact.
   Session close and local release emit ``CLOSED`` and ``RELEASED`` respectively.
-* Other cache operations, including ``destroy``, as well as near caches, listeners
-  for entry events, queues, topics and direct gRPC channel access raise
+* ``destroy``, ``truncate`` and direct gRPC channel access raise
   ``OperationNotSupportedError`` locally.
 
 Concurrent calls share a queue with one active exchange. Each session admits
@@ -212,6 +210,91 @@ profile has no background reconnect loop or subscription recovery.
 The stock CE 26.10 tests use local Java proxies with direct plaintext and
 mutual TLS, scoped discovery, redirects and replacement after graceful and
 abrupt proxy loss. Client publication remains separate.
+
+Native Extend cache operations
+------------------------------
+
+Use matching POF registrations on the proxy, storage members and Python session.
+The client sends controls in message POF and carries application keys and values
+as framed POF binaries. The CE 26.10 tests use POF storage. JSON and mixed
+serializer deployments have no native adapter here.
+
+.. code-block:: python
+
+    from coherence import pof
+    from coherence.aggregator import Aggregators
+    from coherence.extractor import Extractors
+    from coherence.filter import Filters
+
+    async def total(cache):
+        await cache.put_all({"a": pof.Int64(7), "b": pof.Int64(9)})
+        value = Extractors.identity()
+        selected = Filters.greater(value, pof.Int64(0))
+        return await cache.aggregate(Aggregators.long_sum(value), filter=selected)
+
+The negotiated NamedCache 10 profile supports these operations.
+
+* ``size``, ``is_empty``, ``clear``, ``contains_value`` and ``contains_entry``
+  supplement the single-key reads above. ``clear`` leaves the cache usable.
+  ``contains_entry`` compares stored bytes with the serialized operand in
+  one lookup. Preserve numeric widths across clients.
+* ``get_all`` omits misses and returns a row for each present null.
+  ``put_all`` captures key and value references, encodes all targets before
+  any value, then queues the encoded request. Keep referenced objects stable
+  during preparation. ``encoded()`` uses the same typed keys and handle
+  lifetime for ``get``, ``get_all``, ``put``, ``put_all`` and ``put_if_absent``
+  with owned ``PofFrame`` values.
+* ``put_if_absent`` follows Java Map semantics and can replace a stored null.
+  ``replace`` requires a present key. ``replace_mapping`` and ``remove_mapping``
+  test presence and server equality in the same entry operation. A missing key
+  cannot satisfy a remove with a null operand. Use ``lookup`` or an encoded
+  read when the distinction between missing and null matters.
+* Supply ``ttl`` as whole milliseconds through 2147483647. Zero requests the
+  server default and -1 disables expiry. ``put`` and ``put_if_absent``
+  inherit ``CacheOptions.default_expiry`` when omitted or ``None``.
+  ``put_all`` takes its own TTL and defaults to zero. A single put uses the
+  request expiry field. Conditional and bulk expiry use stock entry processors.
+  The gRPC v1 expiry qualifications remain specific to gRPC.
+* Use POF filters, ``invoke``, ``invoke_all``, one-shot ``aggregate``,
+  ``add_index`` and ``remove_index``. Unsupported controls fail locally.
+  An explicit empty selection invokes no processors. An empty aggregate
+  selection keeps the aggregator's own empty-input result. An omitted
+  selection covers the entire cache. Index changes affect the backing cache.
+
+For partition affinity, implement ``coherence.KeyAssociation`` on a registered
+key and return the same stable POF key from ``get_associated_key()`` as Java
+returns from ``getAssociatedKey()``. Returning ``None`` uses the full key.
+The client supplies the integer routing decoration. Only that decoration is
+removed for membership and duplicate checks, which use the entire serialized
+application key. Two keys may share a partition and still identify distinct
+entries.
+
+``entries``, ``keys`` and ``values`` validate entry keys before projection.
+Both settings of ``by_page`` use the proxy's ordinary transfer protocol.
+Filtered ``invoke_all`` may also return multiple responses. The iterator
+fetches the next response on demand, so other calls can use the session
+between pages. Consume the stream to completion and handle errors even
+after receiving rows. Call ``aclose()`` when leaving early. Earlier writes
+may already have taken effect. A processor may omit a result row or return
+null. Neither an early close nor a failed batch rolls back applied updates.
+
+A traversal uses one deadline including consumer pauses. It allows at most
+4096 responses, 128 MiB of reply bodies, 1048576 rows and 64 KiB per opaque
+cookie. A repeated cookie, duplicate key or lost channel ends the traversal.
+Cookies stay on the original connection and cache channel. These are weakly
+consistent reads. They provide no snapshot, resumable cursor, numbered
+``LimitFilter`` offsets, filter anchors or gRPC paging state.
+
+Use ``entries_by`` or ``entries_ordered`` with explicit ``max_entries`` and
+``max_bytes`` for local ordering after a complete read. Ties use ascending
+serialized keys. A remote query comparator is unsupported. ``reconcile``
+returns matching rows in first-request order with the same explicit limits.
+After an ambiguous write, check current state before deciding how to proceed.
+
+Cache-level readiness needs NamedCache 11. Maintained aggregates require
+NamedCache 13 plus registration ownership, recovery and removal semantics.
+This profile negotiates neither. Entry events, near readers, continuous views,
+bundlers, remote lifecycle operations, queues and topics remain outside it.
 
 gRPC readiness and reconnect
 ----------------------------

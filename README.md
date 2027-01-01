@@ -8,7 +8,9 @@
 
 The Coherence Python Client connects Python applications to Oracle Coherence using gRPC by default.
 This source tree also has an [experimental native Extend profile](https://github.com/oracle/coherence-py-client/blob/main/docs/sessions.rst#selecting-the-session-transport)
-for basic POF cache operations. It supports direct connections, scoped NameService
+for [POF cache operations](https://github.com/oracle/coherence-py-client/blob/main/docs/sessions.rst#native-extend-cache-operations),
+including bulk and conditional writes, expiry, processors, aggregates, indexes
+and bounded queries. It supports direct connections, scoped NameService
 discovery, TLS with optional client certificates, and recovery on a later call.
 Choose the transport explicitly per session.
 The features and server requirements below describe gRPC.
