@@ -178,6 +178,10 @@ def validate_control(payload: bytes, *, root: str = "root", query: bool = False)
             mask = node.get("mask")
             if not isinstance(mask, _Number) or not mask.token.isdecimal() or not 0 < int(mask.token) <= 0x3F:
                 raise ValueError("Invalid event mask")
+        if name == "filter.CacheEventFilter":
+            origin = node.get("syntheticMask")
+            if not isinstance(origin, _Number) or origin.token not in ("1", "2", "3"):
+                raise ValueError("Invalid cache-event origin mask")
         _validate_proposals(node, name)
         _validate_bean(node, name)
         if name in _EXTRACTOR_FILTERS:
