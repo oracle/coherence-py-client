@@ -40,7 +40,7 @@ class Redirect(Exception):
         super().__init__("Extend proxy redirect")
 
 
-def connection_fields(*, directory: bool = False) -> tuple[object, ...]:
+def connection_fields(*, directory: bool = False, topics: bool = False) -> tuple[object, ...]:
     # Coherence UUID (14) has a millisecond timestamp and six signed words.
     words = struct.unpack(">6i", secrets.token_bytes(24))
     uid = pof.UserType(
@@ -56,10 +56,12 @@ def connection_fields(*, directory: bool = False) -> tuple[object, ...]:
             ("NamedCacheProtocol", CACHE),
         )
     }
-    if directory:
+    if directory or topics:
         del versions["CacheServiceProtocol"]
         del versions["NamedCacheProtocol"]
-        versions["NameServiceProtocol"] = pof.Int32Array((1, 1))
+        services = ("NameServiceProtocol",) if directory else ("TopicServiceProtocol", "NamedTopicProtocol")
+        for protocol in services:
+            versions[protocol] = pof.Int32Array((1, 1))
     return uid, pof.Int32(5), versions
 
 
@@ -151,16 +153,19 @@ class Response(pof._Reader):
     def connection(self) -> None:
         self.expect(pof._ARRAY, 2)
         for _ in range(2):  # connection and process UUIDs
-            self.expect(14, 0, 0, pof._INT64)
-            self.packed(64)
-            last = 0
-            # Zero primitive properties can be omitted.
-            while (index := self.packed()) != -1:
-                if not last < index <= 6:
-                    raise ProtocolError("Invalid UUID property")
-                self.expect(pof._INT32)
-                self.packed()
-                last = index
+            self.uuid()
+
+    def uuid(self) -> None:
+        self.expect(14, 0, 0, pof._INT64)
+        self.packed(64)
+        last = 0
+        # Zero primitive properties can be omitted.
+        while (index := self.packed()) != -1:
+            if not last < index <= 6:
+                raise ProtocolError("Invalid UUID property")
+            self.expect(pof._INT32)
+            self.packed()
+            last = index
 
     def address(self) -> _Endpoint:
         self.expect(2, pof._STRING)

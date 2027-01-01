@@ -9,7 +9,7 @@ Queue, deque and topic interoperability
 Queues and deques
 -----------------
 
-A v1 session can open a FIFO or paged queue. Both support the same
+A gRPC v1 session can open a FIFO or paged queue. Both support the same
 non-blocking operations. Choose a distinct name for each queue kind.
 
 .. code-block:: python
@@ -105,7 +105,8 @@ state before retrying. The client never replays these operations.
 Topics and publishers
 ---------------------
 
-A v1 proxy with TopicService can publish a value or an ordered batch.
+Both gRPC v1 and :ref:`native Extend <extend-topics>` support publishing
+a value or an ordered batch. The proxy must provide TopicService.
 Create the receiving group or subscriber before publication when the
 messages must be retained for that consumer.
 
@@ -132,7 +133,7 @@ report a full topic, accept only a prefix or report an individual error.
 is no automatic retry of unreported values. A lost reply can leave the
 outcome unknown. Null values and empty batches are rejected.
 
-Each publisher has its own stream on the existing session channel.
+On gRPC, each publisher has its own stream on the existing session channel.
 ``close()`` waits for an in-flight publish and the child close acknowledgement
 within the request timeout. It leaves other children and the topic usable.
 ``await news.release()`` retires the shared local handle and its children.
@@ -205,7 +206,7 @@ disconnect. Make your processing safe to repeat.
 ``get_owned_channels()`` reports a snapshot of the server assignment.
 It can change when subscribers join or leave. Use ``heartbeat()`` to
 send an explicit heartbeat during long processing. Closing or cancelling
-a pending receive retires only that subscriber's stream. Create a new
+a dispatched receive retires only that subscriber's connection or stream. Create a new
 subscriber to resume a durable group. Closing a subscriber keeps the
 group. Only ``destroy_subscriber_group(name)`` deletes the group and
 its retained progress, without destroying the topic or other groups.
@@ -229,8 +230,8 @@ on the subscriber, any backoff and all receive requests.
 This consumes messages. There is no non-consuming topic peek. Process each
 element before committing it. A timeout raises ``TimeoutError``.
 
-Positions and seek
-~~~~~~~~~~~~~~~~~~
+Positions and seek on gRPC
+~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 ``await subscriber.get_heads([0, 2])`` returns a dictionary mapping selected
 channels to ``TopicPosition`` values. Omitting the argument first obtains the
@@ -302,8 +303,89 @@ without committing any elements of that batch. Reopen a durable group
 with a compatible reader to resume from its committed positions.
 There is no automatic serializer fallback or retry on conversion failure.
 
-Service availability
+.. _extend-topics:
+
+Native Extend Topics
 --------------------
+
+Use the same public handles on an explicit Extend POF session. This example
+assumes a dedicated local proxy and a fresh topic. For a remote proxy, use
+verified TLS as described in :doc:`sessions`.
+
+.. code-block:: python
+
+    from coherence import ExtendOptions, Options, Session, Transport, pof
+
+    options = Options(
+        transport=Transport.EXTEND,
+        extend=ExtendOptions(port=9099, plaintext=True),
+        ser_format="pof",
+    )
+    session = await Session.create(options)
+    try:
+        news = await session.get_topic("example-news")
+        await news.ensure_subscriber_group("audit")
+        publisher = await news.create_publisher()
+        result = await publisher.publish(pof.Int64(9007199254740993))
+        if not result.successful:
+            raise RuntimeError(result.statuses)
+        subscriber = await news.create_subscriber("audit")
+        (row,) = await subscriber.receive_wait()
+        print(row.value, row.channel, row.position)
+        commit = await subscriber.commit(row)
+        if not commit.successful:
+            raise RuntimeError(commit.status)
+    finally:
+        await session.close()
+
+The durable group survives session close. To remove it and its retention
+state, explicitly call ``await news.destroy_subscriber_group("audit")``
+when no other clients need it.
+
+Each topic, publisher and subscriber negotiates Messaging 3, TopicService 1
+and NamedTopic 1 on its own connection, using the session's routing, trust
+and POF registrations. The initial cache handshake offers only cache
+protocols. A rejected Topics negotiation raises ``OperationNotSupportedError``
+and leaves caches usable. While a topic is active, ``session.capabilities``
+reports ``extend_topic_service_version`` and ``extend_named_topic_version``.
+These are independent of the cache connection's readiness and generation.
+
+* Use the group, count and lifecycle methods above. Local ``close()`` and
+  ``release()`` retire connections without a remote acknowledgement.
+  Closing a topic closes its children. Await ``destroy()`` for remote
+  destruction. An event can arrive before the service acknowledgement.
+* One publish or receive accepts up to 65,536 elements. The publisher
+  also enforces the proxy's byte limit and the 16 MiB frame limit. A
+  partial reply reports only the confirmed prefix. Check ``successful``
+  and the returned positions. There is no automatic resubmission.
+* Use ``get_owned_channels()``, ``heartbeat()``, ``get_last_committed()``
+  and ``is_position_committed()`` on the simple subscriber. An anonymous
+  subscriber can report an empty assignment. ``get_heads()`` and ``seek()``
+  raise ``OperationNotSupportedError`` locally. This profile has no peek,
+  tails, manual allocation, subscriber filters, transformers or automatic
+  commit. Queues and deques require gRPC.
+* Commit the exact element delivered to this subscriber. Loss of a
+  channel, a connector disconnect or redelivery invalidates the old
+  receipt, even if the same channel and position return. A stale receipt
+  raises ``ValueError`` before commit. Assignment can change during a
+  commit, so check its status. A subscriber tracks up to 65,536 outstanding
+  deliveries. Exceeding the limit retires it without committing the batch.
+* One request deadline, capped at ten seconds, includes waiting for
+  admission and any polling after confirmed empty receives. A timeout
+  before dispatch sends nothing. An interrupted exchange retires that
+  handle. A lost or malformed publish or commit confirmation raises
+  ``WriteOutcomeUnknown``. Cancellation after dispatch preserves
+  ``asyncio.CancelledError`` with that uncertainty as its cause for writes.
+  Reacquire a lost handle and check group progress. The client never
+  migrates pending deliveries or replays a write.
+
+The stock CE 26.10 test uses a three-channel paged topic on a loopback
+POF proxy. Java and Python exchange wide Long values in both directions.
+The test checks restart, reassignment, explicit commits, lost confirmation
+and cache isolation. Other deployments require independent verification.
+
+gRPC service availability
+-------------------------
 
 These results apply to the indicated Coherence CE builds, using the default
 scope and a plaintext loopback connection. Each positive cell covers both

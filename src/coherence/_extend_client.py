@@ -20,6 +20,7 @@ from ._extend_listeners import ExtendEvents
 from ._extend_notice import EntryEvent
 from ._extend_route import Route
 from ._extend_stream import Rows
+from ._extend_topics import Topics
 from ._pof_query import decode_record, record_mode
 from ._processor_result import processor_decoder
 from ._query_keys import query_keys
@@ -44,6 +45,7 @@ from .near import _CacheMutation
 from .pof import PofFrame
 from .processor import EntryProcessor, ExtractorProcessor
 from .serialization import PofSerializer, Serializer, _FrameSerializer
+from .topic import NamedTopic
 from .transport import _EXTEND, SessionCapabilities, Transport
 from .util import QueryIterator
 
@@ -84,6 +86,7 @@ class ExtendSession(Session):
         self._pending = 0
         self._pending_bytes = 0
         self._active: asyncio.Task[Any] | None = None
+        self._native_topics = Topics(self)
         self._lifecycle = False
         self._install(connection)
 
@@ -149,8 +152,14 @@ class ExtendSession(Session):
 
     @property
     def capabilities(self) -> SessionCapabilities:
+        topic_version = 1 if self._native_topics.handles else None
         if self._connection is None:
-            return SessionCapabilities(Transport.EXTEND, frozenset())
+            return SessionCapabilities(
+                Transport.EXTEND,
+                frozenset(),
+                extend_topic_service_version=topic_version,
+                extend_named_topic_version=topic_version,
+            )
         return SessionCapabilities(
             Transport.EXTEND,
             _EXTEND,
@@ -159,6 +168,8 @@ class ExtendSession(Session):
             extend_named_cache_version=_extend_wire.CACHE,
             extend_endpoint=self._connection.endpoint,
             extend_generation=self._generation,
+            extend_topic_service_version=topic_version,
+            extend_named_topic_version=topic_version,
         )
 
     @property
@@ -290,13 +301,18 @@ class ExtendSession(Session):
                     active.cancel()
                     await asyncio.gather(active, return_exceptions=True)
             finally:
-                if connection is not None:
-                    await connection.close()
+                try:
+                    await self._native_topics.close()
+                finally:
+                    if connection is not None:
+                        await connection.close()
 
     get_queue = _unavailable
     get_paged_queue = _unavailable
     get_deque = _unavailable
-    get_topic = _unavailable
+
+    async def get_topic(self, name: str) -> NamedTopic[V]:
+        return await self._native_topics.get(name)
 
 
 class _ExtendCache(_NearCacheClient[K, V]):

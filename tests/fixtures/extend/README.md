@@ -131,3 +131,35 @@ storage loss, consumer overflow and unacknowledged changes.
 
 Use only isolated test caches. Follow the remaining profiles under
 [epic #573](https://github.com/oracle/coherence-py-client/issues/573).
+
+## Native Topics
+
+[Python #579](https://github.com/oracle/coherence-py-client/issues/579)
+runs in the same CE 26.10 proof. The three-channel configuration and
+[Java observer](TopicPeer.java) follow the
+[Go exchange](https://github.com/oracle/coherence-go-client/tree/8d99064ee2cb0cb0752304be92d5ea6937c3dfe0/coherence/internal/extend).
+[Python](../../extend_topics.py) uses public handles and separate
+Messaging 3, TopicService 1 and NamedTopic 1 connections.
+
+* Java publishes a Long on channel 1. Python loses the TCP connection before committing,
+  receives the same position again, commits it and checks the empty restart.
+  A separate Java group consumes and commits Python's two ordered Longs.
+* Python holds deliveries on every channel before another member joins
+  the group. The test follows the actual reassignment, checks redelivery,
+  and rejects stale commits both before and after the channels return.
+* A test hook holds the real publish reply before decoding it. A second
+  session confirms one retained message before cancellation. The test
+  checks two stored positions after the subsequent publish, consumes
+  both values in order, commits them and checks the empty group. Cache
+  reads still use the original generation.
+* Scripted tests cover refused Topics negotiation, malformed POF, a
+  confirmed prefix, revoked ownership while TCP remains connected,
+  cancellation, and destruction notices preceding the service reply.
+
+The socket loss and cancelled publish are independent scenarios. During
+development, two closely spaced disconnects on the same CE 26.10 member
+timed out. The topic service waited in `PagedTopicCaches.disconnected`
+for the monitor held by a subscriber waiting for a service poll in
+`ensureConnected`. This proof makes no recovery guarantee for overlapping
+disconnects. It keeps the usual request deadline and never retries a
+failed operation.

@@ -26,6 +26,7 @@ from coherence.filter import Filters
 from coherence.pof import PortableField
 from coherence.processor import Processors
 from coherence.serialization import PofSerializer
+from tests.extend_topics import topic_exchange
 
 FIXTURES = Path(__file__).parent / "fixtures" / "extend"
 CORE_SHA256 = "1c973969ab3a469d4aa9d7a4d9a1d6841fb2063ff8766252160f19df6f6fa4cf"
@@ -409,6 +410,7 @@ async def public_exchange(port: int, grpc: int | None, monkeypatch: pytest.Monke
         await front_exchange(first, second)
         await operations(first, "operations")
         await native_operations(first, monkeypatch)
+        await topic_exchange(first, second, monkeypatch)
         if grpc:
             client = await coherence.Session.create(
                 coherence.Options(

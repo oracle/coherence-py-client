@@ -296,8 +296,9 @@ After an ambiguous write, check current state before deciding how to proceed.
 
 Cache-level readiness needs NamedCache 11. Maintained aggregates require
 NamedCache 13 plus registration ownership, recovery and removal semantics.
-This profile negotiates neither. Write-enabled views, bundlers, queues and
-topics remain outside it.
+This profile negotiates neither. Write-enabled views, bundlers and queues
+remain outside it. :ref:`Native Extend Topics <extend-topics>` use separate
+connections with their own protocol negotiation and lifetime.
 
 Native Extend subscriptions
 ---------------------------
