@@ -108,6 +108,8 @@ If you would like to raise an issue please see [here](https://github.com/oracle/
 
 This project welcomes contributions from the community. Before submitting a pull request, please [review our contribution guide](https://github.com/oracle/coherence-py-client/blob/main/CONTRIBUTING.md)
 
+For integration development on Oracle Linux 9, see the [rootless Podman test workflow](docs/podman-tests.md).
+
 ## Security
 
 Please consult the [security guide](https://github.com/oracle/coherence-py-client/blob/main/SECURITY.md) for our responsible security vulnerability disclosure process
