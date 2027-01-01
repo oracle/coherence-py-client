@@ -1312,6 +1312,28 @@ class RequestFactoryV1:
             ),
         )
 
+    def _invoke_keys(self, dispatcher: ResponseObserver) -> tuple[bytes, ...] | None:
+        """Read frozen targets without invoking application serializers again."""
+        named = NamedCacheRequest()
+        execute = ExecuteRequest()
+        if not dispatcher._request.message.Unpack(named) or not named.message.Unpack(execute):
+            raise ValueError("Expected a prepared cache invocation")
+        if execute.keys.HasField("key"):
+            return (execute.keys.key,)
+        if execute.keys.HasField("keys"):
+            return tuple(execute.keys.keys.values)
+        return None
+
+    def _bind_invoke(self, dispatcher: ResponseObserver) -> None:
+        """Bind a validated invocation after readiness has restored the cache ID."""
+        named = NamedCacheRequest()
+        if not dispatcher._request.message.Unpack(named):
+            raise ValueError("Expected a prepared cache invocation")
+        named.cacheId = self.cache_id
+        dispatcher._request.message.Pack(named)
+        if isinstance(dispatcher, UnaryDispatcher):
+            dispatcher._cache_id = self.cache_id
+
     def invoke_all_request(
         self,
         processor: EntryProcessor[R],

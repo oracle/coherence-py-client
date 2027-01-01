@@ -62,7 +62,13 @@ async def test_empty_invoke_is_local(codec: Serializer, version: int) -> None:
     try:
         assert await cache.get("a") == value
         processor = Processors.conditional_remove(Filters.always())
-        rows = await cache.invoke_all(processor, keys=set())
+        selected: set[str] = set()
+
+        async def ready() -> None:
+            selected.add("a")
+
+        owner._wait_for_ready = ready
+        rows = await cache.invoke_all(processor, keys=selected)
         assert [row async for row in rows] == []
         await rows.aclose()
         with pytest.raises(StopAsyncIteration):

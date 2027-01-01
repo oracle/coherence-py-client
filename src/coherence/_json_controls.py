@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 # Only follow fields that the server interprets as controls. In particular,
@@ -27,6 +28,7 @@ _REQUIRED = {
     "filter.PriorityFilter": ("filter",),
     "filter.LimitFilter": ("filter",),
     "extractor.ConditionalExtractor": ("filter", "extractor"),
+    "extractor.CompositeUpdater": ("extractor", "updater"),
     "aggregator.GroupAggregator": ("aggregator",),
     "aggregator.PriorityAggregator": ("aggregator",),
 }
@@ -81,9 +83,21 @@ _OPTIONAL_COMPARATORS = {
     "aggregator.TopNAggregator",
     "filter.LimitFilter",
 }
-_KINDS = {"processor", "filter", "aggregator", "extractor", "comparator"}
+_KINDS = {"processor", "filter", "aggregator", "extractor", "comparator", "updater", "manipulator", "transformer"}
 _MAX_CONTROLS = 100_000
 _MAX_DEPTH = 64
+
+
+def _kind(name: str, expected: str) -> str:
+    if name == "NullEntryProcessor":
+        return "processor"
+    if name == "processor.PropertyManipulator":
+        return "manipulator"
+    if name == "extractor.CompositeUpdater" and expected == "manipulator":
+        return "manipulator"
+    if name in ("extractor.CompositeUpdater", "extractor.UniversalUpdater", "extractor.PofUpdater"):
+        return "updater"
+    return name.partition(".")[0]
 
 
 def _alias(node: Any, expected: str) -> str:
@@ -91,20 +105,59 @@ def _alias(node: Any, expected: str) -> str:
     if not isinstance(alias, str) or not alias.strip():
         raise ValueError(f"Invalid JSON {expected} control")
     name = alias.removeprefix("util.")
-    kind = "processor" if name == "NullEntryProcessor" else name.partition(".")[0]
+    kind = _kind(name, expected)
     if expected == "filter" and name in _EVENTS:
         raise ValueError("Event selector requires a standalone listener")
     if expected == "event":
         expected = "filter"
+    if expected == "extractor" and kind == "updater":
+        raise ValueError("Expected a JSON extractor, got an updater")
     if expected != "root" and kind in _KINDS and kind != expected:
         raise ValueError(f"Invalid JSON {expected} control: {alias}")
-    if expected == "extractor" and name in (
-        "extractor.UniversalUpdater",
-        "extractor.CompositeUpdater",
-        "extractor.PofUpdater",
-    ):
-        raise ValueError("Expected a JSON extractor, got an updater")
     return name
+
+
+def _numeric_operand(value: Any) -> bool:
+    from ._aggregate_result import _Number
+
+    if isinstance(value, _Number):
+        return True
+    if not isinstance(value, dict):
+        return False
+    alias = value.get("@class")
+    if not isinstance(alias, str) or not alias.strip():
+        return False
+    if alias not in ("math.BigInt", "math.BigDec"):
+        return _kind(alias.removeprefix("util."), "root") not in _KINDS
+    number = value.get("value")
+    pattern = r"[+-]?[0-9]+" if alias == "math.BigInt" else r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[Ee][+-]?[0-9]+)?"
+    return isinstance(number, str) and re.fullmatch(pattern, number) is not None
+
+
+def _flag(node: dict[str, Any], field: str) -> None:
+    if field in node and type(node[field]) is not bool:
+        raise ValueError(f"Invalid JSON boolean option: {field}")
+
+
+def _operation_children(node: dict[str, Any], name: str) -> tuple[tuple[str, str], ...]:
+    if name in ("processor.NumberIncrementor", "processor.NumberMultiplier"):
+        increment = name == "processor.NumberIncrementor"
+        if not _numeric_operand(node.get("increment" if increment else "multiplier")):
+            raise ValueError("Invalid JSON numeric operand")
+        _flag(node, "postInc" if increment else "postMultiplication")
+        return (("manipulator", "manipulator"),) if node.get("manipulator") is not None else ()
+    if name == "processor.UpdaterProcessor":
+        return (("updater", "updater"),) if node.get("updater") is not None else ()
+    if name == "processor.MethodInvocationProcessor":
+        method = node.get("methodName")
+        if not isinstance(method, str) or not method.strip():
+            raise ValueError("Invalid JSON method name")
+        if node.get("args") is not None and not isinstance(node["args"], list):
+            raise ValueError("Invalid JSON method arguments")
+        _flag(node, "mutator")
+    if name == "extractor.UniversalUpdater" and (not isinstance(node.get("name"), str) or not node["name"]):
+        raise ValueError("Invalid JSON updater name")
+    return ()
 
 
 def _children(node: dict[str, Any], name: str) -> tuple[str, list[Any]]:
@@ -184,6 +237,8 @@ def validate_control(payload: bytes, *, root: str = "root", query: bool = False)
                 raise ValueError("Invalid cache-event origin mask")
         _validate_proposals(node, name)
         _validate_bean(node, name)
+        for field, kind in _operation_children(node, name):
+            pending.append((node[field], kind, depth + 1))
         if name in _EXTRACTOR_FILTERS:
             pending.append((node.get("extractor"), "extractor", depth + 1))
         elif name.startswith("aggregator.") and "extractor" in node and node["extractor"] is not None:
