@@ -103,7 +103,9 @@ JSON bulk requests
 Direct ``put_all`` captures the original entry sequence and value references,
 then serializes all keys before encoding any values. An application value
 encoder cannot remove, append, reorder or redirect those admitted entries by
-editing the caller's dictionary. Values are not deep-copied: applications must
+editing the caller's dictionary. Local write invalidation uses those submitted
+key frames, including for independent typed and encoded near readers; it
+does not re-encode keys changed by an application encoder. Values are not deep-copied: applications must
 still avoid modifying the referenced value objects during encoding.
 
 If several Python objects encode the same key, ``get_all`` requests it once.
