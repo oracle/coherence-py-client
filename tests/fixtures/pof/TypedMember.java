@@ -49,6 +49,9 @@ public final class TypedMember {
     }
 
     public static void main(String[] args) throws Exception {
+        // The JSON evolution fixture adds one application DTO, with an exact alias and POF ID.
+        String allowed = System.getProperty("coherence.serialization.allowed", "");
+        System.setProperty("coherence.serialization.allowed", allowed + ";grpc.client.interop.JsonEvolutionFixtures$Record");
         LiveMemberFixture.run(TypedMember::exchange);
     }
 
@@ -71,6 +74,9 @@ public final class TypedMember {
             }
         }
         String[] args = line.split(" ");
+        if ("json-evolution".equals(args[0])) {
+            return JsonEvolutionFixtures.exchange(factory, args);
+        }
         if ("bean".equals(args[0]) && args.length == 3
                 && args[1].matches("(pof|java)-bean-[a-f0-9-]+")) {
             if (args[1].startsWith("java-")) {

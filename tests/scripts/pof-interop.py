@@ -53,6 +53,7 @@ from tests.extracted_views import extracted_views
 from tests.filtered_pages import filtered_pages, has_numbered_pages
 from tests.final_operands import final_operands
 from tests.index_transfer import run_transfers
+from tests.json_evolution import configure_json_evolution, json_evolution
 from tests.json_keys import check_json_keys
 from tests.json_primitives import json_primitives, numeric_support
 from tests.key_views import key_views
@@ -683,6 +684,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
         ET.register_namespace("", "http://xmlns.oracle.com/coherence/coherence-pof-config")
         ET.register_namespace("xsi", "http://www.w3.org/2001/XMLSchema-instance")
         mapping.write(config, encoding="utf-8")
+        configure_json_evolution(temp)
         with s2.cluster(cp, "grpc.client.interop.TypedMember") as members:
             storage, proxy_member, port = members
             frames = pof_frames.account_frames()
@@ -709,6 +711,8 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                 runner.run(pof_hierarchy.exchange_hierarchy(port, version))
                 runner.run(pof_opaque.opaque_controls(port, version))
                 runner.run(check_json_keys(port, version))
+                for service in ("pof", "java"):
+                    runner.run(json_evolution(port, version, service, storage))
                 observer = runner.run(connect(port, version, "json"))
                 try:
                     for wire in ("pof", "json"):
