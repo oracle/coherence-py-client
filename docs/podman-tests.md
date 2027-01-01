@@ -85,9 +85,11 @@ certificates are required. This is the test fixture identity, not a production T
 configuration recommendation.
 
 `podman-test` also runs the existing NameService suite in a separate single-member
-host-network phase, using `coherence:///127.0.0.1:7574`. It binds Coherence to loopback
+host-network phase, using `coherence:///127.0.0.1:7574`. Like the existing stock
+NameService suite, it starts `DefaultCacheServer` rather than the fixture HTTP
+server; management HTTP and metrics are disabled in this phase. It binds Coherence to loopback
 so the advertised gRPC address is reachable by the test client. This phase requires
-7574 and the fixture ports to be free. Rootless bridge addresses are not substituted
+7574 and 1408 to be free. Rootless bridge addresses are not substituted
 for a working advertised endpoint. Run the lower-level command without `--discovery`
 when only bridge integration is intended; that does not qualify NameService:
 

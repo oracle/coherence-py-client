@@ -218,7 +218,19 @@ class Cluster:
             flags = list(self.manifest["launch"][self.mode][f"member{number}"])
             if self.discovery:
                 flags = ["-Dcoherence.wka=127.0.0.1" if f.startswith("-Dcoherence.wka=") else f for f in flags]
-                flags[:0] = ["-Dcoherence.localhost=127.0.0.1", "-Dcoherence.grpc.server.address=127.0.0.1"]
+                # Match the stock NameService suite: no fixture HTTP server on host networking.
+                flags[-1] = "com.tangosol.net.DefaultCacheServer"
+                flags = [
+                    f
+                    for f in flags
+                    if not f.startswith(("-Dcoherence.management.http=", "-Dcoherence.metrics.http.enabled="))
+                ]
+                flags[:0] = [
+                    "-Dcoherence.localhost=127.0.0.1",
+                    "-Dcoherence.grpc.server.address=127.0.0.1",
+                    "-Dcoherence.management.http=none",
+                    "-Dcoherence.metrics.http.enabled=false",
+                ]
             podman(*argv, self.manifest["image"], *flags, log=self.directory / f"{number}-create.log")
             podman("start", name, log=self.directory / f"{number}-start.log")
 
@@ -232,7 +244,6 @@ class Cluster:
                 state = json.loads(podman("inspect", name))[0]
                 if state["Config"]["Labels"].get(LABEL) != self.owner:
                     raise RuntimeError("Refusing to remove a container owned by another run")
-                podman("logs", name, log=self.directory / f"{name}-server.log", check=False)
                 save(self.directory / f"{name}-before-stop.json", state)
                 podman("stop", "--time=30", name, timeout=60)
                 stopped = json.loads(podman("inspect", name))[0]
