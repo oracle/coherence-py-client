@@ -116,6 +116,8 @@ async def test_discovery_requires_registered_owned_proxy(monkeypatch: pytest.Mon
 
         async def close(self) -> None:
             closed.append(True)
+            if len(closed) == 1:
+                raise ConnectionResetError("startup socket reset while closing")
 
     monkeypatch.setattr(nslookup, "AsyncNSLookup", Lookup)
     assert await runner.discovered_proxy("owned") == "127.0.0.1:1408"

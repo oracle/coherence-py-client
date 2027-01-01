@@ -305,7 +305,12 @@ async def discovered_proxy(expected_cluster: str) -> str:
             pass  # The owned member may not have opened or registered its service yet.
         finally:
             if getattr(lookup, "writer", None) is not None:
-                await asyncio.wait_for(lookup.close(), timeout=3)
+                try:
+                    await asyncio.wait_for(lookup.close(), timeout=3)
+                except (OSError, TimeoutError):
+                    # A reset during startup can surface again from wait_closed().
+                    # Only a successful owned-cluster lookup above admits a session.
+                    pass
         await asyncio.sleep(0.25)
 
 
