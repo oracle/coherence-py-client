@@ -24,6 +24,13 @@ new ordered list of steps. Earlier chains and their conditional wrappers
 keep their original steps. The child processors are shared, so configure
 them before composing the chain.
 
+Logical-filter, chained/multi-extractor and composite-aggregator constructors
+also copy their input lists. Universal-extractor parameter lists and method
+or script argument lists have independent outer storage. Replacing, appending,
+or removing an item in the caller's list does not change an existing control.
+These are shallow copies: child controls and nested argument values remain
+shared. Configure those objects before sharing a control between operations.
+
 .. code-block:: python
 
     reads = Processors.extract("name").and_then(Processors.extract("age"))

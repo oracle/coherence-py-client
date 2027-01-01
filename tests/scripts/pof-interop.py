@@ -40,6 +40,7 @@ from tests.conditional_guards import conditional_guards
 from tests.conformance import matrix
 from tests.conformance.overlap import overlap
 from tests.continuous import continuous
+from tests.control_lists import control_lists
 from tests.control_roles import control_roles
 from tests.empty_selection import empty_selection
 from tests.encoded_near import encoded_near
@@ -761,6 +762,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                             runner.run(java_writer(session, storage))
                             for service in ("pof", "java"):
                                 runner.run(processor_branches(session, writer, service))
+                                runner.run(control_lists(session, writer, service))
                                 runner.run(conditional_guards(session, writer, service))
                                 runner.run(nested_arithmetic(session, writer, service))
                                 runner.run(versioned_controls(session, writer, service))

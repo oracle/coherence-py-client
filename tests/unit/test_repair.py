@@ -242,7 +242,7 @@ async def test_invalid_predicates_fail_before_rpc(wire: Transport) -> None:
             RepairQuery(wire.cache, Filters.all([bad]))
     children: list[Filter] = []
     cycle = Filters.all(children)
-    children.append(cycle)
+    cycle.filters.append(cycle)
     with pytest.raises(ValueError, match="Cyclic"):
         RepairQuery(wire.cache, cycle)
     assert not wire.filters

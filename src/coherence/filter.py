@@ -258,7 +258,7 @@ class ArrayFilter(Filter):
         :param filters: the filter array
         """
         super().__init__()
-        self.filters = filters
+        self.filters = list(filters)
 
 
 @proxy("filter.AllFilter")

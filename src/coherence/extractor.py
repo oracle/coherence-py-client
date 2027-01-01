@@ -99,7 +99,7 @@ class UniversalExtractor(ValueExtractor[T, Any]):
         """
         super().__init__()
         self.name: str = name
-        self.params = params
+        self.params = None if params is None else list(params)
 
     @classmethod
     def create(cls, name: str, params: Optional[list[Any]] = None) -> UniversalExtractor[T]:
@@ -122,7 +122,7 @@ class AbstractCompositeExtractor(ValueExtractor[T, E]):
         :param extractors: an array of extractors
         """
         super().__init__()
-        self.extractors = extractors
+        self.extractors = list(extractors)
 
 
 @proxy("extractor.ChainedExtractor")
