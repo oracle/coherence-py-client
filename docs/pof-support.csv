@@ -2,6 +2,7 @@ API,Members,v0,v1,Boundary
 Serializer,json,Yes,Yes,Default. Server aliases and policies still apply.
 Serializer,pof,Yes,Yes,Opt in per session. Supply a PofContext for registered models.
 NamedMap,name session options active destroyed released,Yes,Yes,Local handle metadata
+NamedMap,lookup,Yes,Yes,One remote read with separate presence and value. Bypasses near caching.
 NamedMap,get get_or_default get_all,Yes,Yes,Typed results. Only returned keys appear in bulk reads.
 NamedMap,put put_if_absent put_all replace remove,Yes,Yes,Previous value or None for single writes. No bulk result.
 NamedMap,remove_mapping replace_mapping,Yes,Yes,Boolean condition result

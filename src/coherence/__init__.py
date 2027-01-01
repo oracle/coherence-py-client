@@ -23,6 +23,7 @@ from .client import CacheOptions as CacheOptions
 from .client import EncodedCache as EncodedCache
 from .client import NamedCache as NamedCache
 from .client import NamedMap as NamedMap
+from .client import OperationNotSupportedError as OperationNotSupportedError
 from .client import Options as Options
 from .client import Session as Session
 from .client import TlsOptions as TlsOptions
@@ -55,6 +56,9 @@ from .topic import Subscriber as Subscriber
 from .topic import TopicElement as TopicElement
 from .topic import TopicLifecycleEvent as TopicLifecycleEvent
 from .topic import TopicPosition as TopicPosition
+from .transport import ExtendOptions as ExtendOptions
+from .transport import SessionCapabilities as SessionCapabilities
+from .transport import Transport as Transport
 from .util import QueryIterator as QueryIterator
 from .view import CacheView as CacheView
 from .view import KeyView as KeyView

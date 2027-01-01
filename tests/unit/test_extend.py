@@ -5,13 +5,19 @@
 """Scripted Extend replies, including recorded bodies from the CE 26.10 proxy."""
 
 import asyncio
+from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 import pytest_asyncio
 
+import coherence
+from coherence import OperationNotSupportedError as Unsupported
 from coherence import _extend as client
 from coherence import _extend_wire as wire
 from coherence import _pof, pof
+from coherence.client import NamedCacheClient, NamedCacheClientV1
+from coherence.event import MapLifecycleEvent, SessionLifecycleEvent
 from coherence.serialization import PofSerializer
 
 # Recorded by oracle/coherence-go-client at 88b1e9f (internal/extend/wire_test.go).
@@ -34,8 +40,7 @@ CONNECTED = bytes.fromhex(
 def test_java_cache_response(body: str, request_id: int, key: str | None, value: str | None) -> None:
     def result(reply: wire.Response) -> pof.PofFrame | None:
         if key is None:
-            reply.acknowledged()
-            return None
+            return reply.previous()
         return reply.singleton(PofSerializer().serialize_key(key))
 
     def parse(data: bytes) -> pof.PofFrame | None:
@@ -311,3 +316,338 @@ async def test_admission_budget_prevents_late_dispatch(peer: Peer, monkeypatch: 
         await cache.remove("k")
     assert len(peer.sent) == 4 and not peer.closed
     await session.close()
+
+
+ENDPOINT = coherence.ExtendOptions(port=12345, plaintext=True)
+
+
+def extend_options(**changes: Any) -> coherence.Options:
+    args: dict[str, Any] = dict(transport=coherence.Transport.EXTEND, extend=ENDPOINT, ser_format="pof")
+    args.update(changes)
+    return coherence.Options(**args)
+
+
+@pytest.mark.parametrize("port", [True, -1, 0, 65536, 1.1, "12345"])
+def test_endpoint_requires_loopback_port(port: Any) -> None:
+    with pytest.raises(ValueError):
+        coherence.ExtendOptions(port=port, plaintext=True)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"extend": None},
+        {"transport": "extend"},
+        {"transport": None},
+        {"ser_format": "json"},
+        {"pof_context": object()},
+        {"scope": "other"},
+        {"address": "coherence:///example:1000"},
+        {"tls_options": object()},
+        {"channel_options": []},
+        {"session_disconnect_seconds": 3},
+        {"ready_timeout_seconds": 1},
+        {"verified_v1_expiry": []},
+        {"request_timeout_seconds": 0},
+        {"request_timeout_seconds": float("nan")},
+    ],
+)
+def test_profiles_do_not_mix(invalid: dict[str, Any]) -> None:
+    with pytest.raises((ValueError, TypeError, Unsupported)):
+        extend_options(**invalid)
+
+
+def test_only_explicit_plaintext_and_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    with pytest.raises(ValueError):
+        coherence.ExtendOptions(port=12345, plaintext=False)
+    with pytest.raises(ValueError):
+        coherence.Options(extend=ENDPOINT)
+    with pytest.raises(ValueError):
+        coherence.Options(transport=coherence.Transport.EXTEND, extend=ENDPOINT)
+    monkeypatch.setenv("COHERENCE_SERVER_ADDRESS", "coherence:///example:1000")
+    monkeypatch.setenv("COHERENCE_READY_TIMEOUT", "120")
+    monkeypatch.setenv("COHERENCE_SESSION_DISCONNECT_TIMEOUT", "123")
+    grpc = coherence.Options()
+    assert grpc.transport is coherence.Transport.GRPC and grpc.ready_timeout_seconds == 120
+    assert grpc.address == "coherence:///example:1000" and grpc.session_disconnect_timeout_seconds == 123
+    opt = extend_options()
+    assert opt.address == "127.0.0.1:12345" and opt.ready_timeout_seconds == opt.session_disconnect_timeout_seconds == 0
+    with pytest.raises(ValueError):
+        opt.channel_options = []
+    with pytest.raises(ValueError):
+        opt.tls_options = coherence.TlsOptions()
+    with pytest.raises(ValueError, match="Session.create"):
+        coherence.Session(opt)
+
+
+@pytest.mark.asyncio
+async def test_mixed_sessions_keep_independent_providers(peer: Peer) -> None:
+    with (
+        patch("coherence.client.grpc.aio.insecure_channel") as connect,
+        patch("coherence.client.watch_channel_state", new_callable=AsyncMock),
+        patch("coherence.client._Handshake.handshake", new_callable=AsyncMock),
+    ):
+        connect.return_value.close = AsyncMock()
+        grpc = await coherence.Session.create(coherence.Options(transport=coherence.Transport.GRPC))
+        session = await coherence.Session.create(extend_options())
+        try:
+            assert grpc.transport is coherence.Transport.GRPC and grpc.capabilities.grpc_cache_version == 0
+            assert grpc.capabilities.supports("destroy") and not grpc.capabilities.supports("encoded")
+            assert session.transport is coherence.Transport.EXTEND and session.capabilities.grpc_cache_version is None
+            assert session.scope == "" and session.format == "pof" and session.is_ready()
+            assert "transport=extend" in str(session)
+            assert grpc.session_id != session.session_id
+            assert connect.call_count == 1
+            await grpc.close()
+            assert grpc.closed and not grpc.capabilities.cache_operations
+            assert not session.closed and not peer.closed
+            with pytest.raises(Unsupported):
+                _ = session.channel
+        finally:
+            await grpc.close()
+            await session.close()
+        assert peer.closed and not session.is_ready() and not session.capabilities.supports("get")
+
+
+@pytest.mark.asyncio
+async def test_failed_negotiation_does_not_probe_grpc(peer: Peer) -> None:
+    peer.reader = asyncio.StreamReader()
+    peer.feed(CONNECTED + b"extra")
+    with patch("coherence.client.grpc.aio.insecure_channel") as grpc:
+        with pytest.raises(wire.ProtocolError):
+            await coherence.Session.create(extend_options())
+        grpc.assert_not_called()
+    assert peer.closed and len(peer.sent) == 1
+
+
+def ensure_reply(peer: Peer, request: int = 3, channel: int = 7) -> None:
+    peer.reply(2, 1, request, f"channel:{channel}#NamedCacheProtocol")
+    peer.reply(0, 4, request + 1, pof.Int32(channel), kind=14)
+
+
+async def public_cache(peer: Peer) -> tuple[coherence.Session, coherence.NamedCache[Any, Any]]:
+    session = await coherence.Session.create(extend_options())
+    ensure_reply(peer)
+    cache: coherence.NamedCache[Any, Any] = await session.get_cache("test")
+    peer.wrote.clear()
+    return session, cache
+
+
+@pytest.mark.asyncio
+async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
+    session, cache = await public_cache(peer)
+    assert cache.name == "test" and cache.options is None and cache.session is session
+    try:
+        for argument in (
+            coherence.CacheOptions(42),
+            coherence.CacheOptions(near_cache_options=coherence.NearCacheOptions(ttl=1000)),
+        ):
+            with pytest.raises(Unsupported):
+                await session.get_cache("new", argument)
+        with pytest.raises(ValueError):
+            await session.get_cache("test", coherence.CacheOptions())
+        for operation in ("get_topic", "get_queue", "get_paged_queue", "get_deque"):
+            with pytest.raises(Unsupported):
+                await getattr(session, operation)("name")
+        for operation in (
+            "get_all",
+            "put_if_absent",
+            "put_all",
+            "replace",
+            "replace_mapping",
+            "remove_mapping",
+            "contains_entry",
+            "contains_value",
+            "clear",
+            "destroy",
+            "truncate",
+            "invoke",
+            "invoke_all",
+            "aggregate",
+            "near",
+            "is_ready",
+            "size",
+            "is_empty",
+            "view",
+            "projected_view",
+            "extracted_view",
+            "writable_view",
+            "updating_view",
+            "proposed_view",
+            "key_view",
+            "keys",
+            "values",
+            "entries",
+            "add_index",
+            "remove_index",
+            "add_map_listener",
+            "remove_map_listener",
+            "entries_by",
+            "entries_ordered",
+            "reconcile",
+            "entry_pages",
+            "key_pages",
+            "value_pages",
+        ):
+            assert not session.capabilities.supports(operation)
+            with pytest.raises(Unsupported):
+                await getattr(cache, operation)()
+        for operation in ("entry_pager", "key_pager", "value_pager", "encoded"):
+            with pytest.raises(Unsupported):
+                getattr(cache, operation)(5) if operation != "encoded" else cache.encoded()
+        for ttl in (1, -1, False):
+            with pytest.raises(Unsupported):
+                await cache.put("a", "b", ttl=ttl)
+        with pytest.raises(Unsupported):
+            _ = cache.cache_service_info
+        with pytest.raises(Unsupported):
+            cache.on(MapLifecycleEvent.DESTROYED, lambda name: None)
+        with pytest.raises(Unsupported):
+            session.on(SessionLifecycleEvent.RECONNECTED, lambda: None)
+        assert len(peer.sent) == 4 and cache.active
+        peer.reply(7, 10, 5, {})
+        assert await cache.lookup("missing") == coherence.ReadResult(False, None)
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_stale_call_and_release_cannot_affect_reused_channel(peer: Peer) -> None:
+    session, cache = await public_cache(peer)
+    closed: list[str] = []
+    released: list[str] = []
+    session.on(SessionLifecycleEvent.CONNECTED, lambda: closed.append("connected"))
+    session.on(SessionLifecycleEvent.CLOSED, lambda: closed.append("closed"))
+    session.on(MapLifecycleEvent.RELEASED, released.append)
+    cache.on(MapLifecycleEvent.RELEASED, lambda name: released.append("alias-" + name))
+    assert cache is await session.get_map(cache.name)
+    peer.draining.clear()
+    async with asyncio.timeout(2):
+        release = asyncio.create_task(cache.release())
+        await peer.wrote.wait()
+        ensure_reply(peer, 5)
+        acquire: asyncio.Task[coherence.NamedCache[Any, Any]] = asyncio.create_task(session.get_cache("test"))
+        await asyncio.sleep(0)
+        stale = asyncio.create_task(cache.put("late", "v"))
+        await asyncio.sleep(0)
+        peer.draining.set()
+        await release
+        fresh = await acquire
+        with pytest.raises(RuntimeError, match="released"):
+            await stale
+        await cache.release()
+        assert len(peer.sent) == 7
+        assert fresh is not cache and cache.released and not cache.destroyed and fresh.active
+        assert released == ["test", "alias-test"]
+        peer.reply(7, 10, 7, {})
+        assert await fresh.get("key") is None
+        await asyncio.gather(session.close(), session.close())
+        await fresh.release()
+    assert fresh.released and not fresh.destroyed and len(peer.sent) == 8
+    assert closed == ["connected", "closed"] and released == ["test", "alias-test", "test"]
+    with pytest.raises(RuntimeError, match="closed"):
+        await session.get_cache("test")
+
+
+@pytest.mark.asyncio
+async def test_inputs_freeze_before_admission_and_waiter_deadline_is_local(peer: Peer) -> None:
+    session, cache = await public_cache(peer)
+    codec = PofSerializer()
+    values = ["original"]
+    expected = codec.serialize(values)
+    try:
+        async with asyncio.timeout(2):
+            read = asyncio.create_task(cache.get("block"))
+            await peer.wrote.wait()
+            write = asyncio.create_task(cache.put("k", values))
+            await asyncio.sleep(0)
+            values[0] = "replaced"
+            async with coherence.request_timeout(0.02):
+                with pytest.raises(TimeoutError):
+                    await cache.remove("no-dispatch")
+            assert len(peer.sent) == 5 and cache.active
+            peer.reply(7, 10, 5, {})
+            peer.reply(7, 10, 6, pof.Binary(codec.serialize("old")))
+            assert await read is None and await write == "old"
+            assert expected in peer.sent[5] and codec.serialize(values) not in peer.sent[5]
+            assert peer.sent[5].endswith(b"\x04\x61\x40")
+            peer.reply(7, 10, 7, pof.Binary(codec.serialize(None)))
+            assert await cache.remove("k") is None
+            assert peer.sent[6].endswith(b"\x02\x61\x40")
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_observed_idle_eof_retires_without_sending_mutation(peer: Peer) -> None:
+    session, cache = await public_cache(peer)
+    peer.reader.feed_eof()
+    with pytest.raises(ConnectionError) as failure:
+        await cache.put("k", "v")
+    assert not isinstance(failure.value, coherence.WriteOutcomeUnknown)
+    assert session.closed and cache.released and len(peer.sent) == 4
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_failure_retires_all_public_handles_and_never_replays(peer: Peer) -> None:
+    session, first = await public_cache(peer)
+    ensure_reply(peer, 5, 8)
+    second: coherence.NamedMap[str, str] = await session.get_map("another")
+    peer.reply(7, 10, 7, pof.Binary(b"invalid"))
+    with pytest.raises(coherence.WriteOutcomeUnknown):
+        await first.put("k", "v")
+    assert first.released and second.released and session.closed
+    assert not session.is_ready() and not session.capabilities.cache_operations
+    with pytest.raises(ConnectionError):
+        await second.get("k")
+    await session.close()
+    assert peer.closed and len(peer.sent) == 7
+
+
+@pytest.mark.asyncio
+async def test_public_cancellation_retains_uncertainty_only_after_dispatch(peer: Peer) -> None:
+    session, cache = await public_cache(peer)
+    peer.draining.clear()
+    async with asyncio.timeout(2):
+        write = asyncio.create_task(cache.put("k", "v"))
+        await peer.wrote.wait()
+        waiting = asyncio.create_task(cache.remove("k"))
+        await asyncio.sleep(0)
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError) as before:
+            await waiting
+        assert before.value.__cause__ is None and cache.active
+        write.cancel()
+        with pytest.raises(asyncio.CancelledError) as after:
+            await write
+        assert isinstance(after.value.__cause__, coherence.WriteOutcomeUnknown)
+        assert session.closed and peer.closed and cache.released and len(peer.sent) == 5
+        await session.close()
+
+
+@pytest.mark.parametrize("version", [0, 1])
+@pytest.mark.asyncio
+async def test_grpc_lookup_preserves_presence_without_near_reads(version: int) -> None:
+    with (
+        patch("coherence.client.grpc.aio.insecure_channel") as connect,
+        patch("coherence.client.watch_channel_state", new_callable=AsyncMock),
+        patch("coherence.client._wait_for_cache", new_callable=AsyncMock),
+    ):
+        connect.return_value.close = AsyncMock()
+        session = coherence.Session(coherence.Options(ser_format="pof"))
+        try:
+            session._handshake._protocol_version = version
+            assert session.transport is coherence.Transport.GRPC
+            assert session.capabilities.grpc_cache_version == version
+            assert session.capabilities.supports("lookup") and session.capabilities.supports("encoded")
+            assert session.capabilities.supports("continuous_aggregation") == bool(version)
+            kind = NamedCacheClientV1 if version else NamedCacheClient
+            cache = object.__new__(kind)
+            with patch.object(cache, "_get_remote", new_callable=AsyncMock) as remote:
+                remote.side_effect = lambda key, missing: missing if key == "absent" else None
+                assert await cache.lookup("absent") == coherence.ReadResult(False, None)
+                assert await cache.lookup("nullable") == coherence.ReadResult(True, None)
+                assert remote.await_count == 2
+        finally:
+            await session.close()

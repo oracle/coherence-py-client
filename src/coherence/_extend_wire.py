@@ -2,7 +2,7 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Message POF for the private, single-version Extend cache proof."""
+"""Message POF for the single-version native Extend cache adapter."""
 
 from __future__ import annotations
 
@@ -56,7 +56,11 @@ def frame(channel: int, kind: int, version: int, *fields: object) -> bytes:
     # Only application values inside Binary carry the external 0x15 marker.
     writer = pof._Writer()
     writer.packed(channel)
-    writer.write_record(kind, version, enumerate(fields), 0)
+    properties = list(enumerate(fields))
+    if version == CACHE and kind in (PUT, REMOVE):
+        # ReturnRequired. Leave Put's expiry (3) absent to use the cache default.
+        properties.append((4 if kind == PUT else 2, pof.Compact(True)))
+    writer.write_record(kind, version, properties, 0)
     size = len(writer.data)
     if size > _MAX_FRAME:
         raise pof.LimitError("Extend frame too large")
@@ -137,8 +141,13 @@ class Response(pof._Reader):
             raise ProtocolError("Invalid NamedCache channel URI")
         return int(match[1])
 
-    def acknowledged(self) -> None:
-        self.expect(pof._NULL)
+    def previous(self) -> PofFrame | None:
+        tag = self.packed()
+        if tag == pof._NULL:
+            return None
+        if tag != pof._BINARY:
+            raise ProtocolError("Expected previous Binary or null")
+        return PofFrame(self.take(self.packed()))
 
     def _binary(self) -> bytes:
         self.expect(pof._BINARY)

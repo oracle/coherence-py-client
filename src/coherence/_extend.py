@@ -2,11 +2,12 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Private native asyncio proof. No public transport selection or automatic recovery."""
+"""Native asyncio cache connection. Serial admission with no automatic recovery."""
 
 from __future__ import annotations
 
 import asyncio
+import math
 from contextlib import asynccontextmanager
 from typing import AsyncIterator, Callable, TypeVar
 
@@ -14,12 +15,22 @@ from . import _extend_wire as wire
 from ._extend_wire import ProtocolError, Response
 from .pof import Binary, Int32, Int64, PofContext, PofFrame
 from .serialization import PofSerializer
+from .write_bundle import WriteOutcomeUnknown
 
 T = TypeVar("T")
 _TIMEOUT = 10.0
 
 
-class UncertainWrite(RuntimeError):
+def _deadline(timeout: float) -> float:
+    from . import _TIMEOUT_CONTEXT_VAR
+
+    seconds = _TIMEOUT_CONTEXT_VAR.get(timeout)
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise TimeoutError("Expected a finite positive Extend request timeout")
+    return asyncio.get_running_loop().time() + min(seconds, _TIMEOUT)
+
+
+class UncertainWrite(WriteOutcomeUnknown):
     """The peer may have applied the change. Never replay it automatically."""
 
 
@@ -30,20 +41,27 @@ class Session:
         self._reader = reader
         self._writer = writer
         self._gate = asyncio.Lock()
-        self._deadline = asyncio.get_running_loop().time() + _TIMEOUT
+        self._deadline = 0.0
+        self._timeout = _TIMEOUT
+        self.on_retire: Callable[[], None] | None = None
         self._sequence = 0
         self._service = 0
         self._caches: dict[str, Cache] = {}
         self._codec = codec
 
     @classmethod
-    async def connect(cls, port: int, context: PofContext | None = None) -> Session:
+    async def connect(
+        cls, port: int, context: PofContext | None = None, *, request_timeout: float = _TIMEOUT
+    ) -> Session:
         if type(port) is not int or not 1 <= port <= 65535:
             raise ValueError("Invalid loopback port")
+        deadline = _deadline(request_timeout)
         codec = PofSerializer(context)
-        async with asyncio.timeout(_TIMEOUT):
+        async with asyncio.timeout_at(deadline):
             reader, writer = await asyncio.open_connection("127.0.0.1", port)
             session = cls(reader, writer, codec)
+            session._timeout = request_timeout
+            session._deadline = deadline
             try:
                 await session._request(
                     0, wire.MESSAGING, wire.OPEN_CONNECTION, Response.connection, *wire.connection_fields()
@@ -72,29 +90,35 @@ class Session:
             self._writer.transport.abort()
 
     @asynccontextmanager
-    async def _admit(self) -> AsyncIterator[None]:
-        deadline = asyncio.get_running_loop().time() + _TIMEOUT
+    async def _admit(self, deadline: float | None = None) -> AsyncIterator[None]:
+        if deadline is None:
+            deadline = _deadline(self._timeout)
         async with asyncio.timeout_at(deadline):
             await self._gate.acquire()
         try:
             # Only the holder may dispatch. Ensure and accept share the budget.
             self._deadline = deadline
-            if self._writer.is_closing():
-                raise ConnectionError("Extend session closed")
+            self._check_open()
             yield
         finally:
             self._gate.release()
 
+    def _check_open(self) -> None:
+        if self._writer.is_closing() or self._reader.at_eof():
+            self._retire()
+            raise ConnectionError("Extend session closed")
+
     def _retire(self) -> None:
         self._caches.clear()
         self._writer.transport.abort()
+        if self.on_retire is not None:
+            self.on_retire()
 
     @asynccontextmanager
     async def _dispatch(self, packet: bytes, *, mutation: bool = False) -> AsyncIterator[None]:
         # Honor pending cancellation before handing any bytes to the stream.
         await asyncio.sleep(0)
-        if self._writer.is_closing():
-            raise ConnectionError("Extend session closed")
+        self._check_open()
         if asyncio.get_running_loop().time() >= self._deadline:
             raise TimeoutError("Extend deadline expired before dispatch")
         try:
@@ -157,29 +181,36 @@ class Cache:
         self._name = name
         self._channel = channel
 
-    @asynccontextmanager
-    async def _access(self, key: object) -> AsyncIterator[Binary]:
+    def _check_active(self) -> None:
+        if self._session._caches.get(self._name) is not self:
+            if self._session._writer.is_closing():
+                raise ConnectionError("Extend session closed")
+            raise RuntimeError("Extend cache released")
+
+    async def _call(self, kind: int, key: object, value: object = None) -> PofFrame | None:
         session = self._session
-        async with session._admit():
-            if session._caches.get(self._name) is not self:
-                raise RuntimeError("Extend cache released")
-            yield Binary(session._codec.serialize_key(key))
+        self._check_active()
+        deadline = _deadline(session._timeout)
+        # Freeze both operands before waiting behind any other cache channel.
+        encoded = Binary(session._codec.serialize_key(key))
+        payload = (Binary(session._codec.serialize(value)),) if kind == wire.PUT else ()
+        async with session._admit(deadline):
+            self._check_active()
+            if kind == wire.GET_ALL:
+                return await session._request(
+                    self._channel, wire.CACHE, kind, lambda r: r.singleton(encoded.value), [encoded]
+                )
+            return await session._request(self._channel, wire.CACHE, kind, Response.previous, encoded, *payload)
 
     async def lookup(self, key: object) -> PofFrame | None:
         """No row returns None. A present null retains its complete POF frame."""
-        async with self._access(key) as encoded:
-            return await self._session._request(
-                self._channel, wire.CACHE, wire.GET_ALL, lambda r: r.singleton(encoded.value), [encoded]
-            )
+        return await self._call(wire.GET_ALL, key)
 
-    async def put(self, key: object, value: object) -> None:
-        async with self._access(key) as encoded:
-            payload = Binary(self._session._codec.serialize(value))
-            await self._session._request(self._channel, wire.CACHE, wire.PUT, Response.acknowledged, encoded, payload)
+    async def put(self, key: object, value: object) -> PofFrame | None:
+        return await self._call(wire.PUT, key, value)
 
-    async def remove(self, key: object) -> None:
-        async with self._access(key) as encoded:
-            await self._session._request(self._channel, wire.CACHE, wire.REMOVE, Response.acknowledged, encoded)
+    async def remove(self, key: object) -> PofFrame | None:
+        return await self._call(wire.REMOVE, key)
 
     async def release(self) -> None:
         session = self._session

@@ -6,7 +6,10 @@
 
 <img src=https://oracle.github.io/coherence/assets/images/logo-red.png width="30%"><img>
 
-The Coherence Python Client allows Python applications to act as cache clients to an Oracle Coherence cluster using gRPC as the network transport.
+The Coherence Python Client connects Python applications to Oracle Coherence using gRPC by default.
+This source tree also has an [experimental native Extend profile](https://github.com/oracle/coherence-py-client/blob/main/docs/sessions.rst#selecting-the-session-transport)
+for basic POF cache operations on a trusted IPv4 loopback proxy. Choose the transport explicitly per session.
+The features and server requirements below describe gRPC.
 
 ## Features
 * Familiar Map-like interface for manipulating cache entries including but not limited to:
