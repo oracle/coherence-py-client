@@ -91,7 +91,7 @@ def test_json_decimal_defaults(factory: Any, alias: str) -> None:
     assert json.loads(JSONSerializer().serialize_control(factory(IDENTITY))[1:])["@class"] == "aggregator." + alias
 
 
-POF_ONLY = {**PRIMITIVES, **DECIMAL_EXTREMA}
+POF_ONLY = DECIMAL_EXTREMA
 
 
 @pytest.mark.parametrize("agent", POF_ONLY.values(), ids=POF_ONLY.keys())

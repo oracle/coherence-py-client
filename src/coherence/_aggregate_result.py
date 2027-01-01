@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import json
+import math
+import re
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Literal
@@ -17,7 +19,7 @@ from .serialization import MAGIC_BYTE, PofSerializer, Serializer, _key_number, _
 
 @dataclass(frozen=True)
 class _Plan:
-    kind: Literal["group", "reduce", "composite"]
+    kind: Literal["group", "reduce", "composite", "long", "double"]
     children: tuple[_Plan | None, ...] = ()
     width: int = 0
 
@@ -59,10 +61,17 @@ def _plan(node: Any, native: bool, depth: int = 0) -> _Plan | None:
         if not isinstance(children, (list, tuple)):
             raise ValueError("Invalid composite aggregate children")
         return _Plan("composite", tuple(_plan(child, native, depth + 1) for child in children))
+    if not native:
+        if name in ("aggregator.LongMin", "aggregator.LongMax", "aggregator.LongSum"):
+            return _Plan("long")
+        if name in ("aggregator.DoubleMin", "aggregator.DoubleMax", "aggregator.DoubleSum", "aggregator.DoubleAverage"):
+            return _Plan("double")
     return None
 
 
-def aggregate_decoder(agent: bytes, codec: Serializer, keys: Iterable[bytes] | None) -> Callable[[bytes], Any] | None:
+def aggregate_decoder(
+    agent: bytes, codec: Serializer, keys: Iterable[bytes] | None, *, empty_numeric: bool = False
+) -> Callable[[bytes], Any] | None:
     """Freeze known contracts from owned request bytes, without application decoding."""
     native = isinstance(codec, PofSerializer)
     if native:
@@ -78,7 +87,11 @@ def aggregate_decoder(agent: bytes, codec: Serializer, keys: Iterable[bytes] | N
     expected = None if keys is None else frozenset(codec._key_identity(k) for k in keys)
     if isinstance(codec, PofSerializer):
         return lambda frame: _pof_result(frame, codec, plan, expected)
-    return lambda frame: _json_result(frame, codec, plan, expected)
+    return lambda frame: (
+        None
+        if empty_numeric and not frame and plan.kind in ("long", "double")
+        else _json_result(frame, codec, plan, expected)
+    )
 
 
 def _label(key: object, width: int) -> tuple[Any, ...]:
@@ -116,6 +129,23 @@ def _json_frame(node: Any, *, key: bool = False) -> bytes:
     return MAGIC_BYTE + json.dumps(node, default=number, allow_nan=not key, ensure_ascii=not key).encode()
 
 
+def _numeric_result(node: Any, kind: str) -> int | float | None:
+    if node is None:
+        return None
+    if kind == "long" and isinstance(node, _Number) and re.fullmatch(r"-?(?:0|[1-9][0-9]*)", node.token):
+        number = int(node.token)
+        if -(1 << 63) <= number < 1 << 63:
+            return number
+    if kind == "double":
+        if isinstance(node, str) and node in ("NaN", "Infinity", "-Infinity"):
+            return float(node)
+        if isinstance(node, _Number):
+            number_float = float(node.token)
+            if math.isfinite(number_float):
+                return number_float
+    raise ValueError("Invalid JSON numeric aggregate result")
+
+
 def _json_result(frame: bytes, codec: Serializer, plan: _Plan, expected: frozenset[bytes] | None) -> Any:
     if not frame.startswith(MAGIC_BYTE):
         raise ValueError("Invalid JSON aggregate result")
@@ -126,6 +156,9 @@ def _json_result(frame: bytes, codec: Serializer, plan: _Plan, expected: frozens
     def validate(node: Any, shape: _Plan | None, depth: int) -> None:
         budget.consume(depth)
         if shape is None:
+            return
+        if shape.kind in ("long", "double"):
+            _numeric_result(node, shape.kind)
             return
         if shape.kind == "composite":
             if not isinstance(node, list) or len(node) != len(shape.children):
@@ -154,6 +187,8 @@ def _json_result(frame: bytes, codec: Serializer, plan: _Plan, expected: frozens
     def visit(node: Any, shape: _Plan | None) -> Any:
         if shape is None:
             return codec.deserialize_result(_json_frame(node))
+        if shape.kind in ("long", "double"):
+            return _numeric_result(node, shape.kind)
         if shape.kind == "composite":
             if not isinstance(node, list) or len(node) != len(shape.children):
                 raise ValueError("Invalid composite aggregate result")

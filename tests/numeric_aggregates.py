@@ -87,10 +87,7 @@ async def numeric_aggregates(session: Session, service: str, historical: bool) -
         for factory in (A.long_sum, A.long_min, A.long_max, A.double_sum, A.double_min, A.double_max, A.double_average)
     ]
     if session.format == "json":
-        for agent in agents:
-            for control in (agent, A.priority(agent), A.group_by(identity, agent), A.count().and_then(agent)):
-                with pytest.raises(TypeError, match="requires a POF session"):
-                    await cache.aggregate(control)
+        # JSON alias support and public result shapes are qualified by json_primitives.
         assert await cache.aggregate(A.count()) == 0
     else:
         for agent in agents:

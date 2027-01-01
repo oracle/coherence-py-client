@@ -53,6 +53,7 @@ from tests.filtered_pages import filtered_pages, has_numbered_pages
 from tests.final_operands import final_operands
 from tests.index_transfer import run_transfers
 from tests.json_keys import check_json_keys
+from tests.json_primitives import json_primitives, numeric_support
 from tests.key_views import key_views
 from tests.listener_delivery import listener_delivery
 from tests.local_view_queries import local_view_queries
@@ -592,6 +593,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
     core = core_path.name
     core_digest = hashlib.sha256(core_path.read_bytes()).hexdigest()
     old_max = historical_double_max(core_path)
+    numeric_aliases, old_minimum = numeric_support(core_path)
     sorted_results = has_sorted_results(deps)
     numbered_pages = has_numbered_pages(deps)
     # The 14.1.2 core has no AI classes or POF registrations.
@@ -714,6 +716,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(aggregate_final(session, service))
                                 runner.run(event_origins(session, observer, service))
                                 runner.run(numeric_aggregates(session, service, old_max))
+                                runner.run(json_primitives(session, service, numeric_aliases, old_minimum))
                                 runner.run(decimal_aggregates(session, service))
                                 runner.run(comparator_extrema(session, service))
                                 runner.run(query_options(session, service, core_digest))

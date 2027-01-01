@@ -549,6 +549,7 @@ class JavaProxyPickler(jsonpickle.Pickler):
             GroupAggregator,
             TopAggregator,
             _PofNumericAggregator,
+            _PrimitiveNumericAggregator,
             _validate_group_label,
         )
         from .comparator import _validate_value_comparator
@@ -571,7 +572,9 @@ class JavaProxyPickler(jsonpickle.Pickler):
             kind = type(obj.host_key)
             if kind not in (str, int, bool, float) and kind not in self._bindings.aliases:
                 raise TypeError("Expected a JSON scalar or registered key for KeyAssociatedFilter")
-        if isinstance(obj, (PofExtractor, PofUpdater, _PofNumericAggregator)):
+        if isinstance(obj, (PofExtractor, PofUpdater)) or (
+            isinstance(obj, _PofNumericAggregator) and not isinstance(obj, _PrimitiveNumericAggregator)
+        ):
             raise TypeError(f"{type(obj).__name__} requires a POF session")
         if isinstance(obj, (ConditionalPutAll, VersionedPutAll, InKeySetFilter)):
             return self._bulk_control(obj)
