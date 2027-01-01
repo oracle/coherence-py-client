@@ -163,3 +163,30 @@ for the monitor held by a subscriber waiting for a service poll in
 `ensureConnected`. This proof makes no recovery guarantee for overlapping
 disconnects. It keeps the usual request deadline and never retries a
 failed operation.
+
+## Cache-backed queues
+
+[Python #580](https://github.com/oracle/coherence-py-client/issues/580)
+uses [stock Java queue processors](QueuePeer.java) with the same layout as
+[Go #461](https://github.com/oracle/coherence-go-client/tree/1d96eb8e78749c8df1118ddd1711e2c9d25c9544/coherence/internal/extend).
+Run the existing proof above. [Python](../../extend_queues.py) checks an
+explicit FIFO or deque declaration per cache. Java provisions the indexes.
+
+* MaybePagedQueueProcessor (792) must return false before QueuePeek (846).
+  The ordinary and populated paged controls must retain their contents.
+* QueueKey (840) uses a signed Long ID and a boxed Integer association
+  derived from the UTF-8 name. Java checks the partition and actual keys.
+  Long.MAX_VALUE selects the head, Long.MIN_VALUE the tail. QueueOffer
+  (845) v2 uses the sign of a random nonzero invocation ID for the end.
+  QueueOfferResult (841) reports the assigned index or rejection.
+  QueuePoll (844) and peek both return QueuePollResult (842).
+* Both clients insert and consume wide Longs and registered records.
+  A binary-unit backing map with a 4096-unit limit rejects an 8192-character
+  offer from each client. Java verifies that only the accepted items remain.
+* Java inspects backing keys for positive, default and never expiry before
+  comparing the next indexed head. An expiry in progress can temporarily
+  make a peek appear empty.
+* Java truncates and reprovisions a destroyed queue. Python also drops a
+  live socket and withholds real offer and poll replies until Java observes
+  their effects. Cancellation leaves the outcome uncertain and the original
+  cache connection usable. The successor must see exactly the remaining data.

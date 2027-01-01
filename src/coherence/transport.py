@@ -86,6 +86,20 @@ def _name(value: str) -> None:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class VerifiedExtendQueue:
+    """Reserve a pre-provisioned Java simple queue by name. Verify expiry separately."""
+
+    name: str
+    deque: bool = False
+    expiry: bool = False
+
+    def __post_init__(self) -> None:
+        _name(self.name)
+        if type(self.deque) is not bool or type(self.expiry) is not bool:
+            raise TypeError("Expected boolean queue options")
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class ExtendOptions:
     """Direct proxy address, or a trusted NameService address when cluster is set."""
 
@@ -96,8 +110,15 @@ class ExtendOptions:
     cluster: str | None = None
     proxy_service: str | None = None
     identity_token: bytes | None = field(default=None, repr=False)
+    verified_queues: tuple[VerifiedExtendQueue, ...] = ()
 
     def __post_init__(self) -> None:
+        if type(self.verified_queues) is not tuple or not all(
+            type(q) is VerifiedExtendQueue for q in self.verified_queues
+        ):
+            raise TypeError("Expected a tuple of VerifiedExtendQueue declarations")
+        if len({q.name for q in self.verified_queues}) != len(self.verified_queues):
+            raise ValueError("Duplicate Extend queue name")
         if type(self.plaintext) is not bool or self.plaintext != (self.tls is None):
             raise ValueError("Choose explicit plaintext or verified Extend TLS")
         if self.tls is not None and not isinstance(self.tls, ExtendTLS):

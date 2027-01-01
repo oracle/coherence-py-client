@@ -1,5 +1,5 @@
 ..
-   Copyright (c) 2026, Oracle and/or its affiliates.
+   Copyright (c) 2026, 2027, Oracle and/or its affiliates.
    Licensed under the Universal Permissive License v 1.0 as shown at
    https://oss.oracle.com/licenses/upl.
 
@@ -11,6 +11,8 @@ Queues and deques
 
 A gRPC v1 session can open a FIFO or paged queue. Both support the same
 non-blocking operations. Choose a distinct name for each queue kind.
+For a Java simple queue or deque on a dedicated POF cache, see
+:ref:`extend-queues`.
 
 .. code-block:: python
 
@@ -101,6 +103,93 @@ handle locally for all its users. ``clear()`` removes the contents and
 stream, acquire a fresh handle by name. A timeout or cancellation while
 offering or polling can leave the remote outcome unknown. Check application
 state before retrying. The client never replays these operations.
+
+.. _extend-queues:
+
+Native Extend queues
+--------------------
+
+A simple Java FIFO or deque uses an indexed cache on NamedCache 10.
+The client invokes the stock queue processors on the partition associated
+with the boxed Integer hash of the UTF-8 cache name. The stored QueueKey
+also carries the signed Long position. Java assigns that position atomically.
+There is no separate Extend QueueService negotiation.
+
+**Deployment contract.** Dedicate one distributed POF cache to each name.
+Provision it in Java with ``SimpleNamedMapQueue`` or ``SimpleNamedMapDeque``
+using the same name for the cache and queue. Ensure all writers agree on
+the kind, element types and POF registrations. Verify the layout and
+processor support on every eligible proxy and storage member. The index
+cannot distinguish a FIFO from a deque or certify expiry support.
+
+Each acquisition of a new handle checks the index with the stock
+``MaybePagedQueueProcessor`` and requires a successful peek. Only an explicit
+false selects the simple layout. A paged index or missing index fails
+acquisition. Ensuring the name can create an empty cache. Python never
+installs an index or converts a cache. Paged queues have separate bucket
+and version state and require a separate interoperability contract.
+Use gRPC for paged queues and queue readiness.
+
+For example, reserve the exact cache names when creating a session.
+This example uses a local proxy. For a remote proxy, use verified TLS
+as described in :doc:`sessions`.
+
+.. code-block:: python
+
+    from coherence import ExtendOptions, Options, Session, Transport, VerifiedExtendQueue
+
+    options = Options(
+        transport=Transport.EXTEND,
+        ser_format="pof",
+        extend=ExtendOptions(
+            port=9099,
+            plaintext=True,
+            verified_queues=(
+                VerifiedExtendQueue(name="orders"),
+                VerifiedExtendQueue(name="priority", deque=True, expiry=True),
+            ),
+        ),
+    )
+    session = await Session.create(options)
+    try:
+        orders = await session.get_queue("orders")
+        if not await orders.offer("shipment"):
+            print("Order rejected")
+        urgent = await session.get_deque("priority")
+        index = await urgent.prepend("review", ttl=30_000)
+        if index is not None:
+            print("Inserted at", index)
+    finally:
+        await session.close()
+
+* The default declaration list is empty. Each reserved name is unavailable
+  through ``get_map`` and ``get_cache`` on this session. Undeclared names,
+  wrong queue kinds, paged queues and ``is_ready()`` raise
+  ``OperationNotSupportedError``. Use the same element serializer on all
+  clients. A poll can remove a value before an application decoder fails.
+* Use ``size()``, ``is_empty()``, ``peek()``, ``poll()``, ``offer()`` and
+  ``append()`` or the deque methods above. A capacity or retry response
+  returns ``False`` for an offer and ``None`` for an insertion index. The
+  client never resubmits the request. Signed indexes include zero and
+  negative values.
+* Zero TTL selects the backing cache default. Verify QueueOffer v2 and
+  expiry behavior separately before enabling ``expiry=True``. Positive
+  whole milliseconds and -1 (never expire) require that setting. On CE
+  26.10 a peek can briefly return ``None`` during head expiry while the
+  index advances to a surviving item. Each call reports one observation.
+* Aliases share a dedicated connection. Release preserves data. Clear
+  removes the contents and an external truncate leaves the handle usable.
+  Destroy targets the backing cache by name and requires a CacheService
+  acknowledgement. Coordinate destruction with other writers. Reprovision
+  the Java index before reacquiring a destroyed queue.
+* Connection loss retires the handle. Reacquire it explicitly. A lost
+  confirmation after an offer, poll, clear or destroy raises
+  ``WriteOutcomeUnknown``. Cancellation after dispatch keeps
+  ``asyncio.CancelledError`` with that uncertainty as its cause. Check
+  authoritative state before taking further action.
+
+The live proof uses stock CE 26.10 on a loopback POF proxy and POF
+storage. Qualify other deployments independently.
 
 Topics and publishers
 ---------------------
@@ -363,7 +452,7 @@ These are independent of the cache connection's readiness and generation.
   subscriber can report an empty assignment. ``get_heads()`` and ``seek()``
   raise ``OperationNotSupportedError`` locally. This profile has no peek,
   tails, manual allocation, subscriber filters, transformers or automatic
-  commit. Queues and deques require gRPC.
+  commit. :ref:`Native Extend queues <extend-queues>` use the cache protocol.
 * Commit the exact element delivered to this subscriber. Loss of a
   channel, a connector disconnect or redelivery invalidates the old
   receipt, even if the same channel and position return. A stale receipt

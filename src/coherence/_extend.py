@@ -204,7 +204,9 @@ class Session:
     async def destroy(self, cache: Cache, deadline: float) -> None:
         async with self._admit(deadline):
             cache._check_active()
-            await self._request(self._service, wire.SERVICE, 2, _destroyed, cache._name)
+            # A peer can close this channel during the pre-dispatch yield.
+            # Never apply a name-based destroy after observing that loss.
+            await self._request(self._service, wire.SERVICE, 2, _destroyed, cache._name, guard=cache._check_active)
             self._detach(cache)
 
     async def close(self) -> None:
@@ -298,6 +300,7 @@ class Session:
         extra: tuple[tuple[int, object], ...] = (),
         proxy_open: bool = False,
         redirected: bool = False,
+        guard: Callable[[], None] | None = None,
     ) -> T:
         self._sequence += 1
         request = self._sequence
@@ -305,7 +308,7 @@ class Session:
         mutation = (version == wire.CACHE and kind in (wire.PUT, wire.REMOVE)) or (
             version == wire.SERVICE and kind == 2
         )
-        async with self._dispatch(packet, mutation=mutation):
+        async with self._dispatch(packet, mutation=mutation, guard=guard):
             response = await self._response()
             if self._writer.is_closing():
                 raise ConnectionError("Extend session closed during request")

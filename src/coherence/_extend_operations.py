@@ -78,6 +78,10 @@ class Key:
     def from_frame(cls, codec: Serializer, key: object, frame: bytes) -> Key:
         associated = key.get_associated_key() if isinstance(key, KeyAssociation) else None
         route = frame if associated is None else codec.serialize_key(associated)
+        return cls.decorated(frame, route)
+
+    @classmethod
+    def decorated(cls, frame: bytes, route: bytes) -> Key:
         # Binary.calculateNaturalPartition(0) uses Coherence's complemented
         # CRC and maps zero to 17. Integer.MIN_VALUE means no decoration.
         partition = (zlib.crc32(route) ^ 0xFFFFFFFF) or 17

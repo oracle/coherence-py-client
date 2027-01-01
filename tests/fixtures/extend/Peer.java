@@ -110,6 +110,7 @@ public final class Peer {
             related.put(new Associated("north", 100L), 71L);
             System.out.println("READY");
             var commands = new BufferedReader(new InputStreamReader(System.in));
+            QueuePeer.exchange(commands);
             String expected = commands.readLine();
             if (!"updated".equals(expected)) {
                 throw new AssertionError("No verification request");

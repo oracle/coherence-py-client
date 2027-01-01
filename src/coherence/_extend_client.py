@@ -18,6 +18,7 @@ from . import _extend_wire, _pof
 from ._aggregate_result import aggregate_decoder
 from ._extend_listeners import ExtendEvents
 from ._extend_notice import EntryEvent
+from ._extend_queues import Queues
 from ._extend_route import Route
 from ._extend_stream import Rows
 from ._extend_topics import Topics
@@ -44,6 +45,7 @@ from .filter import Filter, Filters, _PageFilter
 from .near import _CacheMutation
 from .pof import PofFrame
 from .processor import EntryProcessor, ExtractorProcessor
+from .queue import NamedDeque, NamedQueue
 from .serialization import PofSerializer, Serializer, _FrameSerializer
 from .topic import NamedTopic
 from .transport import _EXTEND, SessionCapabilities, Transport
@@ -87,6 +89,7 @@ class ExtendSession(Session):
         self._pending_bytes = 0
         self._active: asyncio.Task[Any] | None = None
         self._native_topics = Topics(self)
+        self._native_queues = Queues(self, route._options.verified_queues)
         self._lifecycle = False
         self._install(connection)
 
@@ -239,6 +242,8 @@ class ExtendSession(Session):
     async def get_cache(self, name: str, cache_options: CacheOptions | None = None) -> NamedCache[K, V]:
         if type(name) is not str or not name.strip():
             raise ValueError("Expected a cache name")
+        if name in self._native_queues.reserved:
+            raise OperationNotSupportedError("This name is reserved for an Extend queue")
         if cache_options is not None:
             front = cache_options.near_cache_options
             if front is not None and front.mode == "update":
@@ -302,14 +307,18 @@ class ExtendSession(Session):
                     await asyncio.gather(active, return_exceptions=True)
             finally:
                 try:
-                    await self._native_topics.close()
+                    await asyncio.gather(self._native_topics.close(), self._native_queues.close())
                 finally:
                     if connection is not None:
                         await connection.close()
 
-    get_queue = _unavailable
     get_paged_queue = _unavailable
-    get_deque = _unavailable
+
+    async def get_queue(self, name: str) -> NamedQueue[V]:
+        return await self._native_queues.get(name, deque=False)
+
+    async def get_deque(self, name: str) -> NamedDeque[V]:
+        return cast(NamedDeque[V], await self._native_queues.get(name, deque=True))
 
     async def get_topic(self, name: str) -> NamedTopic[V]:
         return await self._native_topics.get(name)

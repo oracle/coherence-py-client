@@ -5,7 +5,6 @@
 """NamedTopic 1 controls and independent session lifetimes."""
 
 import asyncio
-from collections import deque
 from dataclasses import replace
 from typing import Any, Callable
 
@@ -15,7 +14,7 @@ from coherence import CommitStatus, OperationNotSupportedError, Session, TopicPo
 from coherence import _extend_topic_wire as topic
 from coherence import _pof as pof
 from coherence._extend_wire import ProtocolError, Response
-from tests.unit.test_extend import CONNECTED, Peer, extend_options
+from tests.unit.test_extend import CONNECTED, Peer, Script, extend_options
 
 # CE 26.10 message bodies from coherence-go-client #470 topic_test.go.
 PUBLISHED = bytes.fromhex(
@@ -92,24 +91,6 @@ def test_partial_acknowledgement() -> None:
 def test_malformed_result(body: bytes, decode: Callable[[Response], Any]) -> None:
     with pytest.raises(ValueError):
         reply(body, decode)
-
-
-class Script(Peer):
-    def __init__(self) -> None:
-        super().__init__()
-        self.replies: deque[tuple[bytes, ...]] = deque()
-        self.feed(CONNECTED)
-        self.reply(0, 4, 2, pof.Int32(2), kind=12)
-
-    def ensure(self, value: object) -> None:
-        self.reply(2, 1, 3, value)
-        self.reply(0, 4, 4, pof.Int32(7), kind=14)
-
-    def write(self, packet: bytes) -> None:
-        super().write(packet)
-        if len(self.sent) > 4 and self.replies:
-            for frame in self.replies.popleft():
-                self.feed(frame)
 
 
 def response(seq: int, body: bytes, channel: int = 7) -> bytes:

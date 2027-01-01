@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2027, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -61,6 +61,7 @@ from .transport import ExtendTLS as ExtendTLS
 from .transport import KeyAssociation as KeyAssociation
 from .transport import SessionCapabilities as SessionCapabilities
 from .transport import Transport as Transport
+from .transport import VerifiedExtendQueue as VerifiedExtendQueue
 from .util import QueryIterator as QueryIterator
 from .view import CacheView as CacheView
 from .view import KeyView as KeyView

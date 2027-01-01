@@ -26,6 +26,7 @@ from coherence.filter import Filters
 from coherence.pof import PortableField
 from coherence.processor import Processors
 from coherence.serialization import PofSerializer
+from tests.extend_queues import queue_exchange
 from tests.extend_topics import topic_exchange
 
 FIXTURES = Path(__file__).parent / "fixtures" / "extend"
@@ -489,6 +490,7 @@ async def test_java_extend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
             assert peer.stdout and (await peer.stdout.readline()).strip() == b"READY"
             await exchange(proxy)
             await public_exchange(proxy, grpc, monkeypatch)
+            await queue_exchange(proxy, peer, monkeypatch, old_model())
             out, _ = await peer.communicate(b"updated\n")
             assert peer.returncode == 0 and out.strip() == b"VERIFIED"
     finally:

@@ -5,6 +5,7 @@
 """Scripted Extend replies, including recorded bodies from the CE 26.10 proxy."""
 
 import asyncio
+from collections import deque
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -143,6 +144,24 @@ class Peer:
 
     async def wait_closed(self) -> None:
         assert self.closed
+
+
+class Script(Peer):
+    def __init__(self) -> None:
+        super().__init__()
+        self.replies: deque[tuple[bytes, ...]] = deque()
+        self.feed(CONNECTED)
+        self.reply(0, 4, 2, pof.Int32(2), kind=12)
+
+    def ensure(self, value: object) -> None:
+        self.reply(2, 1, 3, value)
+        self.reply(0, 4, 4, pof.Int32(7), kind=14)
+
+    def write(self, packet: bytes) -> None:
+        super().write(packet)
+        if len(self.sent) > 4 and self.replies:
+            for frame in self.replies.popleft():
+                self.feed(frame)
 
 
 @pytest_asyncio.fixture

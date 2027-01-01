@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2027, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -2978,7 +2978,7 @@ class Session:
             )
 
     async def get_queue(self, name: str) -> NamedQueue[V]:
-        """Return a shared FIFO queue on a v1 session."""
+        """Return a shared FIFO queue over gRPC v1 or a verified Extend cache."""
         return await self._queues.get(name, queue_pb.Queue)
 
     async def get_paged_queue(self, name: str) -> NamedQueue[V]:
@@ -2990,7 +2990,7 @@ class Session:
         return await self._topics.get(name)
 
     async def get_deque(self, name: str) -> NamedDeque[V]:
-        """Return a shared double-ended queue on a v1 session."""
+        """Return a shared deque over gRPC v1 or a verified Extend cache."""
         return cast(NamedDeque[V], await self._queues.get(name, queue_pb.Deque))
 
     # noinspection PyProtectedMember
