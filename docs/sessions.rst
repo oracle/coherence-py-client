@@ -1,5 +1,5 @@
 ..
-   Copyright (c) 2022, 2026, Oracle and/or its affiliates.
+   Copyright (c) 2022, 2027, Oracle and/or its affiliates.
    Licensed under the Universal Permissive License v 1.0 as shown at
    https://oss.oracle.com/licenses/upl.
 
@@ -296,8 +296,10 @@ After an ambiguous write, check current state before deciding how to proceed.
 
 Cache-level readiness needs NamedCache 11. Maintained aggregates require
 NamedCache 13 plus registration ownership, recovery and removal semantics.
-This profile negotiates neither. Write-enabled views, bundlers and queues
-remain outside it. :ref:`Native Extend Topics <extend-topics>` use separate
+This profile negotiates neither. Write-enabled views and bundlers remain
+outside it. :ref:`Native Extend queues <extend-queues>` require dedicated,
+explicitly reserved POF caches with Java queue indexes.
+:ref:`Native Extend Topics <extend-topics>` use separate
 connections with their own protocol negotiation and lifetime.
 
 Native Extend subscriptions

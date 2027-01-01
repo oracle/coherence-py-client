@@ -1,8 +1,8 @@
-# Copyright (c) 2026 Oracle and/or its affiliates.
+# Copyright (c) 2026, 2027 Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Non-blocking named queues over Coherence QueueService v1."""
+"""Non-blocking named queues over gRPC QueueService v1 or native Extend."""
 
 from __future__ import annotations
 
@@ -41,9 +41,12 @@ class NamedQueue(Generic[V]):
     def __init__(self, owner: _Queues, stream: Stream, name: str, identifier: int, kind: pb.NamedQueueType):
         self._owner = owner
         self._stream = stream
-        self._name = name
         self._id = identifier
         self._kind = kind
+        self._init_handle(name)
+
+    def _init_handle(self, name: str) -> None:
+        self._name = name
         self._listeners = LifecycleListeners(QueueLifecycleEvent, name)
         self._released = False
         self._destroyed = False
@@ -93,12 +96,15 @@ class NamedQueue(Generic[V]):
         result = await self._stream.call("IsReady", self._id)
         return bool(unpack(result.message, BoolValue()).value)
 
-    async def _offer(self, operation: str, value: V, ttl: int) -> int | None:
+    def _check_offer(self, value: V, ttl: int) -> None:
         self._check()
         if value is None:
             raise ValueError("Queues cannot contain None")
         if type(ttl) is not int or not -1 <= ttl < 1 << 63:
             raise ValueError("Expected a signed 64-bit millisecond TTL of -1 or greater")
+
+    async def _offer(self, operation: str, value: V, ttl: int) -> int | None:
+        self._check_offer(value, ttl)
         if ttl and self._stream.server_version == "14.1.2.0.10":
             from .client import OperationNotSupportedError
 
