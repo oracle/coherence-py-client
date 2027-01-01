@@ -1,5 +1,5 @@
 ..
-   Copyright (c) 2026, Oracle and/or its affiliates.
+   Copyright (c) 2026, 2027, Oracle and/or its affiliates.
    Licensed under the Universal Permissive License v 1.0 as shown at
    https://oss.oracle.com/licenses/upl.
 
@@ -208,6 +208,9 @@ Build 86 contains the latter two fixes. Neither provides rollback.
 
 Remote locks and proxy tasks
 ----------------------------
+
+For guidance on named atomics, permits and coordination between Python
+workers, see :doc:`concurrent`.
 
 The three remote cache clients send per-key lock and unlock requests
 with a Boolean result. The key can be absent. A zero wait tries once, a
