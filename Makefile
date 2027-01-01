@@ -70,7 +70,8 @@ $(info COMPOSE = $(COMPOSE))
 # ----------------------------------------------------------------------------------------------------------------------
 # List of unit tests
 # ----------------------------------------------------------------------------------------------------------------------
-UNIT_TESTS := tests/unit/test_cache_options.py \
+UNIT_TESTS := tests/unit/test_podman_runner.py \
+                tests/unit/test_cache_options.py \
                 tests/unit/test_local_cache.py \
 				tests/unit/test_environment.py \
 				tests/unit/test_serialization.py \
@@ -314,3 +315,17 @@ just-wait: ## sleep for 30 seconds
 remove-app-images: ## Remove docker images
 	@echo "Remove docker images"
 	docker image rmi $(TEST_APPLICATION_IMAGE_1) $(TEST_APPLICATION_IMAGE_2) || true
+
+# Rootless Linux path: Maven packaging and native Podman, no Docker daemon or Jib execution.
+PODMAN_BUILD_DIR ?= $(CURRDIR)/build/podman-image
+PODMAN_RUN_DIR ?= $(CURRDIR)/build/podman-run
+PODMAN_PROFILES ?= jakarta,-javax
+PODMAN_TEST_TARGET ?= test-with-ai
+.PHONY: podman-build podman-test
+podman-build:
+	python -m tests.podman build --version '$(COHERENCE_VERSION)' --base-image '$(COHERENCE_BASE_IMAGE)' \
+		--profiles '$(PODMAN_PROFILES)' --output '$(PODMAN_BUILD_DIR)'
+
+podman-test:
+	python -m tests.podman run --manifest '$(PODMAN_BUILD_DIR)/manifest.json' \
+		--output '$(PODMAN_RUN_DIR)' --target '$(PODMAN_TEST_TARGET)' --discovery
