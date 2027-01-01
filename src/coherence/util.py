@@ -1407,7 +1407,9 @@ class RequestFactoryV1:
                 control_result=True,
                 record_type=mode,
                 aggregate=aggregate_decoder(
-                    aggregator, self._serializer, cache_request.keys.keys.values if keys is not None else selected
+                    cache_request.agent,
+                    self._serializer,
+                    cache_request.keys.keys.values if keys is not None else selected,
                 ),
             ),
         )

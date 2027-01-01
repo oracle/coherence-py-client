@@ -29,7 +29,7 @@ REDUCE = A.reduce(IDENTITY)
 
 
 def decode(codec: Serializer, agent: Any, data: bytes, keys: list[bytes] | None = None) -> Any:
-    decoder = aggregate_decoder(agent, codec, keys)
+    decoder = aggregate_decoder(codec.serialize_control(agent), codec, keys)
     return codec.deserialize_result(data) if decoder is None else decoder(data)
 
 
