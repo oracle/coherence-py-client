@@ -89,7 +89,7 @@ def groups(r: Response) -> frozenset[str]:
 
 
 def _uri(r: Response) -> int:
-    match = re.fullmatch(r"channel:([1-9][0-9]{0,9})#NamedTopicProtocol", _string(r))
+    match = re.fullmatch(r"channel:([1-9]\d{0,9})#NamedTopicProtocol", _string(r), re.ASCII)
     if match is None or int(match[1]) > 0x7FFFFFFF:
         raise ProtocolError("Invalid NamedTopic channel URI")
     return int(match[1])
@@ -191,6 +191,15 @@ def _statuses(r: Response, channel: int, accepted: int) -> tuple[PublishStatus, 
     return tuple(statuses)
 
 
+def _retry_cookie(r: Response) -> None:
+    # Validate the cookie without acting on a request to resubmit.
+    tag = r.packed()
+    if tag == pof._INT64:
+        r.packed(64)
+    elif tag != pof._NULL:
+        raise ProtocolError("Invalid retry cookie")
+
+
 def published(r: Response, channel: int, submitted: int) -> PublishResult:
     r.expect(542, 0, 0)
     if count(r) != channel:
@@ -210,11 +219,7 @@ def published(r: Response, channel: int, submitted: int) -> PublishResult:
         remaining = _integer(r)
         i = r.packed()
     if i == 5:
-        tag = r.packed()
-        if tag == pof._INT64:
-            r.packed(64)  # retry cookie, never resubmit
-        elif tag != pof._NULL:
-            raise ProtocolError("Invalid retry cookie")
+        _retry_cookie(r)
         i = r.packed()
     if i != 6 or len(statuses) != accepted:
         raise ProtocolError("Incomplete publish acknowledgement")

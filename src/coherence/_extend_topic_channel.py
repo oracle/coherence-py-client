@@ -203,12 +203,7 @@ class Profile:
         except asyncio.CancelledError as error:
             if task.done() and not task.cancelled() and task.exception() is None:
                 await task.result().finish()
-            self.owner._require_open(error)
-            caller = asyncio.current_task()
-            if parent is not None and parent.closed and caller is not None and not caller.cancelling():
-                if isinstance(error.__cause__, UncertainWrite):
-                    raise error.__cause__ from None
-                raise ConnectionError("Topic released during acquisition") from error
+            self._check_owner(parent, error)
             raise
         finally:
             del self.pending[task]
@@ -216,6 +211,16 @@ class Profile:
             await channel.finish()
             raise ConnectionError("Session closed during topic acquisition")
         return channel
+
+    def _check_owner(self, parent: Channel | None, error: asyncio.CancelledError) -> None:
+        # Closing a parent cancels our private dial task. A caller cancellation
+        # still takes precedence and keeps any uncertainty as its cause.
+        self.owner._require_open(error)
+        caller = asyncio.current_task()
+        if parent is not None and parent.closed and caller is not None and not caller.cancelling():
+            if isinstance(error.__cause__, UncertainWrite):
+                raise error.__cause__ from None
+            raise ConnectionError("Topic released during acquisition") from error
 
     def cancel_children(self, parent: Channel) -> None:
         for task, channel in self.pending.items():

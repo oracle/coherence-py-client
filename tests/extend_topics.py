@@ -28,7 +28,9 @@ async def from_java(session: Session) -> None:
     assert session.capabilities.extend_named_topic_version == session.capabilities.extend_topic_service_version == 1
     first = await topic.create_subscriber("python")
     (row,) = await first.receive_wait()
-    assert row.channel == 1 and row.value == pof.Int64(9007199254740997) and row.timestamp.tzinfo is not None
+    assert row.channel == 1
+    assert row.value == pof.Int64(9007199254740997)
+    assert row.timestamp.tzinfo is not None
     # Lose the actual TCP connection with one outstanding position.
     channel: Any = first
     channel._conn._writer.get_extra_info("socket").shutdown(socket.SHUT_RDWR)
@@ -42,7 +44,8 @@ async def from_java(session: Session) -> None:
     with pytest.raises(ValueError):
         await retry.commit(row)
     result = await retry.commit(again)
-    assert result.successful and (result.channel, result.position) == (row.channel, row.position)
+    assert result.successful
+    assert (result.channel, result.position) == (row.channel, row.position)
     assert await retry.is_position_committed(1, row.position)
     assert (await retry.get_last_committed())[1] == row.position
     await retry.heartbeat()
@@ -50,7 +53,8 @@ async def from_java(session: Session) -> None:
     fresh = await topic.create_subscriber("python", complete_on_empty=True)
     assert await fresh.receive() is None
     await topic.release()
-    assert fresh.closed and topic.released
+    assert fresh.closed
+    assert topic.released
     print("Verified Java to Python POF Long, socket loss, exact redelivery, commit and empty restart")
 
 
@@ -60,10 +64,12 @@ async def to_java(session: Session) -> None:
     await topic.ensure_subscriber_group("copy")
     assert await topic.get_subscriber_groups() == {"java", "copy"}
     pub = await topic.create_publisher(channel=1)
-    assert pub.channel_count == 3 and pub.max_batch_size > 0
+    assert pub.channel_count == 3
+    assert pub.max_batch_size > 0
     values = (pof.Int64(9007199254740993), pof.Int64(9007199254740995))
     published = await pub.publish_many(values)
-    assert published.successful and published.accepted_count == 2
+    assert published.successful
+    assert published.accepted_count == 2
     await pub.close()
     sub = await topic.create_subscriber("copy")
     received = list(await sub.receive_wait(2))
@@ -74,7 +80,8 @@ async def to_java(session: Session) -> None:
     assert await topic.get_remaining_messages("copy") == 2
     assert (await sub.commit(received[-1])).successful
     await topic.destroy_subscriber_group("copy")
-    assert sub.closed and await topic.get_subscriber_groups() == {"java"}
+    assert sub.closed
+    assert await topic.get_subscriber_groups() == {"java"}
     await topic.release()
     print("Verified ordered Python to Java batch, position match and independent durable groups")
 
@@ -89,11 +96,15 @@ async def lifecycle(first: Session, second: Session) -> None:
     publisher = await temp.create_publisher()
     status = await publisher.publish(pof.Int64(9007199254740999))
     (row,) = await sub.receive_wait()
-    assert row.position == status.statuses[0].position and row.value == pof.Int64(9007199254740999)
+    assert row.position == status.statuses[0].position
+    assert row.value == pof.Int64(9007199254740999)
     assert (await sub.commit(row)).successful
     await temp.destroy()
     await asyncio.wait_for(destroyed.wait(), 5)
-    assert temp.destroyed and remote.destroyed and sub.closed and publisher.closed
+    assert temp.destroyed
+    assert remote.destroyed
+    assert sub.closed
+    assert publisher.closed
     print("Verified anonymous subscriber and cross-session topic destruction")
 
 
@@ -110,7 +121,8 @@ async def reassign(first: Session, second: Session) -> None:
     for ch in sorted(channels):
         status = await publisher.publish(pof.Int64(42 + ch), channel=ch)
         (row,) = await owner.receive_wait()
-        assert row.channel == ch and row.position == status.statuses[0].position
+        assert row.channel == ch
+        assert row.position == status.statuses[0].position
         rows[ch] = row
     replacement = await other.create_subscriber("workers")
     async with asyncio.timeout(10):
@@ -121,7 +133,8 @@ async def reassign(first: Session, second: Session) -> None:
             await asyncio.sleep(0.025)
     for _ in moved:
         (again,) = await replacement.receive_wait()
-        assert again.channel in moved and again == rows[again.channel]
+        assert again.channel in moved
+        assert again == rows[again.channel]
         with pytest.raises(ValueError):
             await owner.commit(rows[again.channel])
         assert (await replacement.commit(again)).successful
@@ -157,13 +170,15 @@ async def interrupted(first: Session, second: Session, monkeypatch: pytest.Monke
         pending = asyncio.create_task(publisher.publish(pof.Int64(71)))
         try:
             await asyncio.wait_for(held.wait(), 5)
-            assert await observer.get_remaining_messages("reader") == 1 and not pending.done()
+            assert await observer.get_remaining_messages("reader") == 1
+            assert not pending.done()
         finally:
             pending.cancel()
             with pytest.raises(asyncio.CancelledError) as error:
                 await pending
         assert isinstance(error.value.__cause__, WriteOutcomeUnknown)
-    assert publisher.closed and observer.active
+    assert publisher.closed
+    assert observer.active
     successor = await topic.create_publisher()
     result = await successor.publish(pof.Int64(72))
     assert result.successful
@@ -172,16 +187,19 @@ async def interrupted(first: Session, second: Session, monkeypatch: pytest.Monke
     assert await observer.get_remaining_messages("reader") == 2
     fresh = await observer.create_subscriber("reader", complete_on_empty=True)
     (row,) = await fresh.receive_wait()
-    assert row.value == pof.Int64(71) and row.channel == 0
+    assert row.value == pof.Int64(71)
+    assert row.channel == 0
     assert (await fresh.commit(row)).successful
     (next_row,) = await fresh.receive_wait()
-    assert next_row.position == result.statuses[0].position and next_row.value == pof.Int64(72)
+    assert next_row.position == result.statuses[0].position
+    assert next_row.value == pof.Int64(72)
     assert (await fresh.commit(next_row)).successful
     assert await observer.get_remaining_messages("reader") == 0
     assert await fresh.receive() is None
     await topic.release()
     await observer.release()
-    assert successor.closed and fresh.closed
+    assert successor.closed
+    assert fresh.closed
     print("Verified applied publish cancellation, uncertainty, retained count and no replay")
 
 

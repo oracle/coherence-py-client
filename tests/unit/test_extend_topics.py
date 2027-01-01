@@ -61,7 +61,9 @@ def test_exact_body(body: bytes, decode: Callable[[Response], Any]) -> None:
 def test_partial_acknowledgement() -> None:
     full = PUBLISHED.replace(b"\x07Success", b"\x09TopicFull")
     status = reply(full, lambda r: topic.published(r, 1, 3))
-    assert status.topic_full and not status.successful and status.accepted_count == 2
+    assert status.topic_full
+    assert not status.successful
+    assert status.accepted_count == 2
     assert [s.position for s in status.statuses] == [POS, TopicPosition(213, 1)]
     assert [x.value for x in reply(RECEIVED, lambda r: topic.received(r, 2))] == [b"\x15A*", b"\x15A+"]
     assert reply(COMMIT, lambda r: topic.committed(r, 0, POS)).status is CommitStatus.COMMITTED
@@ -69,7 +71,8 @@ def test_partial_acknowledgement() -> None:
         b"\x09Committed\x40\x03\x64", b"\x08Rejected" + bytes.fromhex("40030000004e0141014e014202564e00036440")
     )
     result = reply(rejected, lambda r: topic.committed(r, 0, POS))
-    assert result.status is CommitStatus.REJECTED and not result.successful
+    assert result.status is CommitStatus.REJECTED
+    assert not result.successful
 
 
 @pytest.mark.parametrize(
@@ -131,9 +134,12 @@ async def test_unavailable_topic_keeps_cache(monkeypatch: pytest.MonkeyPatch) ->
         before = session.capabilities
         with pytest.raises(OperationNotSupportedError):
             await session.get_topic("missing")
-        assert denied.closed and session.capabilities == before
-        assert b"TopicServiceProtocol" in denied.sent[0] and b"NamedTopicProtocol" in denied.sent[0]
-        assert b"CacheServiceProtocol" not in denied.sent[0] and b"NamedCacheProtocol" not in denied.sent[0]
+        assert denied.closed
+        assert session.capabilities == before
+        assert b"TopicServiceProtocol" in denied.sent[0]
+        assert b"NamedTopicProtocol" in denied.sent[0]
+        assert b"CacheServiceProtocol" not in denied.sent[0]
+        assert b"NamedCacheProtocol" not in denied.sent[0]
         assert b"TopicServiceProxy" in denied.sent[1]
         assert (await session.get_cache("working")).active
     finally:
@@ -170,7 +176,8 @@ async def test_assignment_generation(monkeypatch: pytest.MonkeyPatch, ordinal: i
         peer.replies.append((response(6, OWNED), loss, ASSIGNED))
         with pytest.raises(ValueError):
             await sub.commit(first)
-        assert len(peer.sent) == 6 and not sub.closed
+        assert len(peer.sent) == 6
+        assert not sub.closed
         peer.replies.append((response(7, RECEIVED),))
         again, _ = await sub.receive_many(2)
         assert first == again
@@ -183,7 +190,8 @@ async def test_assignment_generation(monkeypatch: pytest.MonkeyPatch, ordinal: i
         assert not peer.replies
     finally:
         await session.close()
-    assert sub.closed and peer.closed
+    assert sub.closed
+    assert peer.closed
 
 
 @pytest.mark.asyncio
@@ -195,7 +203,8 @@ async def test_commit_race(monkeypatch: pytest.MonkeyPatch) -> None:
         )
         row, _ = await sub.receive_many(2)
         result = await sub.commit(row)
-        assert not result.successful and result.status is CommitStatus.UNOWNED
+        assert not result.successful
+        assert result.status is CommitStatus.UNOWNED
     finally:
         await session.close()
 
@@ -208,7 +217,9 @@ async def test_lost_commit_ack(monkeypatch: pytest.MonkeyPatch) -> None:
         row, _ = await sub.receive_many(2)
         with pytest.raises(WriteOutcomeUnknown):
             await sub.commit(row)
-        assert sub.closed and peer.closed and len(peer.sent) == 7
+        assert sub.closed
+        assert peer.closed
+        assert len(peer.sent) == 7
     finally:
         await session.close()
 
@@ -228,11 +239,13 @@ async def test_cancel_before_and_after_dispatch(monkeypatch: pytest.MonkeyPatch)
         queued.cancel()
         with pytest.raises(asyncio.CancelledError):
             await queued
-        assert len(peer.sent) == 5 and not sub.closed
+        assert len(peer.sent) == 5
+        assert not sub.closed
         pending.cancel()
         with pytest.raises(asyncio.CancelledError):
             await pending
-        assert sub.closed and peer.closed
+        assert sub.closed
+        assert peer.closed
     finally:
         await session.close()
 
@@ -249,7 +262,8 @@ async def test_destroy_requires_service_ack(monkeypatch: pytest.MonkeyPatch) -> 
             (bytes.fromhex("070401006440"), bytes.fromhex("001404004107016440"), response(5, b"\x4a\x01\x40", 2))
         )
         await handle.destroy()
-        assert handle.destroyed and peer.closed
+        assert handle.destroyed
+        assert peer.closed
         assert session.capabilities.extend_topic_service_version is None
     finally:
         await session.close()
@@ -275,7 +289,9 @@ async def test_pending_receive_closed_by_parent(monkeypatch: pytest.MonkeyPatch)
     await session.close()
     with pytest.raises(ConnectionError):
         await request
-    assert sub.closed and peer.closed and len(peer.sent) == 5
+    assert sub.closed
+    assert peer.closed
+    assert len(peer.sent) == 5
 
 
 @pytest.mark.asyncio
@@ -294,11 +310,15 @@ async def test_batch_limits_and_ambiguous_ack(monkeypatch: pytest.MonkeyPatch) -
                 await pub.publish_many(invalid)
         with pytest.raises(ValueError):
             await pub.publish(False, channel=2)
-        assert len(child.sent) == 4 and not pub.closed
+        assert len(child.sent) == 4
+        assert not pub.closed
         child.replies.append((response(5, PUBLISHED),))
         with pytest.raises(WriteOutcomeUnknown):
             await pub.publish(pof.Int32(42))  # response reports two positions
-        assert pub.closed and child.closed and len(child.sent) == 5 and handle.active
+        assert pub.closed
+        assert child.closed
+        assert len(child.sent) == 5
+        assert handle.active
     finally:
         await session.close()
 
@@ -315,6 +335,7 @@ async def test_close_during_child_dial(monkeypatch: pytest.MonkeyPatch) -> None:
         await handle.release()
         with pytest.raises(ConnectionError):
             await opening
-        assert handle.released and child.closed
+        assert handle.released
+        assert child.closed
     finally:
         await session.close()
