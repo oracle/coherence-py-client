@@ -49,9 +49,9 @@ fi
 # Reuse the plaintext AI cluster for the independently packaged vector store.
 # The released client's NumPy dependency provides wheels through Python 3.12.
 if [[ "${GITHUB_ACTIONS:-}" == true && "$COH_VER" =~ ^26\.10(\.|$) ]]; then
-  case "$(python -I -c 'import sys; print(sys.version_info.minor)')" in
-    11|12) tests/scripts/qualify-langchain.sh ;;
-  esac
+  if python -I -c 'import sys; sys.exit(sys.version_info[:2] not in ((3, 11), (3, 12)))'; then
+    tests/scripts/qualify-langchain.sh
+  fi
 fi
 
 # Run tests with SSL

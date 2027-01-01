@@ -113,7 +113,12 @@ LANGCHAIN_COHERENCE_ADDRESS=127.0.0.1:1408 python -I -m pytest -q tests/test_liv
 
 The live suite includes LangChain's standard async vector store tests.
 The standard suite skips its synchronous cases. CI builds the wheel from
-the source distribution and tests the installed package.
+the source distribution and tests the installed package. The minimum Core
+run uses the Linux CI constraints in `requirements.txt`. The second run
+resolves the newest compatible dependencies. Reproduce both from the
+repository root with `tests/scripts/qualify-langchain.sh` and a running
+test service. Set `LANGCHAIN_COHERENCE_ADDRESS` if it is outside
+`127.0.0.1:1408`.
 
 The Coherence Python client maintainers own this integration, its compatibility
 matrix and its independent version in `pyproject.toml`. Report issues in

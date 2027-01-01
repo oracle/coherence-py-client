@@ -76,7 +76,8 @@ async def test_search_and_lifecycle(cache: NamedMap[str, DocumentChunk], options
     # An independent session observes the actual stored values after the owned session closes.
     chunk = await cache.get("e")
     assert isinstance(chunk, DocumentChunk)
-    assert chunk.text == "east" and chunk.metadata == {"topic": "blue", "n": 2}
+    assert chunk.text == "east"
+    assert chunk.metadata == {"topic": "blue", "n": 2}
     assert chunk.vector.array == [1.0, 0.0]
     borrowed = await CoherenceVectorStore.afrom_texts(["west"], model, cache=cache, dimensions=2, ids=["e"])
     assert await borrowed.aget_by_ids(["absent", "e", "e"]) == [Document(id="e", page_content="west")]

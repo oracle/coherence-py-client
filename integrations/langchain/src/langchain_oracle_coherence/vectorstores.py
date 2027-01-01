@@ -44,7 +44,7 @@ def _metadata(data: Mapping[str, Any]) -> dict[str, Any]:
         raise TypeError("Expected a mapping of metadata fields")
     result = dict(data)
     for key, value in result.items():
-        if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z_][a-zA-Z_0-9]*", key):
+        if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z_]\w*", key, re.ASCII):
             raise ValueError("Metadata names must be simple identifiers")
         if type(value) in (str, bool):
             continue

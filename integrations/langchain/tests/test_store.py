@@ -38,7 +38,8 @@ async def test_empty_inputs(model: AsyncMock) -> None:
         await store.adelete("abc")  # type: ignore[arg-type]
     with pytest.raises(ValueError):
         await store.adelete(["ok", ""])
-    assert not cache.mock_calls and not model.mock_calls
+    assert not cache.mock_calls
+    assert not model.mock_calls
 
 
 async def test_upsert_snapshot_and_caller_ownership(model: AsyncMock) -> None:
@@ -58,9 +59,11 @@ async def test_upsert_snapshot_and_caller_ownership(model: AsyncMock) -> None:
     chunks = cache.put_all.await_args.args[0]
     assert list(chunks) == ["override"]
     chunk = chunks["override"]
-    assert chunk.text == "sample" and chunk.vector.array == [0.6, 0.8]
+    assert chunk.text == "sample"
+    assert chunk.vector.array == [0.6, 0.8]
     assert chunk.metadata == {"vector": "user", "page": 1}
-    assert doc.id == "original" and doc.metadata == {"vector": "user", "page": 2}
+    assert doc.id == "original"
+    assert doc.metadata == {"vector": "user", "page": 2}
 
 
 @pytest.mark.parametrize(
@@ -82,7 +85,8 @@ async def test_bad_batch_before_embedding(model: AsyncMock, kwargs: dict[str, An
     store = CoherenceVectorStore(cache, model, dimensions=2)
     with pytest.raises((ValueError, TypeError)):
         await store.aadd_texts(["first", "second"], **kwargs)
-    assert not cache.mock_calls and not model.mock_calls
+    assert not cache.mock_calls
+    assert not model.mock_calls
 
 
 @pytest.mark.parametrize("bad", [[], [0.0, 0.0], [1.0], [float("inf"), 1.0], [1.0, float("nan")]])
@@ -110,6 +114,7 @@ async def test_bad_vectors_fail_before_dispatch(model: AsyncMock, bad: list[floa
         {"filter": {"topic": {"$in": ["red"]}}},
         {"filter": {"topic": None}},
         {"filter": {"name()": "a"}},
+        {"filter": {"café": "a"}},
         {"filter": {"x": float("nan")}},
         {"filters": {"topic": "blue"}},
     ],
@@ -119,7 +124,8 @@ async def test_bad_search_never_widens(model: AsyncMock, kwargs: dict[str, Any])
     store = CoherenceVectorStore(cache, model, dimensions=2)
     with pytest.raises((ValueError, TypeError)):
         await store.asimilarity_search("query", **kwargs)
-    assert not cache.mock_calls and not model.mock_calls
+    assert not cache.mock_calls
+    assert not model.mock_calls
 
 
 async def test_failures_propagate_without_replay(model: AsyncMock) -> None:

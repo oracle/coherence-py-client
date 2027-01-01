@@ -14,10 +14,14 @@ python -I -m venv "$work/build"
 wheels=("$work/dist/"*.whl)
 
 export LANGCHAIN_COHERENCE_ADDRESS=${LANGCHAIN_COHERENCE_ADDRESS:-127.0.0.1:1408}
-for core in 'langchain-core==1.4.7' 'langchain-core<2'; do
+for mode in minimum latest; do
     python -I -m venv --clear "$work/test"
     py="$work/test/bin/python"
-    "$py" -I -m pip install --only-binary=:all: "${wheels[0]}[test]" "$core"
+    requirements=('langchain-core<2')
+    if [[ "$mode" == minimum ]]; then
+        requirements=(-c requirements.txt langchain-core==1.4.7)
+    fi
+    "$py" -I -m pip install --only-binary=:all: "${wheels[0]}[test]" "${requirements[@]}"
     "$py" -I -m pip check
     "$py" -I -c 'from importlib.metadata import version; print("LangChain Core", version("langchain-core"), "Coherence", version("coherence-client"))'
     "$py" -I -m pytest -q -rs
