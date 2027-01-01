@@ -1,7 +1,7 @@
 #!/bin/bash
 
 #
-# Copyright (c) 2022, 2025, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2027, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 #
@@ -44,6 +44,14 @@ else
       COHERENCE_BASE_IMAGE=$BASE_IMAGE \
       PROFILES=$PROFILE_STR \
       make clean test-cluster-shutdown remove-app-images build-test-images test-cluster-startup just-wait test-with-ai
+fi
+
+# Reuse the plaintext AI cluster for the independently packaged vector store.
+# The released client's NumPy dependency provides wheels through Python 3.12.
+if [[ "${GITHUB_ACTIONS:-}" == true && "$COH_VER" =~ ^26\.10(\.|$) ]]; then
+  if python -I -c 'import sys; sys.exit(sys.version_info[:2] not in ((3, 11), (3, 12)))'; then
+    tests/scripts/qualify-langchain.sh
+  fi
 fi
 
 # Run tests with SSL

@@ -70,6 +70,8 @@ sphinx-rtd-theme = { version = "~3.1.1", python = ">=3.13" }
 myst-parser = { version = "~5.2.1", python = ">=3.13" }
 
 [tool.pytest.ini_options]
+# Standalone integration packages have their own installed dependencies and suites.
+testpaths = ["tests"]
 asyncio_default_fixture_loop_scope = "function"
 pythonpath = ["src"]
 filterwarnings = [

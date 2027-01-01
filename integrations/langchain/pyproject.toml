@@ -1,0 +1,39 @@
+# Copyright (c) 2027, Oracle and/or its affiliates.
+# Licensed under the Universal Permissive License v 1.0 as shown at
+# https://oss.oracle.com/licenses/upl.
+
+[build-system]
+requires = ["poetry-core>=2.5,<3"]
+build-backend = "poetry.core.masonry.api"
+
+[project]
+name = "langchain-oracle-coherence"
+version = "0.1.0"
+description = "Async LangChain vector store for Oracle Coherence"
+readme = "README.md"
+license = "UPL-1.0"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "coherence-client==2.0.4",
+    "langchain-core>=1.4.7,<2",
+]
+
+[project.urls]
+Source = "https://github.com/oracle/coherence-py-client/tree/main/integrations/langchain"
+Issues = "https://github.com/oracle/coherence-py-client/issues"
+
+[project.optional-dependencies]
+test = ["langchain-tests==1.2.0", "pytest>=9.0.3,<10", "pytest-asyncio>=1.3,<2"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "module"
+asyncio_default_test_loop_scope = "module"
+testpaths = ["tests"]
+
+[tool.black]
+line-length = 120
+
+[tool.isort]
+profile = "black"
+line_length = 120
