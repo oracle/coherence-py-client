@@ -14,7 +14,7 @@ from copy import copy
 from dataclasses import dataclass, field
 from enum import Enum, unique
 from inspect import isawaitable
-from typing import Awaitable, Callable, Generic, Optional, TypeVar, cast
+from typing import Awaitable, Callable, ClassVar, Generic, Optional, TypeVar, cast
 
 # noinspection PyPackageRequirements
 import grpc
@@ -102,6 +102,22 @@ class SessionLifecycleEvent(Enum):
     """Raised when the session has been closed."""
 
 
+@dataclass(frozen=True, slots=True)
+class _EntryEvent:
+    """Data shared with the listener dispatcher without a gRPC envelope."""
+
+    TRANSFORMED: ClassVar[int] = 2
+    id: int
+    filter_ids: tuple[int, ...]
+    key: bytes
+    new_value: bytes
+    old_value: bytes
+    synthetic: bool
+    transformation_state: int
+    priming: bool
+    expired: bool
+
+
 class MapEvent(Generic[K, V]):
     """An event which indicates that the content of a map has changed:
 
@@ -113,7 +129,7 @@ class MapEvent(Generic[K, V]):
     def __init__(
         self,
         source: coherence.client.NamedMap[K, V],
-        response: MapEventResponse | MapEventMessage,
+        response: MapEventResponse | MapEventMessage | _EntryEvent,
         serializer: Serializer,
     ) -> None:
         """
@@ -130,16 +146,21 @@ class MapEvent(Generic[K, V]):
         self._source: coherence.client.NamedMap[K, V] = source
         self._serializer: Serializer = serializer
         self._key_bytes: bytes = response.key
-        self._new_value_bytes: bytes = response.newValue
-        self._old_value_bytes: bytes = response.oldValue
-        self._expired: bool | None = response.expired if isinstance(response, MapEventMessage) else None
+        if isinstance(response, _EntryEvent):
+            self._new_value_bytes = response.new_value
+            self._old_value_bytes = response.old_value
+            self._transformed = response.transformation_state == response.TRANSFORMED
+        else:
+            self._new_value_bytes = response.newValue
+            self._old_value_bytes = response.oldValue
+            self._transformed = response.transformationState == response.TRANSFORMED
+        self._expired: bool | None = getattr(response, "expired", None)
         self._synthetic: bool = response.synthetic or bool(response.id & 8)
         self._priming: bool = response.priming or bool(response.id & 64)
-        self._transformed = response.transformationState == response.TRANSFORMED
 
     @property
     def expired(self) -> bool | None:
-        """The server's expiry flag on v1, or None on v0 where the field is unavailable."""
+        """The server's expiry flag on Extend or gRPC v1, or None on gRPC v0."""
         return self._expired
 
     @property
@@ -670,7 +691,7 @@ class _MapEventsManager(Generic[K, V], ABC):
             return None
         return self._key_map.get(identity)
 
-    async def _deliver(self, message: MapEventResponse | MapEventMessage) -> None:
+    async def _deliver(self, message: MapEventResponse | MapEventMessage | _EntryEvent) -> None:
         event: MapEvent[K, V] = MapEvent(self._named_map, message, self._serializer)
         if event.priming and self._prime is not None:
             pending_group, _, pending = self._prime
@@ -682,32 +703,35 @@ class _MapEventsManager(Generic[K, V], ABC):
                     raise ConnectionError("Priming callback capacity exceeded")
                 pending.append(event)
                 return
-        groups = [self._filter_id_listener_group_map.get(i) for i in dict.fromkeys(message.filterIds)]
+        ids = message.filter_ids if isinstance(message, _EntryEvent) else message.filterIds
+        groups = [self._filter_id_listener_group_map.get(i) for i in dict.fromkeys(ids)]
         # A transformed payload belongs to the selected filters. Key listeners receive the original event.
-        if self._key_map and message.transformationState != message.TRANSFORMED:
+        if self._key_map and not event._transformed:
             groups.append(self._group_for_event(event))
+        await self._dispatch_event(event, groups)
+
+    async def _dispatch_event(self, event: MapEvent[K, V], groups: list[_ListenerGroup[K, V] | None]) -> None:
         generation = self._generation
         users: list[MapListener[K, V]] = []
         recipients: set[int] = set()
         for group in groups:
-            if group is not None:
-                missing_transform = (
-                    isinstance(group.target, _EncodedEventFilter)
-                    and group.target.transformed
-                    and message.transformationState != message.TRANSFORMED
-                )
-                for listener in tuple(group.listeners):
-                    if isinstance(listener, _KeySetListener):
-                        listener = listener.owner
-                    if id(listener) in recipients:
-                        continue
-                    if isinstance(listener, _InternalListener):
-                        recipients.add(id(listener))
-                        # Views use only the key and re-query even if the event was not transformed.
-                        await listener._emitter.emit_async(event.type.value, event)
-                    elif not missing_transform:
-                        recipients.add(id(listener))
-                        users.append(listener)
+            if group is None:
+                continue
+            missing_transform = (
+                isinstance(group.target, _EncodedEventFilter) and group.target.transformed and not event._transformed
+            )
+            for listener in tuple(group.listeners):
+                if isinstance(listener, _KeySetListener):
+                    listener = listener.owner
+                if id(listener) in recipients:
+                    continue
+                if isinstance(listener, _InternalListener):
+                    recipients.add(id(listener))
+                    # Views use only the key and re-query even if the event was not transformed.
+                    await listener._emitter.emit_async(event.type.value, event)
+                elif not missing_transform:
+                    recipients.add(id(listener))
+                    users.append(listener)
         self._enqueue(event, users, generation)
 
     def _enqueue(self, event: MapEvent[K, V], users: list[MapListener[K, V]], generation: int) -> None:

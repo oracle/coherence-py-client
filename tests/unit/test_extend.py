@@ -470,19 +470,10 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
             with pytest.raises(Unsupported):
                 await getattr(session, operation)("name")
         for operation in (
-            "destroy",
-            "truncate",
-            "near",
             "is_ready",
-            "view",
-            "projected_view",
-            "extracted_view",
             "writable_view",
             "updating_view",
             "proposed_view",
-            "key_view",
-            "add_map_listener",
-            "remove_map_listener",
             "entry_pages",
             "key_pages",
             "value_pages",
@@ -493,20 +484,17 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
         for pager in (cache.entry_pager, cache.key_pager, cache.value_pager):
             with pytest.raises(Unsupported):
                 pager(5)
-        with pytest.raises(Unsupported):
-            await cache.encoded().near()
         for ttl in (-2, 2147483648, False):
             with pytest.raises(ValueError):
                 await cache.put("a", "b", ttl=ttl)
         with pytest.raises(Unsupported):
             _ = cache.cache_service_info
-        with pytest.raises(Unsupported):
-            cache.on(MapLifecycleEvent.DESTROYED, lambda name: None)
         session.on(SessionLifecycleEvent.RECONNECTED, lambda: None)
         assert len(peer.sent) == 4
         assert cache.active
         peer.reply(7, 10, 5, {})
         assert await cache.lookup("missing") == coherence.ReadResult(False, None)
+        cache.on(MapLifecycleEvent.DESTROYED, lambda name: None)
     finally:
         await session.close()
 

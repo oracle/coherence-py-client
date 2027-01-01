@@ -117,7 +117,17 @@ The test stops the second member gracefully, then repeats with another member
 and a planned SIGKILL. Each time, the retained handle recovers on a later call
 using the first member. Java verifies storage and the test checks process exits.
 
-Use only isolated test caches. The profile excludes unsolicited events, remote
-destroy and associated or decorated keys. Richer cache operations and separate
-messaging profiles are tracked under
+## Subscriptions
+
+[Python #578](https://github.com/oracle/coherence-py-client/issues/578)
+uses two sessions to exercise overlapping key and filter subscriptions,
+owner-specific priming, projections, typed and encoded near reads, continuous
+views, truncate and destroy. The two-proxy test also keeps a subscribed handle
+on the departing proxy. Its view must withdraw at disconnect, rebuild on
+the remaining proxy and observe new writes along with the near reader.
+A removed owner must stay removed. The ordinary session still checks recovery
+on a later call. The scripted tests cover malformed and late notifications,
+storage loss, consumer overflow and unacknowledged changes.
+
+Use only isolated test caches. Follow the remaining profiles under
 [epic #573](https://github.com/oracle/coherence-py-client/issues/573).

@@ -26,6 +26,7 @@ from .extractor import (
 )
 from .processor import ExtractorProcessor
 from .serialization import Serializer
+from .transport import Transport
 
 if TYPE_CHECKING:
     from .client import NamedMap
@@ -375,7 +376,10 @@ class RepairQuery(Generic[K, V]):
             if self._processor is not None:
                 if self._serializer.serialize_control(self._processor) != self._processor_bytes:
                     raise ValueError("View extractor encoding changed")
-                if self._cache.session._protocol_version == 0:
+                if (
+                    getattr(self._cache.session, "transport", None) is not Transport.EXTEND
+                    and self._cache.session._protocol_version == 0
+                ):
                     expected = await self._companion_keys(predicate)
                     if loop.time() >= deadline:
                         raise TimeoutError

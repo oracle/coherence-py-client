@@ -236,6 +236,119 @@ async def native_operations(session: coherence.Session, monkeypatch: pytest.Monk
     print(f"Verified Extend association, expiry and 257 partitions, Query {query}, InvokeFilter {counts}")
 
 
+async def front_exchange(first: coherence.Session, second: coherence.Session) -> None:
+    from coherence.event import MapListener
+
+    writer: coherence.NamedCache[str, Any] = await second.get_cache("front")
+    await writer.put("key", "one")
+    await writer.put("nil", None)
+    options = coherence.NearCacheOptions(mode="refresh", high_units=10)
+    cache: coherence.NamedCache[str, Any] = await first.get_cache(
+        "front", coherence.CacheOptions(near_cache_options=options)
+    )
+    async with asyncio.timeout(15):
+        seen: asyncio.Queue[Any] = asyncio.Queue()
+        owner = MapListener[str, Any](priming=True).on_any(seen.put_nowait)
+        selection = Filters.for_keys(Filters.always(), ["key", "nil"])
+        await cache.add_map_listener(owner, selection)
+        values = [await seen.get(), await seen.get()]
+        assert {v.key: v.new for v in values} == {"key": "one", "nil": None}
+        assert all(v.priming for v in values)
+        await cache.remove_map_listener(owner, selection)
+        present = coherence.NearCacheOptions(mode="present", high_units=4)
+        async with await cache.encoded().near(present) as frames:
+            assert await cache.get("key") == "one"
+            assert await cache.get_or_default("nil", "absent") is None
+            assert await frames.get("nil") == pof.PofFrame(b"\x15\x64")
+            assert await frames.get("missing") is None
+            await writer.put("nil", "mapped")
+            while await frames.get("nil") == pof.PofFrame(b"\x15\x64"):
+                await asyncio.sleep(0.01)
+            assert await frames.get("nil") == pof.PofFrame(PofSerializer().serialize("mapped"))
+            await writer.put("key", "new")
+            while await cache.get("key") != "new":
+                await asyncio.sleep(0.01)
+            assert cache.near_cache_stats and cache.near_cache_stats.hits
+            await cache.put_all({"key": "local"})
+            assert await cache.get("key") == "local"
+        assert seen.empty()
+        await cache.release()
+        assert not cache.active
+    print("Verified Extend key-set priming, refresh, present and encoded nulls")
+
+
+async def event_exchange(first: coherence.Session, second: coherence.Session) -> None:
+    from coherence.event import MapLifecycleEvent, MapListener
+
+    reader: coherence.NamedCache[str, Any] = await first.get_cache("events")
+    writer: coherence.NamedCache[str, Any] = await second.get_cache("events")
+    await writer.put("key", "one")
+    seen: asyncio.Queue[Any] = asyncio.Queue()
+    listener = MapListener[str, Any]().on_any(seen.put_nowait)
+    await reader.add_map_listener(listener, "key")
+    await reader.add_map_listener(listener)
+    primes = []
+    async with asyncio.timeout(15):
+        for _ in range(2):
+            queue: asyncio.Queue[Any] = asyncio.Queue()
+            owner = MapListener[str, Any](priming=True).on_any(queue.put_nowait)
+            await reader.add_map_listener(owner, "key")
+            initial = await queue.get()
+            assert initial.new == "one" and initial.priming and initial.synthetic
+            primes.append((owner, queue))
+        await writer.put("key", "two")
+        for events in [seen, *(q for _, q in primes)]:
+            update = await events.get()
+            assert (update.key, update.old, update.new, update.priming) == ("key", "one", "two", False)
+        for owner, queue in primes:
+            await reader.remove_map_listener(owner, "key")
+        await reader.remove_map_listener(listener, "key")
+        await writer.put("other", "three")
+        assert (await seen.get()).key == "other" and all(q.empty() for _, q in primes)
+        await reader.remove_map_listener(listener)
+        await reader.add_map_listener(listener, "expires")
+        await writer.put("expires", "temporary", ttl=300)
+        assert (await seen.get()).new == "temporary"
+        while await writer.contains_key("expires"):
+            await asyncio.sleep(0.05)
+        deleted = await seen.get()
+        assert deleted.expired and deleted.synthetic and deleted.description == "delete"
+        await reader.remove_map_listener(listener, "expires")
+        projected: asyncio.Queue[Any] = asyncio.Queue()
+        projection = await reader.listen_projected(Extractors.identity(), projected.put_nowait)
+        await writer.put("other", "changed")
+        notification = await projected.get()
+        assert notification.old == "three" and notification.new == "changed"
+        await projection.close()
+        await writer.put("nullable", None)
+        async with (
+            await reader.key_view(Filters.always()) as keys,
+            await reader.extracted_view(Filters.always(), Extractors.identity()) as extracted,
+            await reader.projected_view(Filters.always(), str) as local,
+        ):
+            assert set(await keys.snapshot()) == {"key", "other", "nullable"}
+            assert await extracted.contains_key("nullable") and await extracted.get("nullable") is None
+            assert await extracted.get("key") == await local.get("key") == "two"
+        async with await reader.near() as front, await reader.view(Filters.always()) as view:
+            assert await front.get("key") == "two" and await view.get("key") == "two"
+            await writer.put("key", "four")
+            while await front.get("key") != "four" or await view.get("key") != "four":
+                await asyncio.sleep(0.01)
+            truncated = asyncio.Event()
+            reader.on(MapLifecycleEvent.TRUNCATED, lambda name: truncated.set())
+            await writer.truncate()
+            await truncated.wait()
+            await view.wait_ready()
+            assert await view.size() == 0 and await front.get("key") is None
+        destroyed = asyncio.Event()
+        reader.on(MapLifecycleEvent.DESTROYED, lambda name: destroyed.set())
+        await writer.destroy()
+        await destroyed.wait()
+        assert reader.destroyed and writer.destroyed and not reader.active
+        assert seen.empty()
+    print("Extend listener lifecycle verified")
+
+
 async def public_exchange(port: int, grpc: int | None, monkeypatch: pytest.MonkeyPatch) -> None:
     options = coherence.Options(
         transport=coherence.Transport.EXTEND,
@@ -278,7 +391,7 @@ async def public_exchange(port: int, grpc: int | None, monkeypatch: pytest.Monke
         assert await other.remove("scratch") == "last"
         assert await alias.remove("scratch") is None
         with pytest.raises(coherence.OperationNotSupportedError):
-            await alias.destroy()
+            await alias.is_ready()
         assert cache.active
 
         key = Key("shipment", 9000000001)
@@ -292,6 +405,8 @@ async def public_exchange(port: int, grpc: int | None, monkeypatch: pytest.Monke
         fresh: coherence.NamedCache[Any, Any] = await first.get_cache("parcels")
         await cache.release()
         assert fresh is not cache and await fresh.get(key) == changed
+        await event_exchange(first, second)
+        await front_exchange(first, second)
         await operations(first, "operations")
         await native_operations(first, monkeypatch)
         if grpc:
