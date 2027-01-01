@@ -215,7 +215,7 @@ async def test_failed_cache_is_not_reopened_on_reconnect() -> None:
         patch("coherence.client.watch_channel_state", new_callable=AsyncMock),
     ):
         channel.return_value.close = AsyncMock()
-        stub.return_value.subChannel.side_effect = lambda: wire(rejected)
+        stub.return_value.subChannel.side_effect = lambda **kwargs: wire(rejected)
         session = Session(Options(ser_format="pof", scope="missing"))
         session._handshake._protocol_version = 1
         try:

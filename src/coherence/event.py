@@ -534,9 +534,9 @@ class _MapEventsManager(Generic[K, V], ABC):
 
         return _TIMEOUT_CONTEXT_VAR.get(self._session.options.request_timeout_seconds)
 
-    async def _wait_ready(self) -> None:
+    async def _wait_ready(self, *, timeout: float | None = None) -> None:
         if not self._ready.is_set():
-            async with asyncio.timeout(self._timeout()):
+            async with asyncio.timeout(self._timeout() if timeout is None else timeout):
                 while not self._ready.is_set():
                     await self._ready.wait()
         if self._closed:
@@ -1106,7 +1106,7 @@ class _MapEventsManagerV0(_MapEventsManager[K, V]):
                 raise ConnectionError("Listener manager closed")
             if self._event_stream is None:
                 request = self._request_factory.map_event_subscribe()
-                stream = self._client.events()
+                stream = self._client.events(wait_for_ready=self._session._ready_enabled)
                 self._event_stream = stream
                 try:
                     async with asyncio.timeout(self._timeout()):

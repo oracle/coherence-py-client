@@ -12,7 +12,7 @@ import sys
 import textwrap
 import time
 import uuid
-from asyncio import Condition, Task
+from asyncio import Task
 from contextlib import asynccontextmanager
 from inspect import iscoroutinefunction
 from typing import (
@@ -147,7 +147,7 @@ class _Handshake:
 
     async def handshake(self) -> None:
         stub: ProxyServiceStub = ProxyServiceStub(self._channel)
-        stream: StreamStreamMultiCallable = stub.subChannel()
+        stream: StreamStreamMultiCallable = stub.subChannel(wait_for_ready=self._session._ready_enabled)
         try:
             response = await _initialize_subchannel(self._session, stream)
             self._proxy_version = response.init.version
@@ -187,9 +187,24 @@ class _Handshake:
 async def _wait_for_cache(cache: _NearCacheClient[Any, Any]) -> None:
     if not cache.active:
         raise RuntimeError(f"Cache [{cache.name}] has been {'released' if cache.released else 'destroyed'}.")
-    await cache._session._wait_for_ready()
+    session = cache._session
     if isinstance(cache, NamedCacheClientV1):
-        await cache._events_manager._wait_ready()
+        # Channel and subscription recovery share one admission budget.
+        # The request timeout starts separately at dispatch.
+        if session._ready_enabled:
+            async with asyncio.timeout(session._ready_timeout_seconds):
+                await session._wait_for_ready()
+                await cache._events_manager._wait_ready(timeout=session._ready_timeout_seconds)
+        else:
+            await session._wait_for_ready()
+            if not cache._events_manager._ready.is_set():
+                if not session._ready:
+                    raise ConnectionError("Cache is recovering and the connection is not ready")
+                # A healthy channel can still need cache-stream repair. Preserve
+                # its bounded ACK wait, including protection of near-cache fills.
+                await cache._events_manager._wait_ready()
+    else:
+        await session._wait_for_ready()
     if not cache.active or cache._session.closed is True:
         raise RuntimeError("Cache released or session closed during readiness wait")
 
@@ -2689,7 +2704,7 @@ class Session:
         self._session_id: str = str(uuid.uuid4())
         self._ready: bool = False
         self._initialized: bool = False
-        self._ready_condition: Condition = Condition()
+        self._ready_event = asyncio.Event()
         self._caches: dict[str, NamedCache[Any, Any]] = dict()
         self._lock: asyncio.Lock = asyncio.Lock()
         if session_options is not None:
@@ -2710,10 +2725,9 @@ class Session:
             _InterceptorStreamUnary(self),
         ]
 
-        # only add the StreamStream interceptor if ready support is enabled as
-        # when added in the non-ready case, the call will not fail-fast
-        if self._ready_enabled:
-            interceptors.append(_InterceptorStreamStream(self))
+        # Bidirectional streams use explicit read/write ownership. Pass their
+        # readiness option directly; an interceptor introduces an async request
+        # iterator that can outlive a remotely closed stream.
 
         options: Sequence[tuple[str, Any]] = [
             ("grpc.min_reconnect_backoff_ms", 1100),
@@ -2989,21 +3003,24 @@ class Session:
         return self._handshake.proxy_member_id
 
     async def _set_ready(self, ready: bool) -> None:
-        self._ready = ready
-        if self._ready:
-            if not self._ready_condition.locked():
-                await self._ready_condition.acquire()
-            self._ready_condition.notify_all()
-            self._ready_condition.release()
+        self._ready = ready and not self._closed
+        if self._ready or self._closed:
+            self._ready_event.set()
         else:
-            await self._ready_condition.acquire()
+            self._ready_event.clear()
 
     async def _wait_for_ready(self) -> None:
-        if self._ready_enabled and not self.is_ready():
+        if self._closed:
+            raise RuntimeError("Session has been closed.")
+        if self._ready_enabled and not self._ready:
             timeout: float = self._ready_timeout_seconds
             COH_LOG.debug(f"Waiting for session {self.session_id} to become active; timeout=[{timeout} seconds]")
             try:
-                await asyncio.wait_for(self._ready_condition.wait(), timeout)
+                async with asyncio.timeout(timeout):
+                    while not self._ready:
+                        await self._ready_event.wait()
+                        if self._closed:
+                            raise RuntimeError("Session has been closed.")
             except TimeoutError:
                 s = "Deadline [{0} seconds] exceeded " "waiting for session {1} to become active".format(
                     str(timeout), self.session_id
@@ -3018,6 +3035,7 @@ class Session:
             try:
                 if not self._closed:
                     self._closed = True
+                    await self._set_ready(False)
                     self._messaging.close()
                     for client in self._caches.values():
                         if isinstance(client, _NearCacheClient):
@@ -3113,23 +3131,6 @@ class _InterceptorStreamUnary(_BaseInterceptor, grpc.aio.StreamUnaryClientInterc
         return await self._do_intercept(continuation, client_call_details, request)
 
 
-class _InterceptorStreamStream(_BaseInterceptor, grpc.aio.StreamStreamClientInterceptor):
-    """Interceptor for Stream/Stream calls."""
-
-    # noinspection PyArgumentList,PyUnresolvedReferences
-    @no_type_check  # disabling as typing info in gRPC is in protected packages
-    async def intercept_stream_stream(self, continuation, client_call_details, request):
-        new_details = grpc.aio.ClientCallDetails(
-            client_call_details.method,
-            client_call_details.timeout,
-            client_call_details.metadata,
-            client_call_details.credentials,
-            True,
-        )
-
-        return await continuation(new_details, request)
-
-
 async def _wait_for_state_change(session: Session, state: grpc.ChannelConnectivity) -> None:
     channel = session.channel
     if not isinstance(channel, grpc.aio._channel.Channel):
@@ -3172,8 +3173,8 @@ async def watch_channel_state(session: Session) -> None:
                     event = SessionLifecycleEvent.CONNECTED if first_connect else SessionLifecycleEvent.RECONNECTED
                     first_connect = False
                     COH_LOG.info(f"Session [{session.session_id}] {event.name.lower()} to [{session.options.address}].")
-                    await emitter.emit_async(event.value)
                     await session._set_ready(True)
+                    await emitter.emit_async(event.value)
             elif connected:
                 # One deadline per outage, even if gRPC alternates between non-ready states.
                 connected = False
@@ -3182,8 +3183,8 @@ async def watch_channel_state(session: Session) -> None:
                     f"Session [{session.session_id}] disconnected from [{session.options.address}];"
                     f" will attempt reconnect."
                 )
-                await emitter.emit_async(SessionLifecycleEvent.DISCONNECTED.value)
                 await session._set_ready(False)
+                await emitter.emit_async(SessionLifecycleEvent.DISCONNECTED.value)
 
             # Wait on the state we processed. A new state may already have arrived
             # while lifecycle callbacks were running.
@@ -3574,7 +3575,7 @@ class StreamHandler:
                     raise ConnectionError("Cache stream closed")
                 if self._stream is None:
                     generation = self._events_manager._generation
-                    stream = self._proxy_stub.subChannel()
+                    stream = self._proxy_stub.subChannel(wait_for_ready=self._session._ready_enabled)
 
                     try:
                         response = await _initialize_subchannel(self._session, stream)

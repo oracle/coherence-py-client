@@ -150,7 +150,7 @@ class Stream:
         self.protocol = protocol
         self.server_version = ""
         self._owner = owner
-        self._rpc = ProxyServiceStub(self.session.channel).subChannel()
+        self._rpc = ProxyServiceStub(self.session.channel).subChannel(wait_for_ready=self.session._ready_enabled)
         self._init = RequestFactoryV1.init_sub_channel(self.session.scope, self.session.format, protocol)
         self._last_id = self._init.id
         self._ready = asyncio.Event()

@@ -91,7 +91,9 @@ async def _private_cache(cache: NamedCacheClientV1[Any, Any], headers: _Headers)
     # headers to the shared stream or reuse its stream-local cache ID.
     from .client import _initialize_subchannel
 
-    rpc = ProxyServiceStub(cache.session.channel).subChannel(metadata=headers)
+    rpc = ProxyServiceStub(cache.session.channel).subChannel(
+        metadata=headers, wait_for_ready=cache.session._ready_enabled
+    )
     try:
         init = await _initialize_subchannel(cache.session, rpc)
         ensure = pb.NamedCacheRequest(type=pb.EnsureCache, message=pack(pb.EnsureCacheRequest(cache=cache.name)))

@@ -34,6 +34,9 @@ async def front() -> AsyncIterator[Any]:
     session._close_lock = asyncio.Lock()
     session._messaging = Messaging(session)
     session._channel.close = AsyncMock()
+    session._ready_enabled = True
+    session._ready_timeout_seconds = 2
+    session._set_ready = AsyncMock()
     session._wait_for_ready = AsyncMock()
     session.options.request_timeout_seconds = 2
     session._emitter = EventEmitter()

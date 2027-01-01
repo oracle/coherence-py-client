@@ -291,7 +291,9 @@ async def test_isolated_metadata(script: Script) -> None:
                         assert list(unpack(msg.message, CollectionOfBytesValues()).values) == [encode("private")]
                         wire.respond(request.id, complete=Complete())
                         assert not (await task).present and wire.cancelled
-                        stub.return_value.subChannel.assert_called_with(metadata=headers)
+                        stub.return_value.subChannel.assert_called_with(
+                            metadata=headers, wait_for_ready=cache.session._ready_enabled
+                        )
                 assert stub.return_value.subChannel.call_count == 2
         else:
             separate = [asyncio.create_task(b.get("private", metadata=headers)) for _ in range(2)]

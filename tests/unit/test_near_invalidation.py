@@ -30,6 +30,9 @@ def options() -> CacheOptions:
 
 def session() -> Any:
     result = MagicMock(scope="", closed=False, _closed=False, format="json")
+    result._ready_enabled = True
+    result._ready_timeout_seconds = 2
+    result._set_ready = AsyncMock()
     result._wait_for_ready = AsyncMock()
     result.options.request_timeout_seconds = 2
     result._emitter = EventEmitter()

@@ -32,6 +32,8 @@ async def wire(request: pytest.FixtureRequest) -> AsyncIterator[Wire]:
     transport = Wire(version, PofSerializer() if fmt == "pof" else JSONSerializer())
     transport.cache.__class__ = NamedCacheClientV1 if version else NamedCacheClient
     transport.cache._events_manager = transport.manager
+    transport.cache._session._ready_enabled = True
+    transport.cache._session._ready_timeout_seconds = 2
     transport.cache._session._wait_for_ready = AsyncMock()
     try:
         if not version:
@@ -140,7 +142,9 @@ async def test_projection_frozen_through_stream_loss(wire: Wire) -> None:
     if wire.version:
         wire.session.format = wire.serializer.format
         wire.handler._proxy_stub = MagicMock()
-        wire.handler._proxy_stub.subChannel.side_effect = lambda: MagicMock(write=wire.write, read=wire.inbox.get)
+        wire.handler._proxy_stub.subChannel.side_effect = lambda **kwargs: MagicMock(
+            write=wire.write, read=wire.inbox.get
+        )
         wire.cache._ensure_cache = AsyncMock(side_effect=wire.handler._ensure_stream)
 
     wire.manager._disconnect()
