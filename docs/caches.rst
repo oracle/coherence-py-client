@@ -100,6 +100,12 @@ do not reuse a decoded key for a write unless its encoding is reproducible.
 JSON bulk requests
 ~~~~~~~~~~~~~~~~~~
 
+Direct ``put_all`` captures the original entry sequence and value references,
+then serializes all keys before encoding any values. An application value
+encoder cannot remove, append, reorder or redirect those admitted entries by
+editing the caller's dictionary. Values are not deep-copied: applications must
+still avoid modifying the referenced value objects during encoding.
+
 If several Python objects encode the same key, ``get_all`` requests it once.
 Other bulk operations reject duplicate targets before dispatch. This
 includes ``put_all``, explicit key sets for ``invoke_all`` and ``aggregate``,
