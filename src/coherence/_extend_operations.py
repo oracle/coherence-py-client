@@ -130,6 +130,7 @@ class Request(Generic[T]):
     fields: bytes
     decode: Callable[[wire.Response], T]
     targets: tuple[bytes, ...] | None = None
+    query_result: wire.QueryResult | None = None
 
     def __post_init__(self) -> None:
         # Reserve the largest possible channel, header, request ID and terminator.
@@ -276,8 +277,16 @@ class Page:
 class Traversal:
     """Account for every fragment before exposing any row in that fragment."""
 
-    def __init__(self, codec: Serializer, code: int, fields: bytes, allowed: Iterable[bytes] | None):
+    def __init__(
+        self, codec: Serializer, code: int, fields: bytes, allowed: Iterable[bytes] | None, *, keys_only: bool = False
+    ):
         self._code = code
+        self._query_result = None
+        if code == QUERY:
+            self._query_result = wire.QueryResult.KEYS if keys_only else wire.QueryResult.ENTRIES
+            if keys_only:
+                # Repeat the same selection before property 3 on every continuation.
+                fields += ints(2, pof._TRUE)
         self._fields = fields
         self._allowed = tuple(allowed) if allowed is not None else None
         self._keys = _BulkKeys(codec, self._allowed)
@@ -289,13 +298,14 @@ class Traversal:
         fields = self._fields
         if cookie is not None:
             fields += ints(3) + binary(cookie)
-        return Request(self._code, fields, self.read, self._allowed)
+        return Request(self._code, fields, self.read, self._allowed, self._query_result)
 
     def read(self, response: wire.Response) -> Page:
         self._bytes += len(response.data)
         if self._bytes > _MAX_BYTES:
             raise wire.ProtocolError("Extend traversal byte limit exceeded")
-        response.expect(pof._MAP)
+        keys_only = self._query_result is wire.QueryResult.KEYS
+        response.expect(pof._COLLECTION if keys_only else pof._MAP)
         count = response.packed()
         self._rows += count
         if count < 0 or self._rows > _MAX_ROWS or count > (len(response.data) - response.pos) // 4:
@@ -304,7 +314,8 @@ class Traversal:
         for _ in range(count):
             key = canonical(response._binary())
             self._keys.check(key)
-            rows.append((key, result(response)))
+            # A key-only row has no value bytes, distinct from a framed POF null.
+            rows.append((key, b"" if keys_only else result(response)))
         cookie = self._continuation(response) if self._code in (QUERY, INVOKE_FILTER) else None
         return Page(rows, cookie)
 

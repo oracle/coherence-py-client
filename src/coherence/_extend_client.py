@@ -440,13 +440,20 @@ class _ExtendCache(_NearCacheClient[K, V]):
     async def _stream(
         self, traversal: op.Traversal, deadline: float, decode: Callable[[bytes, bytes], T]
     ) -> QueryIterator[T]:
-        first, channel = await self._exchange(traversal.request(), deadline)
+        request = traversal.request()
+        first, channel = await self._exchange(request, deadline)
 
         async def fetch(cookie: bytes) -> op.Page:
             page, _ = await self._exchange(traversal.request(cookie), deadline, channel)
             return page
 
-        return Rows(first, deadline, fetch, decode)
+        def project(key: bytes, value: bytes) -> T:
+            # Buffered query rows can outlive their channel even on the final page.
+            self._check_active()
+            channel._check_active()
+            return decode(key, value)
+
+        return Rows(first, deadline, fetch, project if request.code == op.QUERY else decode)
 
     def _key(self, key: K) -> op.Key:
         return op.Key.freeze(self._owner._codec, key)
@@ -636,7 +643,12 @@ class _ExtendCache(_NearCacheClient[K, V]):
         await self._index(extractor, False, False, None)
 
     async def _query(
-        self, predicate: Filter | None, decode: Callable[[bytes, bytes], T], comparator: Comparator | None = None
+        self,
+        predicate: Filter | None,
+        decode: Callable[[bytes, bytes], T],
+        comparator: Comparator | None = None,
+        *,
+        keys_only: bool = False,
     ) -> QueryIterator[T]:
         deadline = self._start()
         if comparator is not None:
@@ -646,7 +658,7 @@ class _ExtendCache(_NearCacheClient[K, V]):
         allowed = query_keys(codec, frame)
         if allowed == ():
             return _EmptyStream()
-        rows = op.Traversal(codec, op.QUERY, op.ints(1) + op.inline(frame), allowed)
+        rows = op.Traversal(codec, op.QUERY, op.ints(1) + op.inline(frame), allowed, keys_only=keys_only)
         return await self._stream(rows, deadline, decode)
 
     async def entries(
@@ -659,7 +671,7 @@ class _ExtendCache(_NearCacheClient[K, V]):
         return await self.entries(filter)
 
     async def _view_key_frames(self, predicate: Filter) -> QueryIterator[bytes]:
-        return await self._query(predicate, lambda key, _: key)
+        return await self._query(predicate, lambda key, _: key, keys_only=True)
 
     async def _view_extract(self, processor: ExtractorProcessor[E], predicate: Filter) -> QueryIterator[MapEntry[K, E]]:
         deadline = self._start()
@@ -671,7 +683,7 @@ class _ExtendCache(_NearCacheClient[K, V]):
         return await self._stream(rows, deadline, lambda k, v: MapEntry._from_result(codec, k, v, decode=decode))
 
     async def keys(self, filter: Filter | None = None, by_page: bool = False) -> QueryIterator[K]:
-        return await self._query(filter, lambda key, _: self._owner._codec.deserialize_key(key))
+        return await self._query(filter, lambda key, _: self._owner._codec.deserialize_key(key), keys_only=True)
 
     async def values(
         self, filter: Filter | None = None, comparator: Comparator | None = None, by_page: bool = False

@@ -272,7 +272,13 @@ removed for membership and duplicate checks, which use the entire serialized
 application key. Two keys may share a partition and still identify distinct
 entries.
 
-``entries``, ``keys`` and ``values`` validate entry keys before projection.
+``keys`` asks the proxy for a collection of keys. Keys-only views use
+the same request for the initial scan and membership repairs after listener
+acknowledgement. No cache values cross the connection for these queries.
+``entries`` and ``values`` request entries so the client can validate each key
+before projecting a value. Each query checks for duplicate keys across
+responses and rejects keys outside an explicit key selection.
+
 Both settings of ``by_page`` use the proxy's ordinary transfer protocol.
 Filtered ``invoke_all`` may also return multiple responses. The iterator
 fetches the next response on demand, so other calls can use the session

@@ -136,7 +136,11 @@ the final rows, null membership and exact numeric types independently.
 The native test uses an associated key (10004) with the same tenant and
 different long IDs. It checks single, conditional and batch expiry. One
 4 KiB value in each of 257 partitions forces multiple responses for Query
-and InvokeFilter. A second filtered invocation stops after the first
+and InvokeFilter. The keys-only query returns the same 257 keys in under
+16 KiB of reply bodies. A separate cache with one 4 KiB key in each
+partition forces multiple keys-only responses. The listener test checks
+keys-only view membership after an independent write and removal.
+A second filtered invocation stops after the first
 fragment. Java verifies that a strict subset of the updates persisted.
 Scripted tests exercise malformed responses, unrequested keys, reused
 channels, cancellation and traversal limits without sending malformed
