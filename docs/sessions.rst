@@ -364,8 +364,13 @@ gRPC readiness and reconnect
 ----------------------------
 
 ``Options(ready_timeout_seconds=5)`` gives a cache operation up to five seconds
-for admission while the connection is unavailable. CacheService v1 shares this
-budget with restoration of its cache stream and subscription acknowledgements.
+for admission while the connection is unavailable. This includes
+``await cache.is_ready()``, which asks the server about cache readiness after
+admission. A successful ``False`` response can mean the service has no storage
+members. A connection or admission failure raises an exception.
+
+CacheService v1 shares the admission budget between connection readiness,
+cache-stream restoration and subscription acknowledgements.
 The request timeout applies separately after admission. A surrounding
 ``asyncio.timeout`` can bound the whole application operation; bundlers and other
 APIs with a documented overall deadline retain that deadline.

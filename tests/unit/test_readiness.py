@@ -304,3 +304,68 @@ async def test_fail_fast_connected_stream_repair_still_waits_for_ack() -> None:
             pending.cancel()
             await asyncio.gather(pending, return_exceptions=True)
             await cache.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cache_type", [NamedCacheClient, NamedCacheClientV1])
+async def test_is_ready_rejects_release_before_and_during_admission(cache_type: type) -> None:
+    async with disconnected(1) as session:
+        cache = cache_type("readiness", session, session._serializer)
+        with patch.object(cache._request_factory, "is_ready_request", side_effect=AssertionError) as request:
+            pending = asyncio.create_task(cache.is_ready())
+            try:
+                await asyncio.sleep(0)
+                assert not pending.done()
+                await cache.release()
+                await session._set_ready(True)
+                with pytest.raises(RuntimeError, match="released"):
+                    await pending
+                with pytest.raises(RuntimeError, match="released"):
+                    await cache.is_ready()
+                request.assert_not_called()
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+                await cache.release()
+
+
+@pytest.mark.asyncio
+async def test_v1_is_ready_waits_for_repair_before_reporting_storage_readiness() -> None:
+    async with disconnected(1) as session:
+        cache = NamedCacheClientV1("readiness", session, session._serializer)
+        await session._set_ready(True)
+        cache._events_manager._ready.clear()
+        with patch.object(cache._request_factory, "is_ready_request") as request:
+            request.return_value.dispatch = AsyncMock()
+            request.return_value.result.return_value = False
+            cancelled = asyncio.create_task(cache.is_ready())
+            await asyncio.sleep(0)
+            cancelled.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await cancelled
+            pending = asyncio.create_task(cache.is_ready())
+            try:
+                await asyncio.sleep(0)
+                request.assert_not_called()
+                cache._events_manager._ready.set()
+                assert await pending is False
+                request.return_value.dispatch.assert_awaited_once_with(cache._stream_handler)
+            finally:
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+                await cache.release()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout, error", [(0, ConnectionError), (0.02, TimeoutError)])
+async def test_v1_is_ready_does_not_dispatch_when_disconnected(timeout: float, error: type[Exception]) -> None:
+    async with disconnected(timeout) as session:
+        cache = NamedCacheClientV1("readiness", session, session._serializer)
+        cache._events_manager._ready.clear()
+        try:
+            with patch.object(cache._request_factory, "is_ready_request", side_effect=AssertionError) as request:
+                with pytest.raises(error):
+                    await cache.is_ready()
+                request.assert_not_called()
+        finally:
+            await cache.release()

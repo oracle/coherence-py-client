@@ -186,9 +186,25 @@ class _Handshake:
         return self._proxy_member_id
 
 
-async def _wait_for_cache(cache: _NearCacheClient[Any, Any]) -> None:
+def _check_cache_active(cache: _NearCacheClient[Any, Any]) -> None:
     if not cache.active:
         raise RuntimeError(f"Cache [{cache.name}] has been {'released' if cache.released else 'destroyed'}.")
+
+
+async def _wait_for_cache(cache: _NearCacheClient[Any, Any]) -> None:
+    _check_cache_active(cache)
+    try:
+        await _wait_for_connection(cache)
+    except ConnectionError:
+        # Release and destroy also wake pending subscription waits.
+        _check_cache_active(cache)
+        raise
+    _check_cache_active(cache)
+    if cache._session.closed is True:
+        raise RuntimeError("Session closed during readiness wait")
+
+
+async def _wait_for_connection(cache: _NearCacheClient[Any, Any]) -> None:
     session = cache._session
     if isinstance(cache, NamedCacheClientV1):
         # Channel and subscription recovery share one admission budget.
@@ -207,8 +223,6 @@ async def _wait_for_cache(cache: _NearCacheClient[Any, Any]) -> None:
                 await cache._events_manager._wait_ready()
     else:
         await session._wait_for_ready()
-    if not cache.active or cache._session.closed is True:
-        raise RuntimeError("Cache released or session closed during readiness wait")
 
 
 @no_type_check
@@ -2154,6 +2168,7 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
         await dispatcher.dispatch(self._stream_handler)
         return dispatcher.result()
 
+    @_pre_call_cache
     async def is_ready(self) -> bool:
         dispatcher: UnaryDispatcher[bool] = self._request_factory.is_ready_request()
         await dispatcher.dispatch(self._stream_handler)
