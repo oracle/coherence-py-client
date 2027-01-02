@@ -32,7 +32,7 @@ provide. Neither label indicates a new Python method.
      - Outermost query scope. Supply the service partition count for explicit IDs.
    * - Rank values or page results
      - Value comparators, ``top_values_by``, streamed batches and numbered pages
-     - Entry ordering and returned anchors need a server contract.
+     - CacheService 3 adds forward ordered pages on qualified deployments.
    * - Cache a working set
      - Invalidate all or present keys, or refresh resident entries.
      - Listener-free readers require a finite TTL and capacity. Logical invalidation is unavailable.
@@ -102,7 +102,7 @@ encodings for comparison, ranking and compound groups. See :doc:`aggregation`.
 **Navigation.** The `Java cache`_, `C++ cache`_ and `.NET cache`_ can copy
 updated top and bottom anchors and a filter cookie from an Extend response.
 The gRPC unfiltered traversal cookie cannot continue a filtered query.
-Python's :doc:`querying` APIs split one stream into batches or issue a fresh
+Python can split one stream into batches or issue a fresh
 zero-based offset request for each numbered page. Use the latter only
 after verifying `sorted results`_ and `LimitFilter`_ on every route.
 Advance only on success. Inserting 5 before ranks 10, 20, 30 and 40 after
@@ -112,9 +112,10 @@ can move even without a write.
 The `Go paging study`_ found that all 24 entry-comparator requests failed
 on build 86 across both protocols, serializers and stores. The comparator
 slot takes values. Keep entry and key ordering out of that slot. Sorting
-one page locally cannot order a whole result. Anchored navigation needs
-returned state and invalidation rules. Repeatable reads additionally need
-snapshot semantics.
+one page locally cannot order a whole result. On a qualified CacheService 3 route,
+:ref:`ordered-query-pages` provides a separate key, value or entry target
+and an opaque forward continuation on one stream. It does not provide
+reverse traversal, reconnect resume or snapshot semantics.
 
 Near-cache freshness
 --------------------
@@ -243,7 +244,8 @@ tracked in `issue 497`_. The published descriptors list 29 `v0 cache RPCs`_.
 The v1 proxy exposes one bidirectional RPC, ``subChannel``, with cache,
 queue and topic as its `registered protocols`_. The `v1 cache requests`_
 include continuous aggregation at CacheService protocol 2, which also
-requires compatible storage members.
+requires compatible storage members. For the later forward paging
+contract and its three qualified snapshots see :ref:`ordered-query-pages`.
 
 All eight protocol files in ``coherence-grpc-27.01-20261231.011330-90.jar``
 match the `upstream schemas`_ at ``68ea03fc``. The table below describes
@@ -273,8 +275,8 @@ disabled on routes that lack the required behavior.
        returns ``BinaryKeyAndValue`` rows. Neither returns updated
        anchors. Unfiltered pages have a separate cookie. The
        `QueryMap comparator`_ orders values.
-     - Continue forward and backward across tied values using returned
-       state. Check invalid or expired state. Demonstrate key or entry
+     - Verify forward traversal across ties using returned state.
+       Qualify reverse navigation separately. Check invalid or expired state. Demonstrate key or entry
        ordering with keys and values that sort in opposite directions.
    * - Managed triggers
      - Both listener requests carry trigger bytes. Neither defines an

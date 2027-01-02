@@ -96,8 +96,9 @@ of a topic or queue.
      - Single, bulk and conditional calls, POF processors and indexes.
        Bulk and conditional expiry use Java processors.
    * - Queries and aggregation
-     - One-shot aggregates, paging helpers and v1 continuous aggregation
-       on eligible deployments.
+     - One-shot aggregates and paging helpers. On eligible v1 deployments,
+       CacheService 2 supports continuous aggregation and CacheService 3
+       adds :ref:`ordered-query-pages`.
      - One-shot aggregates, bounded transfers and local ordering.
        No numbered pager, resumable cursor or maintained aggregate.
    * - Events and views

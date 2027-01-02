@@ -44,6 +44,7 @@ class NamedCacheRequestType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     Size: _ClassVar[NamedCacheRequestType]
     Truncate: _ClassVar[NamedCacheRequestType]
     ContinuousAggregation: _ClassVar[NamedCacheRequestType]
+    QueryPage: _ClassVar[NamedCacheRequestType]
 
 class ResponseType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -81,6 +82,7 @@ ReplaceMapping: NamedCacheRequestType
 Size: NamedCacheRequestType
 Truncate: NamedCacheRequestType
 ContinuousAggregation: NamedCacheRequestType
+QueryPage: NamedCacheRequestType
 Message: ResponseType
 MapEvent: ResponseType
 Destroyed: ResponseType
@@ -205,6 +207,66 @@ class QueryRequest(_message.Message):
     filter: bytes
     comparator: bytes
     def __init__(self, filter: _Optional[bytes] = ..., comparator: _Optional[bytes] = ...) -> None: ...
+
+class QueryPageRequest(_message.Message):
+    __slots__ = ("open", "continuation", "releaseQueryId")
+    OPEN_FIELD_NUMBER: _ClassVar[int]
+    CONTINUATION_FIELD_NUMBER: _ClassVar[int]
+    RELEASEQUERYID_FIELD_NUMBER: _ClassVar[int]
+    open: QueryPageDefinition
+    continuation: bytes
+    releaseQueryId: bytes
+    def __init__(self, open: _Optional[_Union[QueryPageDefinition, _Mapping]] = ..., continuation: _Optional[bytes] = ..., releaseQueryId: _Optional[bytes] = ...) -> None: ...
+
+class QueryPageDefinition(_message.Message):
+    __slots__ = ("queryId", "filter", "comparator", "target", "descending", "rowLimit", "byteLimit", "timeoutMillis")
+    class OrderingTarget(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        UnknownTarget: _ClassVar[QueryPageDefinition.OrderingTarget]
+        Key: _ClassVar[QueryPageDefinition.OrderingTarget]
+        Value: _ClassVar[QueryPageDefinition.OrderingTarget]
+        Entry: _ClassVar[QueryPageDefinition.OrderingTarget]
+    UnknownTarget: QueryPageDefinition.OrderingTarget
+    Key: QueryPageDefinition.OrderingTarget
+    Value: QueryPageDefinition.OrderingTarget
+    Entry: QueryPageDefinition.OrderingTarget
+    QUERYID_FIELD_NUMBER: _ClassVar[int]
+    FILTER_FIELD_NUMBER: _ClassVar[int]
+    COMPARATOR_FIELD_NUMBER: _ClassVar[int]
+    TARGET_FIELD_NUMBER: _ClassVar[int]
+    DESCENDING_FIELD_NUMBER: _ClassVar[int]
+    ROWLIMIT_FIELD_NUMBER: _ClassVar[int]
+    BYTELIMIT_FIELD_NUMBER: _ClassVar[int]
+    TIMEOUTMILLIS_FIELD_NUMBER: _ClassVar[int]
+    queryId: bytes
+    filter: bytes
+    comparator: bytes
+    target: QueryPageDefinition.OrderingTarget
+    descending: bool
+    rowLimit: int
+    byteLimit: int
+    timeoutMillis: int
+    def __init__(self, queryId: _Optional[bytes] = ..., filter: _Optional[bytes] = ..., comparator: _Optional[bytes] = ..., target: _Optional[_Union[QueryPageDefinition.OrderingTarget, str]] = ..., descending: _Optional[bool] = ..., rowLimit: _Optional[int] = ..., byteLimit: _Optional[int] = ..., timeoutMillis: _Optional[int] = ...) -> None: ...
+
+class QueryPageResponse(_message.Message):
+    __slots__ = ("queryId", "ordinal", "entries", "continuation", "end", "rowLimit", "byteLimit", "expiresAtMillis")
+    QUERYID_FIELD_NUMBER: _ClassVar[int]
+    ORDINAL_FIELD_NUMBER: _ClassVar[int]
+    ENTRIES_FIELD_NUMBER: _ClassVar[int]
+    CONTINUATION_FIELD_NUMBER: _ClassVar[int]
+    END_FIELD_NUMBER: _ClassVar[int]
+    ROWLIMIT_FIELD_NUMBER: _ClassVar[int]
+    BYTELIMIT_FIELD_NUMBER: _ClassVar[int]
+    EXPIRESATMILLIS_FIELD_NUMBER: _ClassVar[int]
+    queryId: bytes
+    ordinal: int
+    entries: _containers.RepeatedCompositeFieldContainer[_common_messages_v1_pb2.BinaryKeyAndValue]
+    continuation: bytes
+    end: bool
+    rowLimit: int
+    byteLimit: int
+    expiresAtMillis: int
+    def __init__(self, queryId: _Optional[bytes] = ..., ordinal: _Optional[int] = ..., entries: _Optional[_Iterable[_Union[_common_messages_v1_pb2.BinaryKeyAndValue, _Mapping]]] = ..., continuation: _Optional[bytes] = ..., end: _Optional[bool] = ..., rowLimit: _Optional[int] = ..., byteLimit: _Optional[int] = ..., expiresAtMillis: _Optional[int] = ...) -> None: ...
 
 class MapListenerRequest(_message.Message):
     __slots__ = ("subscribe", "keyOrFilter", "filterId", "lite", "synchronous", "priming", "trigger")

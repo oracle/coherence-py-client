@@ -502,6 +502,9 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
             assert not session.capabilities.supports(operation)
             with pytest.raises(Unsupported):
                 await getattr(cache, operation)()
+        assert not session.capabilities.supports("ordered_pages")
+        with pytest.raises(Unsupported):
+            cache.ordered_pages(5, target="key")
         for pager in (cache.entry_pager, cache.key_pager, cache.value_pager):
             with pytest.raises(Unsupported):
                 pager(5)
@@ -683,6 +686,7 @@ async def test_grpc_lookup_preserves_presence_without_near_reads(version: int) -
             assert session.capabilities.supports("lookup")
             assert session.capabilities.supports("encoded")
             assert session.capabilities.supports("continuous_aggregation") == bool(version)
+            assert session.capabilities.supports("ordered_pages") == bool(version)
             kind = NamedCacheClientV1 if version else NamedCacheClient
             cache = object.__new__(kind)
             with patch.object(cache, "_get_remote", new_callable=AsyncMock) as remote:
