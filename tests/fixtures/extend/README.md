@@ -16,6 +16,13 @@ also exercises the [public session API](../../../docs/sessions.rst#selecting-the
 through the same native connection code. gRPC remains the default.
 The test uses a direct TCP connection to the Java proxy.
 
+[Python #595](https://github.com/oracle/coherence-py-client/issues/595)
+covers bundled reads, puts and confirmed removals on both cache protocol
+versions. The readiness peers verify stored values after the client exits.
+The CE 26.10 proof also checks associated keys, mapped nulls and typed
+and encoded near readers. It holds a reply after a second session sees
+both writes. Java checks the later write survived reconnection.
+
 ## Reproduce from the repository root
 
 Use the project’s Poetry environment and JDK 21 on PATH. The live test

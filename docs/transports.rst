@@ -102,10 +102,13 @@ of a topic or queue.
      - One-shot aggregates, bounded transfers and local ordering.
        No numbered pager, resumable cursor or maintained aggregate.
    * - Events and views
-     - Listeners, near caches, read-only and guarded writable views,
-       read and write bundlers.
+     - Listeners, near caches, read-only and guarded writable views.
      - Listeners, near caches and read-only views. Recovery can miss
-       events. No writable views or bundlers.
+       events. No writable views.
+   * - :ref:`Bundlers <cache-bundlers>`
+     - Reads and confirmation-only writes. Calls with metadata run alone.
+     - Reads and confirmation-only writes. Nonzero bundled expiry
+       requires NamedCache 11 and the Java expiry processor. No RPC metadata.
    * - Queues
      - QueueService v1 for FIFO, deque and paged queues.
      - Declare each simple FIFO or deque and provision its POF index

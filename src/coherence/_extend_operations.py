@@ -256,9 +256,12 @@ def put_all(codec: Serializer, entries: dict[Any, Any], ttl: int) -> Request[Non
     # Capture targets and original value references before any value writer runs.
     batch = keys(codec, (key for key, _ in pairs))
 
+    return put_frames(batch, (codec.serialize(value) for _, value in pairs), ttl)
+
+
+def put_frames(batch: tuple[Key, ...], values: Iterable[bytes], ttl: int) -> Request[None]:
     def rows() -> Iterable[bytes]:
-        for key, (_, value) in zip(batch, pairs, strict=True):
-            frame = codec.serialize(value)
+        for key, frame in zip(batch, values, strict=True):
             yield (inline(key.frame) + inline(frame)) if ttl else (key.binary + binary(frame))
 
     payload = _sequence(pof._MAP, len(batch), rows())
@@ -266,6 +269,27 @@ def put_all(codec: Serializer, entries: dict[Any, Any], ttl: int) -> Request[Non
         processor = record(493, payload, ints(pof._INT64, ttl))
         return Request(INVOKE_KEYS, selection(batch) + ints(2) + processor, _empty_map, tuple(k.frame for k in batch))
     return Request(PUT_ALL, ints(1) + payload, ack, tuple(k.frame for k in batch))
+
+
+def remove_frames(codec: Serializer, batch: tuple[Key, ...], agent: bytes) -> Request[None]:
+    fields = selection(batch) + ints(2) + inline(agent)
+    frames = tuple(key.frame for key in batch)
+    traversal = Traversal(codec, INVOKE_KEYS, fields, frames)
+
+    def acknowledge(response: wire.Response) -> None:
+        # Traversal checks membership and uniqueness before any results
+        # are consumed. The only valid composite is Object[]{true, null}.
+        rows = traversal.read(response).rows
+        if len(rows) != len(frames):
+            raise wire.ProtocolError("Missing bundled removal confirmations")
+        valid = (
+            ints(pof._ARRAY, 2, pof._TRUE, pof._NULL),
+            ints(pof._ARRAY, 2, pof._BOOLEAN, 1, pof._NULL),
+        )
+        if any(inline(value) not in valid for _, value in rows):
+            raise wire.ProtocolError("Invalid bundled removal confirmation")
+
+    return Request(INVOKE_KEYS, fields, acknowledge, frames)
 
 
 @dataclass(frozen=True, slots=True)

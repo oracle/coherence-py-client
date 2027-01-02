@@ -16,7 +16,7 @@ import pytest
 
 import coherence
 from coherence import _extend_operations as op
-from coherence import pof
+from coherence import _extend_wire, pof
 from coherence._extend import Session
 from coherence.aggregator import Aggregators
 from coherence.extractor import Extractors
@@ -216,6 +216,101 @@ async def native_operations(session: coherence.Session, monkeypatch: pytest.Monk
     print(f"Verified Extend association, expiry and 257 partitions, Query {query}, InvokeFilter {counts}")
 
 
+async def bundle_exchange(first: coherence.Session, second: coherence.Session) -> None:
+    opts = coherence.CacheOptions(default_expiry=1500)
+    data: coherence.NamedCache[Any, Any] = await first.get_cache("bundles", opts)
+    observer: coherence.NamedCache[Any, Any] = await second.get_cache("bundles")
+    assert first.capabilities.supports("read_bundler") and first.capabilities.supports("write_bundler")
+    left, right = Associated("same", 100), Associated("same", 200)
+    wide = pof.Int64(9007199254740993)
+    async with data.write_bundler(max_size=4, delay_millis=5) as writer:
+        await asyncio.gather(writer.put(left, wide, 0), writer.put(right, None, 0))
+        await asyncio.gather(writer.put("expires", "temporary"), writer.put("scratch", "temporary"))
+        await asyncio.gather(writer.put("order", "first", -1), writer.put("order", "last", -1))
+        assert await observer.get("scratch") == "temporary"
+        assert await observer.get("expires") == "temporary"
+        await asyncio.gather(writer.remove("missing"), writer.remove("scratch"))
+        assert not await observer.contains_key("scratch")
+
+    async with data.read_bundler(max_size=4, delay_millis=1000) as reader:
+        values = await asyncio.gather(*(reader.get(k) for k in (left, right, left, "missing")))
+        assert values == [
+            coherence.ReadResult(True, wide),
+            coherence.ReadResult(True, None),
+            coherence.ReadResult(True, wide),
+            coherence.ReadResult(False, None),
+        ]
+    async with data.encoded().read_bundler(max_size=2, delay_millis=1000) as raw:
+        mapped, absent = await asyncio.gather(raw.get(right), raw.get("scratch"))
+        assert mapped.present and mapped.value == pof.PofFrame(bytes.fromhex("1564"))
+        assert not absent.present
+    async with data.encoded().write_bundler(max_size=1, delay_millis=1) as encoded:
+        assert mapped.value is not None
+        await encoded.put("copy", mapped.value, 0)
+    async with asyncio.timeout(10):
+        while await observer.contains_key("expires"):
+            await asyncio.sleep(0.05)
+    assert await observer.lookup("copy") == coherence.ReadResult(True, None)
+    assert await observer.get("order") == "last"
+    await data.release()
+    print("Verified Extend bundles, association, typed and encoded null, expiry, ordering and removal")
+
+
+async def held_bundle(first: coherence.Session, second: coherence.Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    data: coherence.NamedCache[str, str] = await first.get_cache("held-bundle")
+    observer: coherence.NamedCache[str, str] = await second.get_cache("held-bundle")
+    await observer.put_all({"one": "before", "two": "before", "other": "untouched"})
+    options = coherence.NearCacheOptions(mode="none", ttl=60000, high_units=5)
+    connection: Session = getattr(first, "_connection")
+    response = connection._response
+    held = asyncio.Event()
+
+    async def barrier() -> _extend_wire.Response:
+        reply = await response()
+        held.set()
+        await asyncio.Event().wait()
+        return reply
+
+    async with (
+        asyncio.timeout(15),
+        await data.near(options) as typed,
+        await data.encoded().near(options) as encoded,
+        data.write_bundler(max_size=2, delay_millis=1000) as writer,
+    ):
+        for key in ("one", "two", "other"):
+            assert await typed.get(key) == await observer.get(key)
+            assert await encoded.get(key) == await observer.encoded().get(key)
+        assert typed.stats.size == encoded.stats.size == 3
+        # Keep a stale listener-free value in both fronts. A bundled read
+        # must go to storage and leave both local readers alone.
+        await observer.put("one", "new")
+        async with data.read_bundler(max_size=1, delay_millis=1) as reader:
+            assert await reader.get("one") == coherence.ReadResult(True, "new")
+        assert await typed.get("one") == "before"
+        with monkeypatch.context() as patch:
+            patch.setattr(connection, "_response", barrier)
+            first_write = asyncio.create_task(writer.put("one", "applied"))
+            sibling = asyncio.create_task(writer.put("two", "applied"))
+            await held.wait()
+            assert typed.stats.size == encoded.stats.size == 1
+            assert await observer.get("one") == await observer.get("two") == "applied"
+            first_write.cancel()
+            with pytest.raises(asyncio.CancelledError) as cancelled:
+                await first_write
+            assert isinstance(cancelled.value.__cause__, coherence.WriteOutcomeUnknown)
+            assert not sibling.done()
+            await writer.close()
+            with pytest.raises(coherence.WriteOutcomeUnknown):
+                await sibling
+        assert not first.is_ready()
+        await observer.put("one", "later")
+        assert await data.get("one") == "later"
+        assert await typed.get("one") == "later"
+        assert await encoded.get("one") == await observer.encoded().get("one")
+    await data.release()
+    print("Verified applied Extend bundle cancellation, exact near fences, lost confirmation and no replay")
+
+
 async def front_exchange(first: coherence.Session, second: coherence.Session) -> None:
     from coherence.event import MapListener
 
@@ -392,6 +487,8 @@ async def public_exchange(port: int, grpc: int | None, monkeypatch: pytest.Monke
         assert fresh is not cache and await fresh.get(key) == changed
         await event_exchange(first, second)
         await front_exchange(first, second)
+        await bundle_exchange(first, second)
+        await held_bundle(first, second, monkeypatch)
         await operations(first, "operations")
         await native_operations(first, monkeypatch)
         await topic_exchange(first, second, monkeypatch)
@@ -458,7 +555,30 @@ async def test_java_readiness(tmp_path: Path, variable: str, version: int, diges
                     assert await handle.is_ready() is (handle is cache)
             assert await cache.get("key") == pof.Int32(42)
             assert await cache.put("key", pof.Int32(43)) == pof.Int32(42)
+            async with cache.write_bundler(max_size=2, delay_millis=5) as writer:
+                await asyncio.gather(writer.put("one", pof.Int32(1)), writer.put("two", pof.Int32(2)))
+                async with cache.read_bundler(max_size=3, delay_millis=5) as reader:
+                    results = await asyncio.gather(reader.get("one"), reader.get("two"), reader.get("absent"))
+                    assert results == [
+                        coherence.ReadResult(True, pof.Int32(1)),
+                        coherence.ReadResult(True, pof.Int32(2)),
+                        coherence.ReadResult(False, None),
+                    ]
+                await asyncio.gather(writer.remove("two"), writer.remove("absent"))
+                assert not await cache.contains_key("two")
+                if version == 10:
+                    with pytest.raises(coherence.OperationNotSupportedError, match="PutAllWithExpiry"):
+                        await writer.put("unsupported", pof.Int32(3), ttl=-1)
+                    await writer.put("one", pof.Int32(1), ttl=0)
+                else:
+                    await writer.put("one", pof.Int32(1), ttl=-1)
+                    await writer.put("temp", pof.Int32(3), ttl=1000)
+                    assert await cache.contains_key("temp")
+                    async with asyncio.timeout(10):
+                        while await cache.contains_key("temp"):
+                            await asyncio.sleep(0.05)
             assert session.capabilities == caps
+            print(f"Verified bundled GetAll, PutAll and confirmed removals on NamedCache {version}")
             await cache.release()
             with pytest.raises(RuntimeError, match="released"):
                 await cache.is_ready()

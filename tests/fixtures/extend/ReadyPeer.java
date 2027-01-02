@@ -28,7 +28,8 @@ public final class ReadyPeer {
             cache.put("key", 42);
             System.out.println("READY");
             if (!"verify".equals(new BufferedReader(new InputStreamReader(System.in)).readLine())
-                    || !Integer.valueOf(43).equals(cache.get("key"))) {
+                    || !Integer.valueOf(43).equals(cache.get("key"))
+                    || !Integer.valueOf(1).equals(cache.get("one")) || cache.size() != 2) {
                 throw new AssertionError("missing client write");
             }
             System.out.println("VERIFIED");

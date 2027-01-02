@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Oracle and/or its affiliates.
+# Copyright (c) 2026, 2027 Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -13,6 +13,7 @@ from contextvars import Context
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, Sequence, TypeVar
 
+from . import _extend_operations as op
 from . import cache_service_messages_v1_pb2 as pb
 from ._cache_rpc import unary
 from ._messaging import pack, timeout
@@ -36,7 +37,7 @@ class WriteOutcomeUnknown(ConnectionError):
     """A dispatched batch may have changed storage. Reconcile before writing again."""
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(eq=False, slots=True)
 class _Write:
     key: bytes
     identity: bytes
@@ -46,6 +47,8 @@ class _Write:
     deadline: float
     admitted: float
     result: asyncio.Future[None]
+    target: op.Key | None
+    dispatched: bool = False
 
     @property
     def remove(self) -> bool:
@@ -61,8 +64,11 @@ class WriteBundler(Generic[K, V]):
     """
 
     def __init__(self, cache: _NearCacheClient[K, Any], serializer: Serializer, max_size: int, delay_millis: int):
+        from ._extend_client import _ExtendCache
+
         self._size, self._delay = _limits(max_size, delay_millis)
         self._cache = cache
+        self._native = cache if isinstance(cache, _ExtendCache) else None
         self._serializer = serializer
         self._capacity = asyncio.Semaphore(max_size)
         self._queue: deque[_Write] = deque()
@@ -130,7 +136,10 @@ class WriteBundler(Generic[K, V]):
             raise TimeoutError()
         # Snapshot before waiting. Use the same loss checks as an explicit
         # bulk write and never key a Python dict by the original objects.
+        if self._native is not None and metadata is not None:
+            raise ValueError("Extend does not accept gRPC metadata")
         (frame,) = self._serializer.serialize_keys((key,))
+        target = op.Key.from_frame(self._serializer, key, frame) if self._native is not None else None
         identity = self._serializer._key_identity(frame)
         data = None if remove else self._serializer.serialize(value)
         headers = None if metadata is None else tuple((k, v) for k, v in metadata)
@@ -139,13 +148,17 @@ class WriteBundler(Generic[K, V]):
             now = loop.time()
             if now >= deadline:
                 raise TimeoutError()
-            slot = _Write(frame, identity, data, expiry, headers, deadline, now, loop.create_future())
+            slot = _Write(frame, identity, data, expiry, headers, deadline, now, loop.create_future(), target)
             self._queue.append(slot)
             self._wake.set()
             if self._worker is None or self._worker.done():
                 self._worker = asyncio.create_task(self._run(), context=Context())
             try:
                 await slot.result
+            except asyncio.CancelledError as exc:
+                if slot.dispatched:
+                    raise exc from WriteOutcomeUnknown("Cancelled after Extend batch dispatch")
+                raise
             finally:
                 # A cancelled caller releases its capacity immediately. Never
                 # retain its queued frame while a prior RPC is outstanding.
@@ -220,7 +233,7 @@ class WriteBundler(Generic[K, V]):
                 item.result.set_exception(error)
 
     async def _run(self) -> None:
-        from .client import NamedCacheClientV1, _wait_for_cache, request_timeout
+        from .client import request_timeout
 
         try:
             while self._queue and not self.closed:
@@ -235,14 +248,7 @@ class WriteBundler(Generic[K, V]):
                         request_timeout(end - asyncio.get_running_loop().time()),
                     ):
                         self._budget = budget
-                        await _wait_for_cache(self._cache)
-                        self._check()
-                        headers = active[0].headers
-                        if headers is not None and isinstance(self._cache, NamedCacheClientV1):
-                            async with _private_cache(self._cache, headers) as private:
-                                await self._send(private)
-                        else:
-                            await self._send()
+                        await self._dispatch(end, active[0].headers)
                     for item in self._live():
                         item.result.set_result(None)
                 except asyncio.CancelledError as exc:
@@ -264,8 +270,62 @@ class WriteBundler(Generic[K, V]):
             self._current.clear()
             self._worker = None
 
+    async def _dispatch(self, end: float, headers: _Headers | None) -> None:
+        from .client import NamedCacheClientV1, _wait_for_cache
+
+        if self._native is not None:
+            await self._native._bundle(
+                end, self._live, self._native_request, validate=self._validate_native, mark_sent=self._claim
+            )
+            return
+        await _wait_for_cache(self._cache)
+        self._check()
+        if headers is not None and isinstance(self._cache, NamedCacheClientV1):
+            async with _private_cache(self._cache, headers) as private:
+                await self._send(private)
+        else:
+            await self._send()
+
+    def _validate_native(self, version: int) -> None:
+        from .client import OperationNotSupportedError
+
+        self._check()
+        first = self._current[0]
+        # Check the actual connection after any rebind. The v10 profile
+        # does not include PutAllWithExpiry (POF type 493).
+        if first.expiry and version < 11:
+            raise OperationNotSupportedError("Bundled expiry requires NamedCache 11 and PutAllWithExpiry")
+        self._check_listener(first)
+
+    def _claim(self) -> None:
+        # A cancelled waiter can resume after the worker has advanced to
+        # its next batch. Keep the dispatch decision with each caller.
+        for item in self._current:
+            if not item.result.done():
+                item.dispatched = True
+        self._sent = True
+
+    def _native_request(self, batch: list[_Write]) -> op.Request[None]:
+        keys = tuple(item.target for item in batch if item.target is not None)
+        assert len(keys) == len(batch)
+        first = batch[0]
+        if not first.remove:
+            return op.put_frames(keys, (w.value for w in batch if w.value is not None), first.expiry)
+
+        return op.remove_frames(self._cache._serializer, keys, self._removal_agent())
+
+    def _check_listener(self, first: _Write) -> None:
+        from .client import OperationNotSupportedError
+
+        if (
+            not first.remove
+            and isinstance(self._serializer, _FrameSerializer)
+            and self._cache._events_manager._has_full_listener()
+        ):
+            raise OperationNotSupportedError("Use a separate handle without full listeners for encoded POF writes")
+
     async def _send(self, private: _Private | None = None) -> None:
-        from .client import NamedCacheClientV1, OperationNotSupportedError
+        from .client import NamedCacheClientV1
 
         self._check()
         batch = self._live()
@@ -280,12 +340,7 @@ class WriteBundler(Generic[K, V]):
         pending = {w.identity for w in batch}
         if len(pending) != len(batch):
             raise ValueError("Duplicate bundled key")
-        if (
-            not first.remove
-            and isinstance(self._serializer, _FrameSerializer)
-            and self._cache._events_manager._has_full_listener()
-        ):
-            raise OperationNotSupportedError("Use a separate handle without full listeners for encoded POF writes")
+        self._check_listener(first)
 
         # Fence the original immutable wire identities in every front.
         with _CacheMutation(self._cache, None, identities=tuple(pending)):
@@ -325,14 +380,17 @@ class WriteBundler(Generic[K, V]):
             self._sent = True
             await dispatcher.dispatch(cache._stream_handler)
 
+    def _removal_agent(self) -> bytes:
+        # ConditionalRemove alone can omit successes. Nop supplies an
+        # explicit result even when the target was already absent.
+        processor = Processors.nop().and_then(Processors.conditional_remove(Filters.always()))
+        return self._cache._serializer.serialize_control(processor)
+
     async def _remove_all(self, batch: list[_Write], private: _Private | None, pending: set[bytes]) -> None:
         from .client import NamedCacheClient, NamedCacheClientV1
 
         cache = self._cache
-        # ConditionalRemove alone can omit successes. Nop supplies an
-        # explicit result even when the target was already absent.
-        processor = Processors.nop().and_then(Processors.conditional_remove(Filters.always()))
-        agent = cache._serializer.serialize_control(processor)
+        agent = self._removal_agent()
         keys = [w.key for w in batch]
 
         def confirm(key: bytes, value: bytes) -> None:

@@ -258,6 +258,10 @@ Both negotiated NamedCache versions support these operations.
   ``put_all`` takes its own TTL and defaults to zero. A single put uses the
   request expiry field. Conditional and bulk expiry use stock entry processors.
   The gRPC v1 expiry qualifications remain specific to gRPC.
+* Use :ref:`read and write bundlers <cache-bundlers>` to combine concurrent
+  calls. Both typed and encoded handles support them. Bundled puts inherit
+  the handle default. Nonzero bundled expiry requires NamedCache 11 and
+  the Java bulk expiry processor.
 * Use POF filters, ``invoke``, ``invoke_all``, one-shot ``aggregate``,
   ``add_index`` and ``remove_index``. Unsupported controls fail locally.
   An explicit empty selection invokes no processors. An empty aggregate
@@ -314,8 +318,7 @@ the channel number is reused. Check the current
 qualify queue indexes, Topics or individual storage operations.
 
 Maintained aggregates require NamedCache 13 plus registration ownership,
-recovery and removal semantics. Write-enabled views and bundlers remain
-outside it. :ref:`Native Extend queues <extend-queues>` require dedicated,
+recovery and removal semantics. Write-enabled views remain unavailable. :ref:`Native Extend queues <extend-queues>` require dedicated,
 explicitly reserved POF caches with Java queue indexes.
 :ref:`Native Extend Topics <extend-topics>` use separate
 connections with their own protocol negotiation and lifetime.

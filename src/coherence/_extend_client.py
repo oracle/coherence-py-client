@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from contextlib import ExitStack
 from typing import Any, AsyncIterator, Callable, Coroutine, Iterable, Never, TypeVar, cast
 
 from pymitter import EventEmitter
@@ -57,6 +58,7 @@ T = TypeVar("T")
 K = TypeVar("K")
 R = TypeVar("R")
 E = TypeVar("E")
+S = TypeVar("S")
 V = TypeVar("V")
 
 
@@ -433,6 +435,47 @@ class _ExtendCache(_NearCacheClient[K, V]):
                 return await owner._run(deadline, len(request.fields), execute)
         return await owner._run(deadline, len(request.fields), execute)
 
+    async def _bundle(
+        self,
+        deadline: float,
+        live: Callable[[], list[S]],
+        build: Callable[[list[S]], op.Request[T]],
+        *,
+        validate: Callable[[int], None] | None = None,
+        mark_sent: Callable[[], None] | None = None,
+    ) -> T:
+        # Charge the original request to the session queue. A sealed batch
+        # can only shrink, and all operands (including routing) are frozen.
+        initial = live()
+        if not initial:
+            raise TimeoutError()
+        request = build(initial)
+        owner = self._owner
+        deadline = min(deadline, self._start())
+
+        async def execute() -> T:
+            self._check_active()
+            connection = await owner._current(deadline)
+            channel = await connection.ensure(self.name, deadline)
+            with ExitStack() as fences:
+
+                def prepare() -> op.Request[T]:
+                    self._check_active()
+                    remaining = live()
+                    if not remaining:
+                        raise TimeoutError()
+                    current = request if remaining == initial else build(remaining)
+                    if validate is not None:
+                        validate(connection.cache_version)
+                    if current.mutation:
+                        assert current.targets is not None
+                        fences.enter_context(_CacheMutation.for_frames(self, current.targets))
+                    return current
+
+                return await channel.execute(prepare, deadline, guard=mark_sent)
+
+        return await owner._run(deadline, len(request.fields), execute)
+
     async def _send(self, request: op.Request[T], deadline: float) -> T:
         value, _ = await self._exchange(request, deadline)
         return value
@@ -748,8 +791,6 @@ class _ExtendCache(_NearCacheClient[K, V]):
         await owner._run(deadline, 0, release_channel)
 
     # Keep optional profiles gated even for empty selections and local helpers.
-    read_bundler = _unsupported
-    write_bundler = _unsupported
     writable_view = _unavailable
     updating_view = _unavailable
     proposed_view = _unavailable
@@ -796,6 +837,3 @@ class _Encoded(EncodedCache[K]):
         expiry = op.expiry(ttl, cache._default_expiry)
         request = op.put_if_absent(cache._key(key), self._serializer.serialize(value), expiry)
         return PofFrame(await cache._send(request, deadline))
-
-    read_bundler = _unsupported
-    write_bundler = _unsupported

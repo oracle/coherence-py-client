@@ -153,6 +153,20 @@ public final class Peer {
             if (pages.size() != 257 || changes == 0 || changes >= pages.size()) {
                 throw new AssertionError("Expected a partially applied invocation");
             }
+            NamedCache<Object, Object> bundles = CacheFactory.getCache("bundles");
+            var left = new Associated("same", 100L);
+            var right = new Associated("same", 200L);
+            if (bundles.size() != 4 || !Long.valueOf(9007199254740993L).equals(bundles.get(left))
+                    || !bundles.containsKey(right) || bundles.get(right) != null
+                    || !bundles.containsKey("copy") || bundles.get("copy") != null
+                    || !"last".equals(bundles.get("order"))) {
+                throw new AssertionError("Unexpected bundled state: " + bundles.entrySet());
+            }
+            NamedCache<String, String> held = CacheFactory.getCache("held-bundle");
+            if (!"later".equals(held.get("one")) || !"applied".equals(held.get("two"))
+                    || !"untouched".equals(held.get("other"))) {
+                throw new AssertionError("Unexpected state after lost reply: " + held.entrySet());
+            }
             verifyOperations("operations");
             if (Boolean.getBoolean("proof.grpc")) {
                 verifyOperations("grpc-operations");
