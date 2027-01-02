@@ -398,7 +398,7 @@ async def test_budget_includes_recovery_and_rebinding(peer: Peer, monkeypatch: p
         {},
         {"NamedCacheProtocol": pof.Int32(9)},
         {"CacheServiceProtocol": pof.Int32(2)},
-        {"NamedCacheProtocol": pof.Int32(12)},
+        {"NamedCacheProtocol": pof.Int32(13)},
         {"NamedCacheProtocol": pof.Int64(10)},
         {"CacheServiceProtocol": pof.Int32(10)},
         {"NamedCacheProtocol": pof.Int32(10), "other": pof.Int32(10)},

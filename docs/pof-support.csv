@@ -26,7 +26,7 @@ NamedMap,proposed_view,Yes,Yes,Validate proposed Int32 or string values with opt
 NamedMap,key_view,Yes,Yes,Membership and key snapshots from filtered key queries and lite listeners.
 NamedMap,projected_view,Yes,Yes,Local projection of full source entries with session-encoded results.
 NamedMap,extracted_view,Yes,Yes,Server extraction of identity or properties. On v0 verify matching keys before publication.
-NamedMap,continuous_aggregation,Excluded,Yes,Requires CacheService 2 and compatible storage owners
+NamedMap,continuous_aggregation,Excluded,Yes,Requires gRPC CacheService 2 or native NamedCache 13 and compatible storage owners; native Count/LongSum only
 NamedMap,write_bundler,Yes,Yes,Ordered confirmation-only puts and removals with bulk expiry restrictions
 EncodedCache,write_bundler,Yes,Yes,Ordered confirmation-only framed writes and removals
 NamedMap,read_bundler,Yes,Yes,Bounded remote GetAll with typed results and explicit presence

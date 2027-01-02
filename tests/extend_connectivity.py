@@ -188,7 +188,7 @@ def assert_route(session: Session, port: int, generation: int) -> None:
     assert profile.supports("lookup")
     assert (
         profile.extend_cache_service_version == 2
-        and profile.extend_named_cache_version == 12
+        and profile.extend_named_cache_version == 13
         and profile.supports("is_ready")
     )
 

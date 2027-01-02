@@ -133,9 +133,10 @@ def ensure(peer: Peer, service: int = 2) -> None:
 @pytest.mark.parametrize(
     "response,service,version",
     [
-        (CONNECTED, 2, 12),
-        (downgrade(CacheServiceProtocol=1), 1, 12),
+        (CONNECTED, 2, 13),
+        (downgrade(CacheServiceProtocol=1), 1, 13),
         (downgrade(NamedCacheProtocol=11), 2, 11),
+        (downgrade(NamedCacheProtocol=12), 2, 12),
         (V11, 1, 11),
         (DOWNGRADED, 1, 10),
     ],
@@ -155,14 +156,14 @@ async def test_independent_negotiation(
             assert session.capabilities.extend_cache_service_version == service
             assert session.capabilities.extend_named_cache_version == version
             assert all(b"traceparent" not in packet for packet in first.sent + peer.sent)
-            for name, versions in [("CacheServiceProtocol", (2, 1)), ("NamedCacheProtocol", (12, 10))]:
+            for name, versions in [("CacheServiceProtocol", (2, 1)), ("NamedCacheProtocol", (13, 10))]:
                 assert _pof.encode_raw(name) + _pof.encode_raw(pof.Int32Array(versions)) in peer.sent[0]
             ensure(peer, service)
             cache = await session.get_cache("test")
             assert (HEADERS in peer.sent[2]) == (service == 2)
             peer.reply(7, version, 5, pof.Int32(42))
             assert await cache.size() == 42
-            assert (HEADERS in peer.sent[-1]) == (version == 12)
+            assert (HEADERS in peer.sent[-1]) == (version >= 12)
             peer.reply(2, service, 6, True)
             await cache.destroy()
             assert (HEADERS in peer.sent[-1]) == (service == 2)
@@ -218,7 +219,7 @@ def test_bad_trace_framing_rejected(metadata: bytes) -> None:
 
 @pytest_asyncio.fixture
 async def connected(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Peer, Any]]:
-    peer = negotiated(response=CONNECTED)
+    peer = negotiated(response=downgrade(NamedCacheProtocol=12))
     monkeypatch.setattr(asyncio, "open_connection", peer.connect)
     session = await coherence.Session.create(extend_options())
     async with managed(session):
@@ -265,7 +266,7 @@ async def test_partial_trace_stays_with_origin(connected: tuple[Peer, Any]) -> N
 @pytest.mark.asyncio
 async def test_disconnect_after_sent_write(connected: tuple[Peer, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     peer, cache = connected
-    old, fresh = negotiated(response=V11), negotiated(response=CONNECTED)
+    old, fresh = negotiated(response=V11), negotiated(response=downgrade(NamedCacheProtocol=12))
     peers = iter((old, fresh))
     monkeypatch.setattr(asyncio, "open_connection", lambda host, port: next(peers).connect(host, port))
     with extend_trace(PARENT, STATE):
@@ -315,7 +316,7 @@ async def test_listener_event_and_recovery_isolation(
         peer.reply(7, 12, 6, pof.Int32(1))
         assert await received.get() == ((OTHER, ""), 1)
         assert b"traceparent" not in peer.sent[-1]
-        fresh = negotiated(response=CONNECTED)
+        fresh = negotiated(response=downgrade(NamedCacheProtocol=12))
         ensure(fresh)
         monkeypatch.setattr(asyncio, "open_connection", fresh.connect)
         peer.reader.feed_eof()

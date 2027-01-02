@@ -18,7 +18,7 @@ from .serialization import Serializer, _BulkKeys
 from .transport import KeyAssociation
 
 SIZE, CONTAINS_VALUE, PUT_ALL, CLEAR = 1, 3, 7, 8
-QUERY, INDEX, READY = 41, 42, 61
+QUERY, INDEX, READY, CONTINUOUS = 41, 42, 61, 62
 AGGREGATE_KEYS, AGGREGATE_FILTER, INVOKE, INVOKE_KEYS, INVOKE_FILTER = 51, 52, 53, 54, 55
 PARTIAL = 1000
 _MAX_ROWS = 1 << 20
@@ -131,11 +131,17 @@ class Request(Generic[T]):
     decode: Callable[[wire.Response], T]
     targets: tuple[bytes, ...] | None = None
     query_result: wire.QueryResult | None = None
+    action: int = 0
 
     def __post_init__(self) -> None:
         # Reserve the largest possible channel, header, request ID and terminator.
-        if len(self.fields) > wire._MAX_FRAME - 24:
+        if len(self.fields) > wire._MAX_FRAME - 32:
             raise pof.LimitError("Extend request exceeds frame limit")
+        if self.code == CONTINUOUS:
+            if type(self.action) is not int or self.action not in (1, 2, 3):
+                raise ValueError("Invalid continuous aggregation operation")
+        elif self.action:
+            raise ValueError("Unexpected continuous aggregation operation")
 
     @property
     def reply(self) -> int:
@@ -143,13 +149,16 @@ class Request(Generic[T]):
 
     @property
     def mutation(self) -> bool:
-        return self.code in _MUTATIONS
+        return self.action != 3 if self.code == CONTINUOUS else self.code in _MUTATIONS
 
     def packet(self, channel: int, version: int, sequence: int) -> bytes:
         fields = self.fields
         if item := wire.trace_property(self.code, version):
             index, headers = item
             fields += ints(index) + pof.encode_raw(headers)
+        if self.code == CONTINUOUS:
+            # The subclass property follows the inherited trace at index 3.
+            fields += ints(4, pof._INT32, self.action)
         return wire.packet(ints(channel, self.code, version, 0, pof._INT64, sequence) + fields + ints(-1))
 
 

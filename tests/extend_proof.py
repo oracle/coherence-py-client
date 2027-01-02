@@ -26,6 +26,7 @@ from coherence.extractor import Extractors
 from coherence.filter import Filters
 from coherence.processor import Processors
 from coherence.serialization import PofSerializer
+from tests.extend_continuous import profile as continuous_profile
 from tests.extend_peer import CORE_SHA256, FIXTURES, Associated, Key, Parcel, compile_peer, member, old_model
 from tests.extend_queues import queue_exchange
 from tests.extend_topics import topic_exchange
@@ -575,7 +576,7 @@ async def public_exchange(port: int, grpc: int | None, monkeypatch: pytest.Monke
             first.capabilities.cache_operations,
             extend_messaging_version=3,
             extend_cache_service_version=2,
-            extend_named_cache_version=12,
+            extend_named_cache_version=13,
             extend_endpoint=f"127.0.0.1:{port}",
             extend_generation=1,
         )
@@ -687,7 +688,8 @@ async def numbered_pages(cache: coherence.NamedCache[str, pof.Int32], version: i
     [
         ("EXTEND_COHERENCE_V10_JAR", 10, "a8fd356687c41e3654edf6b549badbe1e93a6bc4d251d74438a731a71a6efa9a"),
         ("EXTEND_COHERENCE_V11_JAR", 11, "4353be734cad788209355a5f369e5551d5bbb43ec9d02d731791e0258063b403"),
-        ("EXTEND_COHERENCE_JAR", 12, CORE_SHA256),
+        ("EXTEND_COHERENCE_V12_JAR", 12, "a74e7c68e78350076a94713cac6751409fb093e4ea03140fd6b73806260a1fc9"),
+        ("EXTEND_COHERENCE_JAR", 13, CORE_SHA256),
     ],
 )
 async def test_java_readiness(tmp_path: Path, variable: str, version: int, digest: str) -> None:
@@ -708,7 +710,7 @@ async def test_java_readiness(tmp_path: Path, variable: str, version: int, diges
         try:
             caps = session.capabilities
             assert caps.extend_named_cache_version == version
-            assert caps.extend_cache_service_version == (2 if version == 12 else 1)
+            assert caps.extend_cache_service_version == (2 if version >= 12 else 1)
             assert caps.supports("is_ready") == (version >= 11)
             cache: coherence.NamedCache[str, pof.Int32] = await session.get_cache("available")
             empty: coherence.NamedMap[str, pof.Int32] = await session.get_map("no-storage")
@@ -757,6 +759,7 @@ async def test_java_readiness(tmp_path: Path, variable: str, version: int, diges
                 )
             print(f"Verified three guarded view policies on NamedCache {version}")
             await numbered_pages(cache, version)
+            await continuous_profile(cache, version)
             await cache.release()
             with pytest.raises(RuntimeError, match="released"):
                 await cache.is_ready()
@@ -804,7 +807,7 @@ async def test_java_tracing(tmp_path: Path, variable: str, digest: str) -> None:
         session = await coherence.Session.create(options)
         try:
             assert session.capabilities.extend_cache_service_version == 2
-            assert session.capabilities.extend_named_cache_version == 12
+            assert session.capabilities.extend_named_cache_version == (13 if variable == "EXTEND_COHERENCE_JAR" else 12)
             span = await trace_exchange(session)
         finally:
             await session.close()
