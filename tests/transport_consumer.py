@@ -123,12 +123,13 @@ async def mixed(port: int, proxy: int, version: int) -> None:
         assert (caps.extend_messaging_version, caps.extend_cache_service_version, caps.extend_named_cache_version) == (
             3,
             1,
-            10,
+            11,
         )
-        assert not caps.supports("is_ready") and not caps.supports("entry_pages")
+        assert caps.supports("is_ready") and not caps.supports("entry_pages")
         text: NamedCache[str, str] = await default.get_cache("shared-text")
         left: NamedCache[str, str] = await native.get_cache("shared-text")
         right: NamedCache[str, str] = await grpc.get_cache("shared-text")
+        assert await left.is_ready()
         assert await text.put("hello", "json") == "java"
         assert await left.put("hello", "native") == "json"
         assert await right.put("hello", "both") == "native"

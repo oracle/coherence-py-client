@@ -2,7 +2,7 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Explicitly provisioned simple queues over isolated NamedCache 10 connections."""
+"""Explicitly provisioned simple queues over isolated NamedCache connections."""
 
 from __future__ import annotations
 
@@ -185,7 +185,7 @@ class _Queue(NamedQueue[V]):
 
     async def is_ready(self) -> bool:
         self._check()
-        raise OperationNotSupportedError("Queue readiness is unavailable on NamedCache 10")
+        raise OperationNotSupportedError("Queue readiness is unavailable over Extend")
 
     async def size(self) -> int:
         return await self._execute(op.Request(op.SIZE, b"", op.size), self._deadline())

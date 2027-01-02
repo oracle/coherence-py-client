@@ -2,7 +2,7 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Message POF for the single-version native Extend cache adapter."""
+"""Message POF for the native Extend cache adapter."""
 
 from __future__ import annotations
 
@@ -17,7 +17,8 @@ from . import _pof as pof
 from .pof import PofFrame
 from .transport import _Endpoint
 
-MESSAGING, SERVICE, CACHE = 3, 1, 10
+MESSAGING, SERVICE = 3, 1
+CACHE_CURRENT, CACHE_MIN = 11, 10
 # Message numbers are local to each protocol.
 OPEN_CONNECTION, OPEN_CHANNEL, ACCEPT_CHANNEL, CHANNEL_CLOSED = 1, 11, 13, 20
 ENSURE_CACHE = 1
@@ -48,20 +49,14 @@ def connection_fields(*, directory: bool = False, topics: bool = False) -> tuple
         0,
         ((0, pof.Int64(time.time_ns() // 1_000_000)),) + tuple((i, pof.Int32(word)) for i, word in enumerate(words, 1)),
     )
-    versions = {
-        name: pof.Int32Array((version, version))
-        for name, version in (
-            ("MessagingProtocol", MESSAGING),
-            ("CacheServiceProtocol", SERVICE),
-            ("NamedCacheProtocol", CACHE),
-        )
-    }
+    versions = {"MessagingProtocol": pof.Int32Array((MESSAGING, MESSAGING))}
     if directory or topics:
-        del versions["CacheServiceProtocol"]
-        del versions["NamedCacheProtocol"]
         services = ("NameServiceProtocol",) if directory else ("TopicServiceProtocol", "NamedTopicProtocol")
         for protocol in services:
             versions[protocol] = pof.Int32Array((1, 1))
+    else:
+        versions["CacheServiceProtocol"] = pof.Int32Array((SERVICE, SERVICE))
+        versions["NamedCacheProtocol"] = pof.Int32Array((CACHE_CURRENT, CACHE_MIN))
     return uid, pof.Int32(5), versions
 
 
@@ -71,7 +66,7 @@ def frame(channel: int, kind: int, version: int, *fields: object, extra: tuple[t
     writer.packed(channel)
     properties = list(enumerate(fields))
     properties.extend(extra)
-    if version == CACHE and kind in (PUT, REMOVE):
+    if version in (CACHE_MIN, CACHE_CURRENT) and kind in (PUT, REMOVE):
         # ReturnRequired. Leave Put's expiry (3) absent to use the cache default.
         properties.append((4 if kind == PUT else 2, pof.Compact(True)))
     writer.write_record(kind, version, properties, 0)
@@ -154,6 +149,18 @@ class Response(pof._Reader):
         self.expect(pof._ARRAY, 2)
         for _ in range(2):  # connection and process UUIDs
             self.uuid()
+
+    def cache_version(self) -> int:
+        # OpenConnection returns only protocols negotiated below our offer.
+        # NamedCache is the sole range. The optional redirect echo follows it.
+        if self.data[self.pos : self.pos + 1] != b"\x06":
+            return CACHE_CURRENT
+        name = b"NamedCacheProtocol"
+        self.expect(6, pof._MAP, 1, pof._STRING, len(name))
+        if self.take(len(name)) != name:
+            raise ProtocolError("Unexpected Extend protocol downgrade")
+        self.expect(pof._INT32, CACHE_MIN)
+        return CACHE_MIN
 
     def uuid(self) -> None:
         self.expect(14, 0, 0, pof._INT64)

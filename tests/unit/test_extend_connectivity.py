@@ -12,13 +12,13 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 
-from coherence import ExtendOptions, ExtendTLS, WriteOutcomeUnknown, _extend_client
+from coherence import ExtendOptions, ExtendTLS, OperationNotSupportedError, WriteOutcomeUnknown, _extend_client
 from coherence import _extend_wire as wire
 from coherence import _pof, pof
 from coherence._extend_route import Route, _DialFailed
 from coherence.serialization import PofSerializer
 from coherence.transport import _Endpoint
-from tests.unit.test_extend import CONNECTED, ENDPOINT, Peer, ensure_reply, extend_options, public_cache
+from tests.unit.test_extend import CONNECTED, DOWNGRADED, ENDPOINT, Peer, ensure_reply, extend_options, public_cache
 
 TLS = ExtendTLS(server_name="extend.test")
 
@@ -142,9 +142,9 @@ def test_only_complete_correlated_redirect_accepted() -> None:
         missing_echo.decode(0, 3, 0, 1, wire.Response.connection, redirected=True)
 
 
-def negotiated(*, redirected: bool = False) -> Peer:
+def negotiated(*, redirected: bool = False, response: bytes = CONNECTED) -> Peer:
     peer = Peer()
-    peer.feed(CONNECTED[:-1] + b"\x0a\x61\x40" if redirected else CONNECTED)
+    peer.feed(response[:-1] + b"\x0a\x61\x40" if redirected else response)
     peer.reply(0, 4, 2, pof.Int32(2), kind=12)
     return peer
 
@@ -159,7 +159,7 @@ async def test_directory_is_separate_and_identity_only_on_tls_proxy(monkeypatch:
     directory.reply(2, 1, 3, endpoint("first", 3001))
     first = Peer()
     first.feed(redirect(endpoint("refused", 3002), endpoint("second", 3003)))
-    second = negotiated(redirected=True)
+    second = negotiated(redirected=True, response=DOWNGRADED)
     ensure_reply(second)
     streams = AsyncMock(
         side_effect=[(directory.reader, directory), (first.reader, first), _DialFailed(), (second.reader, second)]
@@ -173,6 +173,7 @@ async def test_directory_is_separate_and_identity_only_on_tls_proxy(monkeypatch:
         (_Endpoint("refused", 3002), False),
         (_Endpoint("second", 3003), False),
     ]
+    assert connection.cache_version == 10
     assert directory.closed
     assert first.closed
     assert token not in b"".join(directory.sent)
@@ -222,7 +223,7 @@ async def test_no_unsafe_redirect(monkeypatch: pytest.MonkeyPatch, failure: str)
 
 @pytest_asyncio.fixture
 async def peer(monkeypatch: pytest.MonkeyPatch) -> Peer:
-    stub = negotiated()
+    stub = negotiated(response=DOWNGRADED)
     monkeypatch.setattr(asyncio, "open_connection", stub.connect)
     return stub
 
@@ -299,7 +300,7 @@ async def test_late_loss_and_release_during_outage(peer: Peer, monkeypatch: pyte
         await cache.remove("unsent")
     assert len(peer.sent) == 4
     assert not session.is_ready()
-    later = negotiated()
+    later = negotiated(response=DOWNGRADED)
     connect = AsyncMock(return_value=(later.reader, later))
     monkeypatch.setattr(asyncio, "open_connection", connect)
     await cache.release()
@@ -379,3 +380,80 @@ async def test_budget_includes_recovery_and_rebinding(peer: Peer, monkeypatch: p
         assert cache.active
         assert not session.is_ready()
     await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "selection",
+    [
+        {},
+        {"NamedCacheProtocol": pof.Int32(9)},
+        {"NamedCacheProtocol": pof.Int32(11)},
+        {"NamedCacheProtocol": pof.Int32(12)},
+        {"NamedCacheProtocol": pof.Int64(10)},
+        {"CacheServiceProtocol": pof.Int32(10)},
+        {"NamedCacheProtocol": pof.Int32(10), "other": pof.Int32(10)},
+    ],
+)
+async def test_invalid_cache_negotiation(monkeypatch: pytest.MonkeyPatch, selection: dict[str, object]) -> None:
+    stub = negotiated(response=CONNECTED[:-1] + b"\x06" + _pof.encode_raw(selection) + b"\x40")
+    monkeypatch.setattr(asyncio, "open_connection", stub.connect)
+    with pytest.raises(wire.ProtocolError):
+        await Route(ENDPOINT, "").connect(PofSerializer(), asyncio.get_running_loop().time() + 2)
+    assert stub.closed and len(stub.sent) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("version, result", [(10, True), (11, None), (11, pof.Int32(1))])
+async def test_malformed_ready_response_retires_connection(
+    monkeypatch: pytest.MonkeyPatch, version: int, result: object
+) -> None:
+    stub = negotiated()
+    monkeypatch.setattr(asyncio, "open_connection", stub.connect)
+    session, cache = await public_cache(stub)
+    try:
+        stub.reply(7, version, 5, result)
+        with pytest.raises(wire.ProtocolError):
+            await cache.is_ready()
+        assert stub.closed and not session.capabilities.supports("is_ready")
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+async def test_readiness_uses_current_connection_even_when_channel_ids_repeat(monkeypatch: pytest.MonkeyPatch) -> None:
+    first, legacy, restored = negotiated(), negotiated(response=DOWNGRADED), negotiated()
+    peers = iter((first, legacy, restored))
+    monkeypatch.setattr(asyncio, "open_connection", lambda host, port: next(peers).connect(host, port))
+    session, cache = await public_cache(first)
+    try:
+        assert session.capabilities.supports("is_ready")
+        assert session.capabilities.extend_named_cache_version == 11
+        waiting = asyncio.create_task(cache.is_ready())
+        await asyncio.wait_for(first.wrote.wait(), 1)
+        assert first.sent[-1] == bytes.fromhex("07073d0b00420540")
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        assert first.closed and session.capabilities.extend_named_cache_version is None
+
+        # IsReady itself redials. Reject locally before ensuring a channel or sending request 61.
+        with pytest.raises(OperationNotSupportedError):
+            await cache.is_ready()
+        assert len(legacy.sent) == 2 and session.capabilities.extend_named_cache_version == 10
+        assert not session.capabilities.supports("is_ready")
+        ensure_reply(legacy)
+        legacy.reply(7, 10, 5, pof.Int32(42))
+        assert await cache.size() == 42
+        legacy.reader.feed_eof()
+        with pytest.raises(ConnectionError):
+            await cache.get("key")
+
+        ensure_reply(restored)
+        restored.reply(7, 11, 5, False)
+        assert await cache.is_ready() is False
+        assert session.capabilities.supports("is_ready")
+        assert session.capabilities.extend_generation == 3
+        assert restored.sent[-1] == first.sent[-1]
+    finally:
+        await session.close()

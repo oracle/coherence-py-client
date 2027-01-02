@@ -2,7 +2,7 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""NamedCache 10 notifications. Only entry keys carry routing decorations."""
+"""NamedCache notifications. Only entry keys carry routing decorations."""
 
 from __future__ import annotations
 
@@ -68,9 +68,9 @@ def _properties(
     return ids
 
 
-def event(reader: wire.Response) -> EntryEvent | None:
+def event(reader: wire.Response, version: int) -> EntryEvent | None:
     """A truncate marker carries no entry. Reply fields 7, 8 and 9 require v6, v7 and v9."""
-    reader.expect(wire.CACHE)
+    reader.expect(version)
     numbers = {0: 0, 6: 0}
     flags: set[int] = set()
     data = {2: b"", 3: b"", 4: b""}

@@ -165,10 +165,10 @@ class ExtendSession(Session):
             )
         return SessionCapabilities(
             Transport.EXTEND,
-            _EXTEND,
+            _EXTEND | {"is_ready"} if self._connection.cache_version >= 11 else _EXTEND,
             extend_messaging_version=_extend_wire.MESSAGING,
             extend_cache_service_version=_extend_wire.SERVICE,
-            extend_named_cache_version=_extend_wire.CACHE,
+            extend_named_cache_version=self._connection.cache_version,
             extend_endpoint=self._connection.endpoint,
             extend_generation=self._generation,
             extend_topic_service_version=topic_version,
@@ -418,6 +418,8 @@ class _ExtendCache(_NearCacheClient[K, V]):
                 channel = previous
             else:
                 connection = await owner._current(deadline)
+                if request.code == op.READY and connection.cache_version < 11:
+                    raise OperationNotSupportedError("Cache readiness requires NamedCache 11")
                 channel = await connection.ensure(self.name, deadline)
             self._check_active()
             return await channel.execute(request, deadline), channel
@@ -471,6 +473,9 @@ class _ExtendCache(_NearCacheClient[K, V]):
         deadline = self._start()
         fields = op.ints(1) + op.binary(self._owner._codec.serialize(value))
         return await self._send(op.Request(op.CONTAINS_VALUE, fields, op.flag), deadline)
+
+    async def is_ready(self) -> bool:
+        return await self._send(op.Request(op.READY, b"", op.flag), self._start())
 
     async def size(self) -> int:
         return await self._send(op.Request(op.SIZE, b"", op.size), self._start())
@@ -733,7 +738,6 @@ class _ExtendCache(_NearCacheClient[K, V]):
     # Keep optional profiles gated even for empty selections and local helpers.
     read_bundler = _unsupported
     write_bundler = _unsupported
-    is_ready = _unavailable
     writable_view = _unavailable
     updating_view = _unavailable
     proposed_view = _unavailable

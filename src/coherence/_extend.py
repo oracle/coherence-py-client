@@ -65,6 +65,7 @@ class Session:
         self.on_notification: Callable[[Cache, notice.EntryEvent | None, bool], Awaitable[None]] | None = None
         self._sequence = 0
         self._service = 0
+        self.cache_version = 0
         self._caches: dict[str, Cache] = {}
         self._retired_channels: deque[int] = deque(maxlen=1024)
         self._codec = codec
@@ -108,11 +109,17 @@ class Session:
             fields.append((10, Compact(True)))
             if redirected:
                 fields.append((11, Compact(True)))
+
+        def opened(response: Response) -> None:
+            response.connection()
+            if not directory and not self._topic_profile:
+                self.cache_version = response.cache_version()
+
         await self._request(
             0,
             wire.MESSAGING,
             wire.OPEN_CONNECTION,
-            Response.connection,
+            opened,
             *wire.connection_fields(directory=directory, topics=self._topic_profile),
             extra=tuple(fields),
             proxy_open=not directory,
@@ -184,11 +191,11 @@ class Session:
                 return
             raise ProtocolError("Unknown notification channel")
         if kind == notice.NO_STORAGE:
-            # NamedCache 10 has no positive storage restoration notification.
-            reader.expect(wire.CACHE, -1)
+            # This profile has no positive storage restoration notification.
+            reader.expect(self.cache_version, -1)
             raise ConnectionError("Extend storage unavailable")
         close = kind == wire.CHANNEL_CLOSED
-        message = None if close else notice.event(reader)
+        message = None if close else notice.event(reader, self.cache_version)
         if self.on_notification is not None:
             await self.on_notification(cache, message, close)
         if close:
@@ -305,7 +312,7 @@ class Session:
         self._sequence += 1
         request = self._sequence
         packet = wire.frame(channel, kind, version, Int64(request), *fields, extra=extra)
-        mutation = (version == wire.CACHE and kind in (wire.PUT, wire.REMOVE)) or (
+        mutation = (version == self.cache_version and kind in (wire.PUT, wire.REMOVE)) or (
             version == wire.SERVICE and kind == 2
         )
         async with self._dispatch(packet, mutation=mutation, guard=guard):
@@ -380,9 +387,11 @@ class Cache:
             self._check_active()
             if kind == wire.GET_ALL:
                 return await session._request(
-                    self._channel, wire.CACHE, kind, lambda r: r.singleton(encoded.value), [encoded]
+                    self._channel, session.cache_version, kind, lambda r: r.singleton(encoded.value), [encoded]
                 )
-            return await session._request(self._channel, wire.CACHE, kind, Response.previous, encoded, *payload)
+            return await session._request(
+                self._channel, session.cache_version, kind, Response.previous, encoded, *payload
+            )
 
     async def execute(self, request: op.Request[T], deadline: float) -> T:
         session = self._session
@@ -390,14 +399,14 @@ class Cache:
             self._check_active()
             session._sequence += 1
             sequence = session._sequence
-            packet = request.packet(self._channel, sequence)
+            packet = request.packet(self._channel, session.cache_version, sequence)
             async with session._dispatch(packet, mutation=request.mutation):
                 response = await session._response()
                 if session._writer.is_closing():
                     raise ConnectionError("Extend session closed during request")
                 return response.decode(
                     self._channel,
-                    wire.CACHE,
+                    session.cache_version,
                     request.reply,
                     sequence,
                     request.decode,

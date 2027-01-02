@@ -18,14 +18,14 @@ from coherence.aggregator import Aggregators
 from coherence.filter import Filters, _PageFilter
 from coherence.processor import Processors
 from coherence.serialization import PofSerializer
-from tests.unit.test_extend import CONNECTED, Peer, ensure_reply, public_cache
+from tests.unit.test_extend import DOWNGRADED, Peer, ensure_reply, public_cache
 
 
 @pytest_asyncio.fixture
 async def peer(monkeypatch: pytest.MonkeyPatch) -> Peer:
     stub = Peer()
     monkeypatch.setattr(asyncio, "open_connection", stub.connect)
-    stub.feed(CONNECTED)
+    stub.feed(DOWNGRADED)
     stub.reply(0, 4, 2, pof.Int32(2), kind=12)
     return stub
 
@@ -251,7 +251,7 @@ async def test_cookie_cannot_cross_connection_even_on_same_channel(peer: Peer, m
 
     fresh = Peer()
     monkeypatch.setattr(asyncio, "open_connection", fresh.connect)
-    fresh.feed(CONNECTED)
+    fresh.feed(DOWNGRADED)
     fresh.reply(0, 4, 2, pof.Int32(2), kind=12)
     ensure_reply(fresh)
     fresh.reply(7, 10, 5, pof.Int32(2))
