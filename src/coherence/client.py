@@ -76,6 +76,7 @@ from .local_cache import CacheStats, NearCacheOptions
 from .messages_pb2 import PageRequest
 from .near import NearReader, _CacheMutation, _ReaderGroup
 from .nslookup import AsyncNSLookup
+from .ordered_pages import OrderedQueryPages
 from .pof import PofContext, PofFrame
 from .processor import EntryProcessor, ExtractorProcessor
 from .proxy_service_messages_v1_pb2 import ProxyRequest, ProxyResponse
@@ -1079,6 +1080,31 @@ class NamedMap(abc.ABC, Generic[K, V]):
         :return: the result of the invocation as returned from the EntryProcessor
         """
 
+    def ordered_pages(
+        self,
+        page_size: int,
+        *,
+        target: Literal["key", "value", "entry"],
+        filter: Filter | None = None,
+        comparator: Comparator | None = None,
+        descending: bool = False,
+        byte_limit: int = 1 << 20,
+        timeout_millis: int = 10000,
+    ) -> OrderedQueryPages[K, V]:
+        """Freeze a filtered, forward-only query returning pages of entries.
+
+        Requires gRPC v1, CacheService 3 and capable storage owners. Key and
+        value order default to Java natural order. Entry order requires a
+        comparator. Ties always use ascending storage binary key order.
+        Use an async context manager to release the cursor on early exit.
+        """
+        if not isinstance(self, NamedCacheClientV1):
+            raise OperationNotSupportedError("Ordered pages require gRPC v1")
+        _check_cache_active(self)
+        if self.session.closed:
+            raise RuntimeError("Session closed")
+        return OrderedQueryPages(self, page_size, target, filter, comparator, descending, byte_limit, timeout_millis)
+
     async def entry_pages(
         self, page_size: int, filter: Filter | None = None, comparator: Comparator | None = None
     ) -> QueryIterator[list[MapEntry[K, V]]]:
@@ -1979,7 +2005,14 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
 
         self._stream_handler: StreamHandler = StreamHandler(session, self._request_factory, self._events_manager)
         self._init_near_cache(cache_options, legacy_v0=False)
+        self._ordered_pages: WeakSet[OrderedQueryPages[K, V]] = WeakSet()
+        self._internal_emitter.on(MapLifecycleEvent.TRUNCATED.value, self._invalidate_pages)
         self._setup_event_handlers()
+
+    def _invalidate_pages(self, name: str | None = None) -> None:
+        if name is None or name == self.name:
+            for pages in tuple(self._ordered_pages):
+                pages._invalidate()
 
     @property
     def cache_id(self) -> int:
@@ -2112,6 +2145,8 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
         dispatcher: Dispatcher = self._request_factory.truncate_request()
         with _CacheMutation(self, None):
             await dispatcher.dispatch(self._stream_handler)
+            # The lifecycle event may arrive after this acknowledgement.
+            self._invalidate_pages()
 
     @_pre_call_cache
     async def remove(self, key: K) -> Optional[V]:

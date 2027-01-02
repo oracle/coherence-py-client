@@ -68,6 +68,7 @@ from tests.near_readers import listener_free, near_readers
 from tests.near_refresh import near_refresh
 from tests.nested_numeric import nested_arithmetic
 from tests.numeric_aggregates import comparator_extrema, decimal_aggregates, historical_double_max, numeric_aggregates
+from tests.ordered_pages import has_ordered_pages, ordered_pages
 from tests.ordered_query import ordered_query
 from tests.path_controls import path_controls
 from tests.pof_arrays import array_controls
@@ -606,6 +607,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
     numeric_aliases, old_minimum = numeric_support(core_path)
     sorted_results = has_sorted_results(deps)
     numbered_pages = has_numbered_pages(deps)
+    forward_pages = has_ordered_pages(deps)
     # The 14.1.2 core has no AI classes or POF registrations.
     vectors_available = not core.startswith("coherence-14.1.2")
     spec = importlib.util.spec_from_file_location("s2", fixtures / "live/run.py")
@@ -798,6 +800,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(view_outcomes(session, writer, service))
                                 runner.run(query_close(session, service))
                                 runner.run(filtered_pages(session, writer, service, numbered_pages))
+                                runner.run(ordered_pages(session, writer, service, forward_pages))
                                 runner.run(between_controls(session, service))
                                 runner.run(like_controls(session, service))
                                 runner.run(membership(session, service))

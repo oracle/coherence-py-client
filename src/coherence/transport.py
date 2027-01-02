@@ -250,5 +250,5 @@ def _grpc_capabilities(version: int, pof: bool, closed: bool) -> SessionCapabili
     if pof:
         operations = operations.union({"encoded"})
     if version == 1:
-        operations = operations.union({"continuous_aggregation"})
+        operations = operations.union({"continuous_aggregation", "ordered_pages"})
     return SessionCapabilities(Transport.GRPC, frozenset() if closed else operations, grpc_cache_version=version)

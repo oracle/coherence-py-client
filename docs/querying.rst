@@ -113,6 +113,80 @@ to confirm success. Cancellation or timeout discards a partial batch.
         async for batch in batches:
             print([entry.key for entry in batch])
 
+.. _ordered-query-pages:
+
+Read ordered pages on one connection
+------------------------------------
+
+Use ``cache.ordered_pages`` to fetch matching entries in a global server
+order. Each page contains up to ``page_size`` key/value pairs. A mapped null
+is an entry with value ``None``. The server keeps the last rank and key so
+the next fetch can continue even if the last entry has been deleted.
+
+.. code-block:: python
+
+    from coherence import Filters
+    from coherence.comparator import ExtractorComparator
+
+    async with cache.ordered_pages(
+        50,
+        target="entry",
+        comparator=ExtractorComparator("price"),
+        descending=True,
+        filter=Filters.equals("available", True),
+    ) as pages:
+        async for page in pages:
+            for entry in page:
+                print(entry.key, entry.value)
+
+Choose ``target="key"`` or ``target="value"`` for Java natural ordering
+(null first ascending), or supply a comparator for that target. With
+``target="entry"`` a comparator is required. Java compares immutable entries
+and uses ``compareEntries`` for a ``QueryMapComparator``. The server breaks ties
+by ascending undecorated storage binary key, even with ``descending=True``.
+This can differ from the order of the decoded keys.
+
+The client encodes the filter and comparator when you create the cursor.
+The first read opens a dedicated gRPC v1 stream and negotiates CacheService 3.
+One fetch may be active at a time. A short page can have a successor. The
+client validates each response and waits for its matching completion before
+returning the page. Empty results yield no pages. Exhaustion releases the
+query. Use ``async with`` or ``await pages.aclose()`` when stopping early.
+
+* ``page_size`` accepts 1 through 1,000 rows. ``byte_limit`` accepts 256 through
+  1,048,576 bytes (default 1 MiB) including the encoded page metadata. An
+  oversized first row fails the fetch. The encoded definition is limited to
+  64 KiB.
+* ``timeout_millis`` bounds each server selection from 1 through 30,000 ms
+  (default 10,000). The Python request timeout also bounds each call. The
+  server expires the entire traversal 120 seconds after admission.
+* Each fetch scans the current data. Changes can move rows across the
+  anchor, causing omissions or repeats. Traversal is forward only and
+  weakly consistent. There is no snapshot or reverse navigation.
+* Failure, timeout, cancellation, cache release, destruction, observed
+  truncate or lost connection ends the cursor. A successful local truncate
+  invalidates it even if the notification is delayed. Start a fresh query
+  explicitly if needed. The client never replays or migrates a continuation.
+
+Deployment requirements
+~~~~~~~~~~~~~~~~~~~~~~~
+
+Verify the proxy **and every storage owner** for
+`Java query pages <https://github.com/oracle/coherence/issues/265#issuecomment-8291907999>`_.
+The three qualified development builds are CE 26.1 build 76, CE 26.10 build
+81 and main build 102. Each was checked with JSON and POF clients against
+both Java and POF storage. Treat support in a release or another deployment
+as a separate qualification. The proxy checks owner support on each fetch.
+
+``session.capabilities.supports("ordered_pages")`` describes the client
+adapter. gRPC v0, native Extend and older CacheService negotiations raise
+``OperationNotSupportedError``. There is no fallback to a different query.
+Owner refusals can have generic error text on these builds
+(`Java #280 <https://github.com/oracle/coherence/issues/280>`_). Handle
+failure independently of that text. The separate capability and guard
+protocol in `Java #266 <https://github.com/oracle/coherence/issues/266>`_
+is outside this API.
+
 Navigate numbered pages
 -----------------------
 

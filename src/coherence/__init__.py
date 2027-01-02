@@ -39,6 +39,7 @@ from .filter import Filters as Filters
 from .local_cache import CacheStats as CacheStats
 from .local_cache import NearCacheOptions as NearCacheOptions
 from .near import NearReader as NearReader
+from .ordered_pages import OrderedQueryPages as OrderedQueryPages
 from .pof import PofFrame as PofFrame
 from .processor import Processors as Processors
 from .query import QueryPager as QueryPager

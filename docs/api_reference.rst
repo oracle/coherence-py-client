@@ -170,6 +170,11 @@ Filters
 .. autoclass:: coherence.Filters
     :members:
 
+OrderedQueryPages
+-----------------
+.. autoclass:: coherence.OrderedQueryPages
+    :members:
+
 QueryPager
 ----------
 .. autoclass:: coherence.QueryPager
