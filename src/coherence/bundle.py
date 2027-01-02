@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Callable, Generic, Sequence, TypeVar
 from google.protobuf.message import Message
 
 from . import _extend_operations as op
+from . import _extend_trace as trace
 from . import cache_service_messages_v1_pb2 as pb
 from ._cache_rpc import read_response, unary
 from ._expiry import CacheServiceInfo
@@ -56,6 +57,7 @@ class _Slot:
 @dataclass(eq=False, slots=True)
 class _Batch:
     headers: _Headers | None
+    origin: trace.Trace | None = None
     slots: dict[asyncio.Future[bytes | None], _Slot] = field(default_factory=dict)
     timer: asyncio.TimerHandle | None = None
     task: asyncio.Task[None] | None = None
@@ -191,20 +193,22 @@ class ReadBundler(Generic[K, V]):
         identity = self._serializer._key_identity(frame)
         headers = None if metadata is None else tuple((k, v) for k, v in metadata)
         self._check(deadline)
-        batch = self._pending if headers is None else None
+        origin = trace.current() if self._native is not None else None
+        isolated = headers is not None or origin is not None
+        batch = None if isolated else self._pending
         # A busy event loop may have ready tasks queued ahead of a due timer.
         if batch is not None and batch.timer is not None and batch.timer.when() <= loop.time():
             self._seal(batch)
             batch = None
         if batch is None:
-            batch = _Batch(headers)
+            batch = _Batch(headers, origin)
             self._active.add(batch)
-            if headers is None:
+            if not isolated:
                 self._pending = batch
                 batch.timer = loop.call_later(self._delay, self._seal, batch, context=Context())
         future: asyncio.Future[bytes | None] = loop.create_future()
         batch.slots[future] = _Slot(identity, frame, deadline, target)
-        if headers is not None or len(batch.slots) == self._size:
+        if isolated or len(batch.slots) == self._size:
             self._seal(batch)
         try:
             async with asyncio.timeout_at(deadline):
@@ -272,7 +276,8 @@ class ReadBundler(Generic[K, V]):
             self._check(end)
             async with asyncio.timeout_at(end), request_timeout(end - loop.time()):
                 if self._native is not None:
-                    page = await self._native._bundle(end, lambda: self._live(batch), self._get_all)
+                    with trace.scope(batch.origin):
+                        page = await self._native._bundle(end, lambda: self._live(batch), self._get_all)
                     rows = dict(page.rows)
                 else:
                     await _wait_for_cache(self._cache)

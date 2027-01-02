@@ -65,6 +65,7 @@ class Session:
         self.on_notification: Callable[[Cache, notice.EntryEvent | None, bool], Awaitable[None]] | None = None
         self._sequence = 0
         self._service = 0
+        self.service_version = wire.SERVICE
         self.cache_version = 0
         self._caches: dict[str, Cache] = {}
         self._retired_channels: deque[int] = deque(maxlen=1024)
@@ -113,7 +114,7 @@ class Session:
         def opened(response: Response) -> None:
             response.connection()
             if not directory and not self._topic_profile:
-                self.cache_version = response.cache_version()
+                self.service_version, self.cache_version = response.versions()
 
         await self._request(
             0,
@@ -192,7 +193,10 @@ class Session:
             raise ProtocolError("Unknown notification channel")
         if kind == notice.NO_STORAGE:
             # This profile has no positive storage restoration notification.
-            reader.expect(self.cache_version, -1)
+            reader.expect(self.cache_version)
+            if self.cache_version >= 12:
+                reader.optional_trace(0)
+            reader.expect(-1)
             raise ConnectionError("Extend storage unavailable")
         close = kind == wire.CHANNEL_CLOSED
         message = None if close else notice.event(reader, self.cache_version)
@@ -213,7 +217,9 @@ class Session:
             cache._check_active()
             # A peer can close this channel during the pre-dispatch yield.
             # Never apply a name-based destroy after observing that loss.
-            await self._request(self._service, wire.SERVICE, 2, _destroyed, cache._name, guard=cache._check_active)
+            await self._request(
+                self._service, self.service_version, 2, _destroyed, cache._name, guard=cache._check_active
+            )
             self._detach(cache)
 
     async def close(self) -> None:
@@ -323,7 +329,7 @@ class Session:
         request = self._sequence
         packet = wire.frame(channel, kind, version, Int64(request), *fields, extra=extra)
         mutation = (version == self.cache_version and kind in (wire.PUT, wire.REMOVE)) or (
-            version == wire.SERVICE and kind == 2
+            version == self.service_version and kind == 2
         )
         async with self._dispatch(packet, mutation=mutation, guard=guard):
             response = await self._response()
@@ -344,7 +350,9 @@ class Session:
         async with self._admit(deadline):
             if name in self._caches:
                 return self._caches[name]
-            channel = await self._request(self._service, wire.SERVICE, wire.ENSURE_CACHE, Response.cache_uri, name)
+            channel = await self._request(
+                self._service, self.service_version, wire.ENSURE_CACHE, Response.cache_uri, name
+            )
             try:
                 if channel == self._service or any(c._channel == channel for c in self._caches.values()):
                     raise ProtocolError("Cache channel already in use")

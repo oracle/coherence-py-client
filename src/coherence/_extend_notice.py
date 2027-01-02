@@ -9,6 +9,7 @@ from __future__ import annotations
 from . import _extend_operations as op
 from . import _extend_wire as wire
 from . import _pof as pof
+from ._extend_trace import Trace
 from .event import _EntryEvent as EntryEvent
 from .pof import PofFrame
 
@@ -50,14 +51,17 @@ def _payload(reader: wire.Response, key: bool) -> bytes:
 
 
 def _properties(
-    reader: wire.Response, numbers: dict[int, int], data: dict[int, bytes], flags: set[int]
-) -> tuple[int, ...]:
+    reader: wire.Response, version: int, numbers: dict[int, int], data: dict[int, bytes], flags: set[int]
+) -> tuple[tuple[int, ...], Trace | None]:
+    context = None
     ids: tuple[int, ...] = ()
     for index, _ in reader.property_indexes():
         if index in numbers:
             numbers[index] = _integer(reader)
         elif index == 1:
             ids = _ids(reader)
+        elif index == 10 and version >= 12:
+            context = reader.trace_context()
         elif index in data:
             data[index] = _payload(reader, index == 2)
         elif index in (5, 7, 8, 9):
@@ -65,7 +69,7 @@ def _properties(
             flags.add(index)
         else:
             raise wire.ProtocolError("Unknown event property")
-    return ids
+    return ids, context
 
 
 def event(reader: wire.Response, version: int) -> EntryEvent | None:
@@ -74,7 +78,7 @@ def event(reader: wire.Response, version: int) -> EntryEvent | None:
     numbers = {0: 0, 6: 0}
     flags: set[int] = set()
     data = {2: b"", 3: b"", 4: b""}
-    ids = _properties(reader, numbers, data, flags)
+    ids, context = _properties(reader, version, numbers, data, flags)
     if reader.pos != len(reader.data) or numbers[6] not in (0, 1, 2):
         raise wire.ProtocolError("Invalid event body")
     if 7 in flags:
@@ -86,16 +90,20 @@ def event(reader: wire.Response, version: int) -> EntryEvent | None:
         kind = 2
     if not data[2] or kind not in (1, 2, 3):
         raise wire.ProtocolError("Invalid entry event")
-    return EntryEvent(kind, ids, data[2], data[3], data[4], 5 in flags, numbers[6], 8 in flags, 9 in flags)
+    return EntryEvent(kind, ids, data[2], data[3], data[4], 5 in flags, numbers[6], 8 in flags, 9 in flags, context)
 
 
 def closed_channel(reader: wire.Response) -> int:
-    if reader.packed() not in (wire.MESSAGING, 4):
+    version = reader.packed()
+    if version not in (wire.MESSAGING, 4):
         raise wire.ProtocolError("Invalid channel close version")
     reader.expect(0, pof._INT32)
     channel = reader.packed()
     # An exceptional close, service loss or EOF is a gap, never evidence of destroy.
-    reader.expect(1, pof._NULL, -1)
+    reader.expect(1, pof._NULL)
+    if version == 4:
+        reader.optional_trace(2)
+    reader.expect(-1)
     if channel <= 0 or reader.pos != len(reader.data):
         raise wire.ProtocolError("Invalid cache channel close")
     return channel

@@ -205,6 +205,8 @@ while waiting. ``delay_millis`` is a positive signed 32-bit collection window
 starting at the first admission. Capacity, a repeated serialized key, a
 change between writes and removals, or a change in expiry closes a batch.
 Each gRPC call supplying ``metadata`` runs alone. On v1 it uses its own stream.
+A native call with :ref:`explicit trace context <extend-tracing>` runs alone
+in both read and write bundlers, including on older proxies.
 
 Puts use ``put_all``. Omitting ``ttl`` on a bundled put uses the handle's
 configured expiry. Explicit zero requests the service default. Nonzero
@@ -214,7 +216,7 @@ the private stream's member before sending the batch. For preframed POF values u
 with the same restrictions on typed full listeners as ``encoded().put_all``.
 
 On Extend, zero expiry uses ``PutAll``. Nonzero expiry (including
-``-1`` or an inherited default) requires NamedCache 11 and the
+``-1`` or an inherited default) requires NamedCache 11 or later and the
 ``PutAllWithExpiry`` processor (POF type 493) on the deployment.
 The client checks the negotiated version at dispatch, including after
 reconnection. On NamedCache 10 the call fails locally and the worker

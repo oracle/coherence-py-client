@@ -21,7 +21,7 @@ from coherence import (
 from coherence import _extend_queue_wire as wire
 from coherence import _extend_wire
 from coherence import _pof as pof
-from tests.unit.test_extend import DOWNGRADED, ENDPOINT, Peer, Script, extend_options
+from tests.unit.test_extend import DOWNGRADED, ENDPOINT, V11, Peer, Script, extend_options
 
 # Stock CE 26.10 vectors from the Go #461 queue_test.go exchange.
 EMPTY = bytes.fromhex("158a0d010042ffffffffffffffffff0140")
@@ -107,7 +107,7 @@ def queue_peer() -> Script:
 
 
 async def session_for(monkeypatch: pytest.MonkeyPatch, *others: Peer) -> Session:
-    cache = Script()
+    cache = Script(V11)
     cache.ensure(URI)
     peers = iter((cache, *others))
     monkeypatch.setattr(asyncio, "open_connection", lambda host, port: next(peers).connect(host, port))

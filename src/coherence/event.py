@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2027, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -22,6 +22,7 @@ from pymitter import EventEmitter
 
 import coherence.client
 
+from . import _extend_trace
 from ._repair import _validate_predicate, _validate_value_extractor
 from .cache_service_messages_v1_pb2 import MapEventMessage
 from .extractor import ValueExtractor
@@ -116,6 +117,7 @@ class _EntryEvent:
     transformation_state: int
     priming: bool
     expired: bool
+    trace: _extend_trace.Trace | None = field(default=None, repr=False)
 
 
 class MapEvent(Generic[K, V]):
@@ -146,6 +148,7 @@ class MapEvent(Generic[K, V]):
         self._source: coherence.client.NamedMap[K, V] = source
         self._serializer: Serializer = serializer
         self._key_bytes: bytes = response.key
+        self._trace = response.trace if isinstance(response, _EntryEvent) else None
         if isinstance(response, _EntryEvent):
             self._new_value_bytes = response.new_value
             self._old_value_bytes = response.old_value
@@ -157,6 +160,11 @@ class MapEvent(Generic[K, V]):
         self._expired: bool | None = getattr(response, "expired", None)
         self._synthetic: bool = response.synthetic or bool(response.id & 8)
         self._priming: bool = response.priming or bool(response.id & 64)
+
+    @property
+    def extend_trace(self) -> tuple[str, str] | None:
+        """The remote (traceparent, tracestate) on an Extend event, if present and valid."""
+        return self._trace
 
     @property
     def expired(self) -> bool | None:
@@ -392,6 +400,7 @@ class ProjectedEvent(Generic[K, E]):
     synthetic: bool
     priming: bool
     expired: bool | None
+    extend_trace: tuple[str, str] | None = field(default=None, repr=False, compare=False)
 
 
 class ProjectionSubscription(Generic[K, V]):
@@ -744,7 +753,10 @@ class _MapEventsManager(Generic[K, V], ABC):
             return
         self._callbacks.append((event, users))
         if self._worker is None:
-            self._worker = asyncio.create_task(self._dispatch_callbacks(generation))
+            # Delivery can run under a subscribing or unrelated requesting
+            # task. Only the event itself carries the remote trace.
+            with _extend_trace.scope(None):
+                self._worker = asyncio.create_task(self._dispatch_callbacks(generation))
 
     async def _dispatch_callbacks(self, generation: int) -> None:
         task = asyncio.current_task()
@@ -807,6 +819,7 @@ class _MapEventsManager(Generic[K, V], ABC):
                     event.synthetic,
                     event.priming,
                     event.expired,
+                    event.extend_trace,
                 )
             )
 

@@ -146,7 +146,11 @@ class Request(Generic[T]):
         return self.code in _MUTATIONS
 
     def packet(self, channel: int, version: int, sequence: int) -> bytes:
-        return wire.packet(ints(channel, self.code, version, 0, pof._INT64, sequence) + self.fields + ints(-1))
+        fields = self.fields
+        if item := wire.trace_property(self.code, version):
+            index, headers = item
+            fields += ints(index) + pof.encode_raw(headers)
+        return wire.packet(ints(channel, self.code, version, 0, pof._INT64, sequence) + fields + ints(-1))
 
 
 def ack(response: wire.Response) -> None:

@@ -186,7 +186,11 @@ def assert_route(session: Session, port: int, generation: int) -> None:
     assert profile.extend_generation == generation
     assert profile.extend_endpoint == f"127.0.0.1:{port}"
     assert profile.supports("lookup")
-    assert profile.extend_named_cache_version == 11 and profile.supports("is_ready")
+    assert (
+        profile.extend_cache_service_version == 2
+        and profile.extend_named_cache_version == 12
+        and profile.supports("is_ready")
+    )
 
 
 @pytest.mark.asyncio

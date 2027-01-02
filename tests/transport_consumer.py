@@ -130,8 +130,8 @@ async def mixed(port: int, proxy: int, version: int) -> None:
         assert native.transport is Transport.EXTEND and caps.grpc_cache_version is None
         assert (caps.extend_messaging_version, caps.extend_cache_service_version, caps.extend_named_cache_version) == (
             3,
-            1,
-            11,
+            2,
+            12,
         )
         assert caps.supports("is_ready") and caps.supports("entry_pages")
         assert caps.supports("entry_pager") and not caps.supports("ordered_pages")
