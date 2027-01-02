@@ -17,7 +17,7 @@ through the same native connection code. gRPC remains the default.
 The test uses a direct TCP connection to the Java proxy.
 
 [Python #595](https://github.com/oracle/coherence-py-client/issues/595)
-covers bundled reads, puts and confirmed removals on all three cache protocol
+covers bundled reads, puts and confirmed removals on the negotiated cache protocol
 versions. The readiness peers verify stored values after the client exits.
 The CE 26.10 proof also checks associated keys, mapped nulls and typed
 and encoded near readers. It holds a reply after a second session sees
@@ -40,7 +40,7 @@ export EXTEND_GRPC_CLASSPATH="$(mktemp -d)/classpath"
 mvn -B -ntp -f tests/coherence-server/pom.xml -Pgrpc -Dcoherence.version=26.10 \
   org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \
   -Dmdep.outputFile="$EXTEND_GRPC_CLASSPATH"
-poetry run python -m pytest -q -s tests/extend_proof.py tests/extend_connectivity.py
+poetry run python -m pytest -q -s tests/extend_proof.py tests/extend_connectivity.py tests/extend_continuous.py
 ```
 
 The first test suite uses recorded and scripted replies and requires no
@@ -49,18 +49,39 @@ CI jobs with the original 26.10 core pinned independently of later patches.
 
 ## Verify cache readiness
 
-The CI job also runs `test_java_readiness` on three SHA-256 pinned core JARs.
+The CI job also runs `test_java_readiness` on four SHA-256 pinned core JARs.
 For local coverage set `EXTEND_COHERENCE_V10_JAR` to the CE 14.1.1-0-29 JAR
-and `EXTEND_COHERENCE_V11_JAR` to the CE 14.1.2-0-10 JAR in addition to
-`EXTEND_COHERENCE_JAR` above. The two older cases skip when their paths
+`EXTEND_COHERENCE_V11_JAR` to the CE 14.1.2-0-10 JAR, and
+`EXTEND_COHERENCE_V12_JAR` to the CE 15.1.1-0-6 JAR in addition to
+`EXTEND_COHERENCE_JAR` above. The older cases skip when their paths
 are omitted. Each case runs a fresh isolated proxy.
 
 [ReadyPeer.java](ReadyPeer.java) and [readiness.xml](readiness.xml) match
 the [Go readiness proof](https://github.com/oracle/coherence-go-client/tree/7830a11dd3e4a8c929f2e689a75489933f404f13/coherence/internal/extend/testdata).
 Java seeds a stored key and checks that a second service has no storage owners.
 The oldest proxy selects NamedCache 10. Python rejects readiness there
-without sending request 61. The other proxies select 11 and 12 respectively and return true
+without sending request 61. The other proxies select 11, 12 and 13 respectively and return true
 and false for the two services. Java verifies the Python write in every case.
+
+## Verify maintained aggregation
+
+[Python #599](https://github.com/oracle/coherence-py-client/issues/599)
+adds [continuous tests](../../extend_continuous.py) to the installed suite.
+The four readiness profiles reject request 62 below NamedCache 13 and
+verify Count/LongSum and empty selections on 13. The same stock CE 26.10
+[Java remote peer](ContinuousPeer.java) registers a shared Count;
+Python gRPC registers a LongSum queried through native Extend and Java.
+Java verifies storage, release does not remove definitions, and explicit
+removal affects equivalent peers.
+
+[The owner peer](ContinuousOwnerPeer.java) adapts the
+[Go qualification](https://github.com/oracle/coherence-go-client/tree/53d1ba72a1c106419f9ef1fe42372e3736d25736/coherence/internal/extend/testdata/continuous).
+A storage-disabled current proxy must reject registration with a sole
+15.1.1 owner and accept it with a sole 26.10 owner. This does not qualify a
+rolling mixed-owner cohort. Independent sessions confirm applied register
+and remove operations while an opaque relay holds their replies. Canceling
+those calls preserves uncertainty without replay or automatic reinstall.
+The test retains actual class origins and checks every owned JVM exit.
 
 ## Verify native tracing
 
@@ -84,7 +105,7 @@ profiles without any Java telemetry libraries.
 ## Verify numbered queries
 
 [Python #597](https://github.com/oracle/coherence-py-client/issues/597)
-uses the same three deployments. Check forward, reverse and direct pages,
+uses the same four deployments. Check forward, reverse and direct pages,
 ties, missing keys, mapped nulls and a short final page. The proxy returns
 a member cookie for unordered pages. For ordered pages it can send a
 prefix of candidates in arbitrary order. Sort and slice on the client.
@@ -143,7 +164,7 @@ one storage member with a TCP proxy and seeds a parcel under a composite
 key (10001, tenant `shipment`, long ID 9000000001).
 
 Python opens two connections for each of the internal and public exchanges. Both connections use Messaging 3, CacheService 2
-and NamedCache 12. Channel zero may reply with its pre-negotiation factory
+and NamedCache 13. Channel zero may reply with its pre-negotiation factory
 version 4. After ensuring the cache, the client accepts its returned channel
 on the same connection. Control messages use indexed POF properties. Each
 application key and value is a Java Binary containing a complete POF frame.
@@ -227,8 +248,7 @@ on a later call. The scripted tests cover malformed and late notifications,
 storage loss, consumer overflow and unacknowledged changes.
 
 [Python #596](https://github.com/oracle/coherence-py-client/issues/596)
-checks key, current-entry and proposed-value guards on NamedCache 10, 11
-and 12. On CE 26.10 an independent session races changes against view
+checks key, current-entry and proposed-value guards on NamedCache 10 through 13. On CE 26.10 an independent session races changes against view
 membership, checks expiry and reads a registered POF record. With a
 write reply held, that session replaces the applied 77 with 78. Canceling
 the first call must preserve 78 and the read-only transition after

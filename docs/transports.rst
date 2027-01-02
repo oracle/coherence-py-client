@@ -88,7 +88,7 @@ of a topic or queue.
      - Native Extend
    * - Cache access
      - Default JSON or explicit POF. CacheService v1 or legacy v0.
-     - Explicit POF. Messaging 3, CacheService 2 or 1 and NamedCache 12
+     - Explicit POF. Messaging 3, CacheService 2 or 1 and NamedCache 13
        through 10. Cache-level readiness requires 11 or later.
    * - :ref:`Native trace context <extend-tracing>`
      - No effect on gRPC calls.
@@ -104,8 +104,8 @@ of a topic or queue.
        CacheService 2 supports continuous aggregation and CacheService 3
        adds :ref:`ordered-query-pages`.
      - One-shot aggregates, bounded transfers, local ordering and
-       :ref:`native-numbered-pages`. No resumable cursor or maintained
-       aggregate.
+       :ref:`native-numbered-pages`. NamedCache 13 supports maintained POF
+       count and long sum on eligible storage. No resumable cursor.
    * - Events and views
      - Listeners, near caches, read-only and guarded writable views.
      - Listeners, near caches, read-only and :ref:`guarded writable
@@ -141,17 +141,25 @@ What the installed wheel tests cover
   one POF storage member and separate IPv4 loopback ports. With v1 enabled
   and then disabled on fresh servers, the default gRPC JSON session and
   explicit gRPC POF session negotiate v1 and then v0. Native Extend uses
-  the same 3/2/12 profile in both runs. The Java peer verifies both edits
+  the same 3/2/13 profile in both runs. The Java peer verifies both edits
   to an inherited portable object, including preservation of a middle class
   and nested fields unknown to Python.
 * Separate readiness checks use CE 14.1.1-0-29 (NamedCache 10),
-  14.1.2-0-10 (NamedCache 11) and 26.10 (NamedCache 12). They cover unsupported, ready
+  14.1.2-0-10 (NamedCache 11), 15.1.1-0-6 (NamedCache 12) and 26.10
+  (NamedCache 13). They cover unsupported, ready
   and no-storage behavior, cache reads and writes, and the three
   guarded view policies. CE 26.10 also covers direct POF property
   proposals, timed writes and recovery after a lost confirmation.
 * CE 15.1.1-0-6 and 26.10 verify W3C propagation with an in-memory Java
   exporter. The peer follows the delivered event through storage to the
   originating write and checks the next untraced write independently.
+* Maintained aggregation uses Count and LongSum with frozen definitions.
+  Stock CE 26.10 covers Java remote Extend, Python native Extend and Python
+  gRPC CacheService 2 on the same POF cache. A separate storage-disabled v13
+  proxy is tested with a sole CE 26.10 eligible owner and a sole CE 15.1.1
+  ineligible owner. This is not a rolling mixed-owner qualification.
+  Independent sessions witness applied registration and removal before
+  cancellation of withheld confirmations.
 * On CE 26.10, separate tests cover two-proxy mTLS discovery
   and redirection, graceful and abrupt loss, listener recovery, queue
   expiry and independent Topics connections. These tests do not establish

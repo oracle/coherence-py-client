@@ -2,15 +2,17 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""Shared, server-maintained aggregates on a dedicated CacheService subchannel."""
+"""Shared, server-maintained definitions on gRPC and native Extend."""
 
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 
+from . import _pof
 from . import aggregator as a
 from . import cache_service_messages_v1_pb2 as pb
+from . import pof
 from ._cache_rpc import read_response, unary
 from ._messaging import pack, timeout
 from ._repair import _validate_predicate
@@ -18,10 +20,11 @@ from .cache_service_messages_v1_pb2 import ContinuousAggregationRequest as Defin
 from .event import MapLifecycleEvent
 from .filter import Filter, Filters
 from .proxy_service_v1_pb2_grpc import ProxyServiceStub
+from .transport import Transport
 from .util import BytesValueTransformer, CacheIdTransformer, RequestFactoryV1
 
 if TYPE_CHECKING:
-    from .client import NamedCacheClientV1
+    from .client import _NearCacheClient
 
 R = TypeVar("R")
 _SUPPORTED = (
@@ -42,8 +45,11 @@ class ContinuousAggregation(Generic[R]):
     operation may have reached the service. Calls are never replayed.
     """
 
-    def __init__(self, cache: NamedCacheClientV1[Any, Any], aggregator: a.EntryAggregator[R], predicate: Filter | None):
-        if type(aggregator) not in _SUPPORTED or (
+    def __init__(self, cache: _NearCacheClient[Any, Any], aggregator: a.EntryAggregator[R], predicate: Filter | None):
+        self._native = cache.session.transport is Transport.EXTEND
+        long_sum = cache.session.format == "pof" and type(aggregator) is a.LongSumAggregator
+        supported = (a.CountAggregator,) if self._native else _SUPPORTED
+        if (type(aggregator) not in supported and not long_sum) or (
             isinstance(aggregator, a.AbstractComparableAggregator) and aggregator.comparator is not None
         ):
             raise ValueError("Unsupported continuous aggregator")
@@ -53,6 +59,16 @@ class ContinuousAggregation(Generic[R]):
         self._cache = cache
         self._filter = cache._serializer.serialize_control(predicate)
         self._agent = cache._serializer.serialize_control(aggregator)
+        self._result_type = pof.Int64 if long_sum else pof.Int32 if self._native else None
+
+    def _read_result(self, frame: bytes) -> R | None:
+        # Known native/LongSum scalars never invoke an application POF reader.
+        if not frame and not self._native and self._result_type is pof.Int64:
+            return None  # A completed v1 scalar response can carry transport null.
+        value = _pof._Reader(frame, framed=True).root()
+        if type(value) is not self._result_type and not (value is None and self._result_type is pof.Int64):
+            raise ValueError("Invalid continuous aggregate result")
+        return cast(R | None, value)
 
     async def register(self) -> None:
         """Install this definition and wait for the service to acknowledge it."""
@@ -71,6 +87,12 @@ class ContinuousAggregation(Generic[R]):
 
         cache = self._cache
         session = cache.session
+        if self._native:
+            from ._extend_client import _ExtendCache
+
+            assert isinstance(cache, _ExtendCache)
+            result = await cache._continuous(self._filter, self._agent, operation)
+            return self._read_result(cast(bytes, result)) if operation == Definition.Query else None
         async with asyncio.timeout(timeout(session)):
             await _wait_for_cache(cache)
             rpc = ProxyServiceStub(session.channel).subChannel(wait_for_ready=session._ready_enabled)
@@ -108,6 +130,10 @@ class ContinuousAggregation(Generic[R]):
         definition = Definition(operation=operation, filter=self._filter, aggregator=self._agent)
         request = pb.NamedCacheRequest(type=pb.ContinuousAggregation, cacheId=target, message=pack(definition))
         decoder = (
-            BytesValueTransformer[R](cache._serializer, control_result=True) if operation == Definition.Query else None
+            BytesValueTransformer[R](
+                cache._serializer, control_result=True, aggregate=self._read_result if self._result_type else None
+            )
+            if operation == Definition.Query
+            else None
         )
         return await unary(rpc, init.id + 2, request, decoder)

@@ -379,12 +379,16 @@ class NamedMap(abc.ABC, Generic[K, V]):
     ) -> ContinuousAggregation[R]:
         """Freeze a server-maintained aggregate without registering it.
 
-        Supports count, min, max, sum, average and distinct with an optional
-        view predicate. Requires gRPC v1, CacheService protocol 2 and compatible
-        storage members. Call register(), query() and remove() explicitly.
+        gRPC supports count, min, max, sum, average and distinct on CacheService
+        protocol 2. POF also supports long_sum. Native Extend supports POF count
+        and long_sum on NamedCache 13. Both require compatible storage members.
+        Call register(), query() and remove() explicitly; equivalent definitions
+        share server state independently of the handle's lifetime.
         """
-        if not isinstance(self, NamedCacheClientV1):
-            raise OperationNotSupportedError("Continuous aggregation requires gRPC v1")
+        from ._extend_client import _ExtendCache
+
+        if not isinstance(self, (NamedCacheClientV1, _ExtendCache)):
+            raise OperationNotSupportedError("Continuous aggregation requires gRPC v1 or native Extend")
         if not self.active or self.session.closed:
             raise RuntimeError("Cache released or session closed")
         return ContinuousAggregation(self, aggregator, filter)

@@ -10,15 +10,15 @@ import grpc
 import pytest
 from google.protobuf.wrappers_pb2 import BytesValue, Int32Value
 
-from coherence import Aggregators, Filters
+from coherence import Aggregators, Extractors, Filters
 from coherence import cache_service_messages_v1_pb2 as pb
-from coherence import request_timeout
+from coherence import pof, request_timeout
 from coherence._messaging import RemoteError, pack, unpack
 from coherence.client import NamedCacheClientV1, OperationNotSupportedError
 from coherence.common_messages_v1_pb2 import Complete, ErrorMessage
 from coherence.comparator import InverseComparator
 from coherence.proxy_service_messages_v1_pb2 import InitResponse
-from coherence.serialization import JSONSerializer
+from coherence.serialization import JSONSerializer, PofSerializer
 from tests.unit.test_messaging import Wire
 from tests.unit.test_near_invalidation import session
 
@@ -170,3 +170,40 @@ async def test_unsupported_definition(source: Any) -> None:
         with pytest.raises(ValueError, match="predicate"):
             source.continuous_aggregation(Aggregators.count(), restricted)
         stub.assert_not_called()
+
+
+@pytest.mark.parametrize("value", [pof.Int64(9007199254740993), None, "transport-null"])
+async def test_pof_long_sum_shared_definition(value: Any) -> None:
+    client = session()
+    client.scope = "orders"
+    client.format = "pof"
+    codec = PofSerializer()
+    source = NamedCacheClientV1("totals", client, codec)
+    agent = Aggregators.long_sum(Extractors.identity())
+    definition = source.continuous_aggregation(agent)
+    wire = Wire()
+    async with asyncio.timeout(3):
+        with patch("coherence.continuous.ProxyServiceStub") as stub:
+            stub.return_value.subChannel.return_value = wire
+            task = asyncio.create_task(definition.query())
+            init = await wire.sent.get()
+            assert init.init.format == "pof" and init.init.protocolVersion == 2
+            wire.respond(init.id, init=InitResponse(protocolVersion=2))
+            ensure = await wire.sent.get()
+            wire.respond(ensure.id, message=pack(pb.NamedCacheResponse(cacheId=37)))
+            wire.respond(ensure.id, complete=Complete())
+            request = await wire.sent.get()
+            body = unpack(unpack(request.message, pb.NamedCacheRequest()).message, pb.ContinuousAggregationRequest())
+            assert body.aggregator == codec.serialize_control(agent)
+            assert body.filter == codec.serialize_control(Filters.always()) and body.operation == 3
+            data = b"" if value == "transport-null" else codec.serialize(value)
+            wire.respond(
+                request.id, message=pack(pb.NamedCacheResponse(cacheId=37, message=pack(BytesValue(value=data))))
+            )
+            await asyncio.sleep(0)
+            assert not task.done()
+            wire.respond(request.id, complete=Complete())
+            result = await task
+            expected = None if value == "transport-null" else value
+            assert result == expected and type(result) is type(expected)
+            assert wire.cancelled

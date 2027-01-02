@@ -1,0 +1,19 @@
+<?xml version="1.0"?>
+<!-- Copyright (c) 2027 Oracle and/or its affiliates.
+     Licensed under the Universal Permissive License v 1.0 at https://oss.oracle.com/licenses/upl. -->
+<cache-config xmlns="http://xmlns.oracle.com/coherence/coherence-cache-config">
+  <caching-scheme-mapping>
+    <cache-mapping><cache-name>available</cache-name><scheme-name>remote</scheme-name></cache-mapping>
+  </caching-scheme-mapping>
+  <caching-schemes>
+    <remote-cache-scheme>
+      <scheme-name>remote</scheme-name><service-name>ContinuousRemote</service-name>
+      <initiator-config>
+        <tcp-initiator><remote-addresses><socket-address>
+          <address>127.0.0.1</address><port system-property="proof.port"/>
+        </socket-address></remote-addresses></tcp-initiator>
+        <serializer>pof</serializer>
+      </initiator-config>
+    </remote-cache-scheme>
+  </caching-schemes>
+</cache-config>

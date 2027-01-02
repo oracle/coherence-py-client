@@ -19,5 +19,5 @@ env/bin/python -I "$root/tests/wheel_install.py" "$wheel" "$root"
 
 mkdir -p tests/fixtures
 touch tests/__init__.py
-cp "$root"/tests/{transport_grpc,transport_consumer,extend_peer,extend_proof,extend_connectivity,extend_topics,extend_queues}.py tests/
+cp "$root"/tests/{transport_grpc,transport_consumer,extend_peer,extend_proof,extend_connectivity,extend_topics,extend_queues,extend_continuous}.py tests/
 cp -R "$root/tests/fixtures/extend" tests/fixtures/

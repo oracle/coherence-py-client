@@ -74,7 +74,8 @@ def free_port(exclude: int = 0) -> int:
             except OSError:
                 continue
             port = int(address[1])
-            if port != exclude:
+            # Java cannot use base 65535 for its multiplexed cluster subports.
+            if port != exclude and port < 65535:
                 return port
     raise RuntimeError("No available loopback port for the Extend proof")
 

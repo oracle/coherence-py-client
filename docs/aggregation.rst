@@ -203,7 +203,8 @@ example, suppose a cache holds two Java Long values, ``2**60 + 1`` and
   aliases from `Java #264 <https://github.com/oracle/coherence/issues/264>`_
   on the deployment. Older servers can reject these requests. Python does
   not infer support from version labels, substitute decimal arithmetic,
-  retry, or enable these controls for continuous aggregation.
+  or retry. Continuous aggregation admits only POF ``long_sum`` from this
+  explicit numeric family, under the separate requirements below.
   The existing ``sum`` and ``average`` requests keep their decimal arithmetic.
 
 Check older deployments before using ``double_max``. On affected servers
@@ -245,19 +246,41 @@ call ``query()`` directly. Closing a session or releasing a cache leaves
 the registration in place. Removal affects all clients. Use a new handle
 to access the definition after releasing the original cache.
 
-Supported aggregators are ``count``, ``min``, ``max``, ``sum``, ``average`` and
-``distinct``. Continuous minima and maxima use natural order only.
+On gRPC, supported aggregators are ``count``, ``min``, ``max``, ``sum``,
+``average`` and ``distinct``, plus ``long_sum`` on POF sessions. Continuous
+minima and maxima use natural order only. Native Extend supports POF
+``count`` and ``long_sum``. This does not enable the explicit numeric JSON
+aggregators for continuous use or change default decimal arithmetic.
 The filter follows the continuous query view predicate rules
-and defaults to all entries. Results use the ordinary aggregation codec,
-including null results for an empty selection where applicable.
+and defaults to all entries. An empty count is zero; a long sum with no
+numeric inputs is ``None``. Native counts return ``pof.Int32`` and POF long
+sums return exact ``pof.Int64``, including Java's signed 64-bit overflow.
+Their raw result widths are checked before any application POF reader runs.
+The other gRPC operations retain their ordinary aggregation codecs.
 
-This feature needs a gRPC v1 session and CacheService protocol 2. Each
+The gRPC path needs a v1 session and CacheService protocol 2. Each
 operation negotiates a separate stream with one request deadline. A v0
 session or a proxy that negotiates only protocol 1 raises
 ``OperationNotSupportedError``. All storage members must also support the
 operation. The service can reject registration in a mixed cluster even
 after successful negotiation. Ordinary cache operations remain available.
 
+Native Extend requires NamedCache 13 on the current connection. Each
+operation checks the negotiated binding again, including after recovery.
+Older connections reject locally before dispatch. A ready v13 proxy is
+not evidence that its storage owners support maintained aggregation; the
+service still checks eligibility. ``session.capabilities`` reports adapter
+and negotiated protocol support, not current owner eligibility.
+
+Equivalent serialized definitions share one registration across compatible
+Java, gRPC and Extend clients on the same cache and service. A handle does
+not own that registration. Recovery never reinstalls it, and releasing a
+handle never sends an implicit removal.
+
 A timeout or cancellation can occur after the service applied a change.
 The client never retries automatically. Check the shared definition before
-deciding whether to repeat a registration or removal.
+deciding whether to repeat a registration or removal. Native dispatched
+registration or removal failures retain Python's conservative
+``WriteOutcomeUnknown`` behavior, including an attached remote rejection
+cause. Cancellation retains ``CancelledError`` with that uncertainty as
+its cause. Neither an exception nor local cancellation promises rollback.

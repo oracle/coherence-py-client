@@ -20,7 +20,7 @@ from .pof import PofFrame
 from .transport import _Endpoint
 
 MESSAGING, SERVICE = 3, 1
-SERVICE_CURRENT, CACHE_CURRENT, CACHE_MIN = 2, 12, 10
+SERVICE_CURRENT, CACHE_CURRENT, CACHE_MIN = 2, 13, 10
 # Message numbers are local to each protocol.
 OPEN_CONNECTION, OPEN_CHANNEL, ACCEPT_CHANNEL, CHANNEL_CLOSED = 1, 11, 13, 20
 ENSURE_CACHE = 1
@@ -80,6 +80,7 @@ _CACHE_TRACE = {
     8: 2,  # Clear
     51: 3,  # AggregateKeys
     52: 3,  # AggregateFilter
+    62: 3,  # ContinuousAggregation inherits AggregateFilter
     53: 3,  # Invoke
     54: 3,  # InvokeKeys
     REMOVE: 3,

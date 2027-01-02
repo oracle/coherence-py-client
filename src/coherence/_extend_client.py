@@ -170,9 +170,14 @@ class ExtendSession(Session):
                 extend_topic_service_version=topic_version,
                 extend_named_topic_version=topic_version,
             )
+        operations = _EXTEND
+        if self._connection.cache_version >= 11:
+            operations |= {"is_ready"}
+        if self._connection.cache_version >= 13:
+            operations |= {"continuous_aggregation"}
         return SessionCapabilities(
             Transport.EXTEND,
-            _EXTEND | {"is_ready"} if self._connection.cache_version >= 11 else _EXTEND,
+            operations,
             extend_messaging_version=_extend_wire.MESSAGING,
             extend_cache_service_version=self._connection.service_version,
             extend_named_cache_version=self._connection.cache_version,
@@ -433,11 +438,13 @@ class _ExtendCache(_NearCacheClient[K, V]):
                 connection = await owner._current(deadline)
                 if request.code == op.READY and connection.cache_version < 11:
                     raise OperationNotSupportedError("Cache readiness requires NamedCache 11")
+                if request.code == op.CONTINUOUS and connection.cache_version < 13:
+                    raise OperationNotSupportedError("Continuous aggregation requires NamedCache 13")
                 channel = await connection.ensure(self.name, deadline)
             self._check_active()
             return await channel.execute(request, deadline, guard=guard), channel
 
-        if request.mutation and request.code != op.INDEX:
+        if request.mutation and request.code not in (op.INDEX, op.CONTINUOUS):
             with (
                 _CacheMutation.for_frames(self, request.targets)
                 if request.targets is not None
@@ -489,6 +496,14 @@ class _ExtendCache(_NearCacheClient[K, V]):
 
     async def _send(self, request: op.Request[T], deadline: float) -> T:
         value, _ = await self._exchange(request, deadline)
+        return value
+
+    async def _continuous(self, predicate: bytes, agent: bytes, action: int) -> bytes | None:
+        deadline = self._start()
+        fields = op.ints(1) + op.inline(predicate) + op.ints(2) + op.inline(agent)
+        request = op.Request(op.CONTINUOUS, fields, op.result if action == 3 else op.ack, action=action)
+        value, _ = await self._exchange(request, deadline, guard=self._check_active)
+        self._check_active()
         return value
 
     async def _stream(

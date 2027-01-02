@@ -102,7 +102,7 @@ plaintext explicitly. Use TLS for remote proxies.
             await session.close()
 
 Use ``await Session.create(options)`` to negotiate Messaging 3, CacheService 2 or 1
-and NamedCache 12, 11 or 10. The synchronous constructor remains gRPC-only. Extend takes a
+and NamedCache 13 through 10. The synchronous constructor remains gRPC-only. Extend takes a
 snapshot of the optional ``pof_context`` at connection time and uses the existing
 POF key and value codecs. Supply application keys without routing decorations. A custom gRPC
 address, channel options, gRPC TLS settings, expiry qualifications or
