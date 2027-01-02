@@ -138,6 +138,15 @@ async def native_operations(session: coherence.Session, monkeypatch: pytest.Monk
         second: pof.Int64(79),
     }
 
+    assert {key async for key in await related.keys()} == {first, second}
+    widths: coherence.NamedCache[Any, Any] = await session.get_cache("widths")
+    narrow, wide = pof.Int32(42), pof.Int64(42)
+    await widths.put_all({narrow: None, wide: "present"})
+    assert {k async for k in await widths.keys()} == {narrow, wide}
+    selected = Filters.for_keys(Filters.always(), [narrow, pof.Int64(43)])
+    assert [k async for k in await widths.keys(selected)] == [narrow]
+    assert [k async for k in await widths.keys(Filters.never())] == []
+
     data: coherence.NamedCache[Any, Any] = await session.get_cache("timers")
     assert not await data.remove_mapping("missing", None)
     assert await data.invoke("missing", Processors.extract()) is None
@@ -165,10 +174,12 @@ async def native_operations(session: coherence.Session, monkeypatch: pytest.Monk
     pages: coherence.NamedCache[pof.Int32, str] = await session.get_cache("pages")
     read_page = op.Traversal.read
     counts: list[int] = []
+    sizes: list[int] = []
 
     def observe(traversal: op.Traversal, response: Any) -> op.Page:
         page = read_page(traversal, response)
         counts.append(len(page.rows))
+        sizes.append(len(response.data))
         return page
 
     with monkeypatch.context() as patch:
@@ -177,6 +188,19 @@ async def native_operations(session: coherence.Session, monkeypatch: pytest.Monk
         assert len(counts) > 1 and len(rows) == sum(counts) == 257
         assert all(value == str(key.value) + "-" + "x" * 4096 for key, value in rows.items())
         query = counts.copy()
+        entry_bytes = sum(sizes)
+        counts.clear()
+        sizes.clear()
+        assert {k async for k in await pages.keys()} == set(rows)
+        key_bytes = sum(sizes)
+        assert key_bytes < 16 * 1024 < 1024 * 1024 < entry_bytes
+        counts.clear()
+
+        large: coherence.NamedCache[str, pof.Int32] = await session.get_cache("large-keys")
+        names = {k async for k in await large.keys(by_page=True)}
+        assert len(counts) > 1 and len(names) == sum(counts) == 257
+        assert all(k.partition("-")[2] == "k" * 4096 for k in names)
+        print(f"Verified keys-only transfers, {key_bytes} vs {entry_bytes} entry bytes, large keys {counts}")
         counts.clear()
         assert {r.key: r.value async for r in await pages.invoke_all(Processors.extract())} == rows
         assert len(counts) > 1 and sum(counts) == 257
@@ -283,6 +307,12 @@ async def event_exchange(first: coherence.Session, second: coherence.Session) ->
             await reader.projected_view(Filters.always(), str) as local,
         ):
             assert set(await keys.snapshot()) == {"key", "other", "nullable"}
+            await writer.put("late", None)
+            while not await keys.contains_key("late"):
+                await asyncio.sleep(0.01)
+            await writer.remove("late")
+            while await keys.contains_key("late"):
+                await asyncio.sleep(0.01)
             assert await extracted.contains_key("nullable") and await extracted.get("nullable") is None
             assert await extracted.get("key") == await local.get("key") == "two"
         async with await reader.near() as front, await reader.view(Filters.always()) as view:

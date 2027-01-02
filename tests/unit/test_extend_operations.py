@@ -15,10 +15,11 @@ from coherence import _extend_operations as op
 from coherence import _extend_wire as wire
 from coherence import _pof, pof
 from coherence.aggregator import Aggregators
-from coherence.filter import Filters, _PageFilter
+from coherence.filter import Filters, MapEventFilter, _PageFilter
 from coherence.processor import Processors
 from coherence.serialization import PofSerializer
 from tests.unit.test_extend import DOWNGRADED, Peer, ensure_reply, public_cache
+from tests.unit.test_extend_listeners import managed, update
 
 
 @pytest_asyncio.fixture
@@ -30,12 +31,16 @@ async def peer(monkeypatch: pytest.MonkeyPatch) -> Peer:
     return stub
 
 
-def page(request: int, *keys: str, cookie: bytes | None = None, invoke: bool = False) -> bytes:
+def page(request: int, *keys: str, cookie: bytes | None = None, invoke: bool = False, keys_only: bool = False) -> bytes:
     header = op.ints(7, 1000, 10, 0, _pof._INT64, request)
-    fmt = op.ints(3) if invoke else op.ints(2, -44, 5)
-    body = op.ints(_pof._MAP, len(keys))
+    fmt = op.ints(2, -43, 4) if keys_only else op.ints(2, -44, 5)
+    if invoke:
+        fmt = op.ints(3)
+    body = op.ints(_pof._COLLECTION if keys_only else _pof._MAP, len(keys))
     for key in keys:
-        body += op.binary(_pof.encode(key)) + op.binary(_pof.encode(None))
+        body += op.binary(_pof.encode(key))
+        if not keys_only:
+            body += op.binary(_pof.encode(None))
     state = b"" if cookie is None else op.ints(6) + op.binary(cookie)
     return header + fmt + body + state + op.ints(7, _pof._NULL, 8, _pof._NULL, -1)
 
@@ -48,6 +53,7 @@ async def test_explicit_empty_and_invalid_controls_never_dispatch(peer: Peer) ->
     await cache.put_all({})
     assert [v async for v in await cache.invoke_all(proc, keys=())] == []
     assert [v async for v in await cache.values(Filters.for_keys(Filters.always(), []))] == []
+    assert [v async for v in await cache.keys(Filters.for_keys(Filters.always(), []))] == []
     with pytest.raises(ValueError, match="Duplicate"):
         await cache.invoke_all(proc, keys=("a", "a"))
     with pytest.raises(ValueError, match="mutually"):
@@ -149,10 +155,172 @@ async def test_continuation_pauses_without_owning_transport(peer: Peer) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bad_page", [page(6, "a"), page(6, "b", cookie=b"next"), page(6, "b")[:-1]])
+@pytest.mark.parametrize("view", [False, True])
+async def test_key_selection_on_every_fragment(peer: Peer, view: bool) -> None:
+    session, cache = await public_cache(peer)
+    selector = Filters.for_keys(Filters.always(), ["a", "b"])
+    peer.feed(page(5, "a", cookie=b"next", keys_only=True))
+    peer.feed(page(6, cookie=b"last", keys_only=True))
+    peer.feed(page(7, "b", keys_only=True))
+    if view:
+        assert [k async for k in await cache._view_key_frames(selector)] == [_pof.encode("a"), _pof.encode("b")]
+    else:
+        assert [k async for k in await cache.keys(selector, by_page=True)] == ["a", "b"]
+    assert len(peer.sent) == 7
+    for packet, cookie in zip(peer.sent[4:], (None, b"next", b"last")):
+        suffix = op.ints(2, _pof._TRUE)
+        if cookie is not None:
+            suffix += op.ints(3) + op.binary(cookie)
+        assert packet.endswith(suffix + op.ints(-1))
+    await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad", [("a", "a"), ("a", "other")])
+async def test_key_membership_checked_before_delivery(peer: Peer, bad: tuple[str, ...]) -> None:
+    session, cache = await public_cache(peer)
+    peer.feed(page(5, *bad, keys_only=True))
+    with pytest.raises(ValueError, match="Unexpected or duplicate"):
+        await cache.keys(Filters.for_keys(Filters.always(), ["a"]))
+    assert peer.closed
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_key_collection_rejects_decorated_duplicate(peer: Peer) -> None:
+    session, cache = await public_cache(peer)
+    key = _pof.encode("a")
+    header = op.ints(7, 1000, 10, 0, _pof._INT64, 5, 2, -43, 4, _pof._COLLECTION, 2)
+    peer.feed(header + op.Key.decorated(key, key).binary + op.binary(key) + op.ints(7, _pof._NULL, 8, _pof._NULL, -1))
+    with pytest.raises(ValueError, match="Duplicate"):
+        await cache.keys()
+    assert peer.closed
+    await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        op.ints(_pof._MAP, 0),
+        op.ints(_pof._COLLECTION, -1),
+        op.ints(_pof._COLLECTION, 1) + op.binary(_pof.encode(None)),
+        op.ints(_pof._COLLECTION, 1) + _pof.encode_raw("not Binary"),
+        op.ints(_pof._COLLECTION, 1) + op.binary(_pof.encode("a")) + op.binary(_pof.encode("unexpected")),
+    ],
+)
+async def test_malformed_key_payload(peer: Peer, payload: bytes) -> None:
+    session, cache = await public_cache(peer)
+    header = op.ints(7, 1000, 10, 0, _pof._INT64, 5, 2, -43, 4)
+    peer.feed(header + payload + op.ints(7, _pof._NULL, 8, _pof._NULL, -1))
+    with pytest.raises(wire.ProtocolError):
+        await cache.keys()
+    assert peer.closed
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_key_collection_is_not_an_entry_result(peer: Peer) -> None:
+    session, cache = await public_cache(peer)
+    peer.feed(page(5, "a", keys_only=True))
+    with pytest.raises(wire.ProtocolError):
+        await cache.entries()
+    assert peer.closed
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_cancel_key_transfer_discards_the_channel(peer: Peer) -> None:
+    session, cache = await public_cache(peer)
+    peer.feed(page(5, "a", cookie=b"next", keys_only=True))
+    rows = await cache.keys()
+    assert await anext(rows) == "a"
+    peer.wrote.clear()
+    async with asyncio.timeout(2):
+        pending = asyncio.create_task(rows.__anext__())
+        await peer.wrote.wait()
+        await rows.aclose()
+        with pytest.raises(asyncio.CancelledError) as cancelled:
+            await pending
+        assert not isinstance(cancelled.value.__cause__, coherence.WriteOutcomeUnknown)
+    assert peer.closed and len(peer.sent) == 6
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_key_view_subscribes_before_scan_and_repairs_on_same_channel(peer: Peer) -> None:
+    session, cache = await public_cache(peer)
+    codec = PofSerializer()
+
+    async def packet(request: int) -> bytes:
+        await peer.wrote.wait()
+        peer.wrote.clear()
+        assert len(peer.sent) == request
+        return peer.sent[-1]
+
+    async with managed(session):
+        opening = asyncio.create_task(cache.key_view(Filters.always()))
+        for request, mask in ((5, 0x14), (6, 0x09)):
+            subscription = await packet(request)
+            assert op.ints(7, 12, 10, 0, _pof._INT64, request) in subscription
+            assert op.inline(codec.serialize_control(MapEventFilter.from_mask(mask))) in subscription
+            assert subscription.endswith(op.ints(3, _pof._TRUE, 4, _pof._TRUE, -1))
+            peer.reply(7, 10, request, None)
+        scan = await packet(7)
+        assert scan.endswith(op.ints(2, _pof._TRUE, -1))
+        # A matching key leaves during the scan. Do not publish the stale row.
+        remove_id = next(iter(cache._events_manager._filter_id_listener_group_map))
+        peer.feed(update(remove_id, key="gone"))
+        peer.feed(page(7, "a", "gone", keys_only=True))
+        repair = await packet(8)
+        assert not opening.done()
+        selector = Filters.for_keys(Filters.always(), ["gone"])
+        assert op.inline(codec.serialize_control(selector, query=True)) in repair
+        assert repair.endswith(op.ints(2, _pof._TRUE, -1))
+        peer.feed(page(8, keys_only=True))
+        view = await opening
+        assert await view.snapshot() == ("a",)
+        closing = asyncio.create_task(view.close())
+        for request in (9, 10):
+            await packet(request)
+            peer.reply(7, 10, request, None)
+        await closing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lost", [True, False])
+async def test_buffered_key_does_not_outlive_its_channel(peer: Peer, lost: bool) -> None:
+    session, cache = await public_cache(peer)
+    peer.feed(page(5, "a", "b", keys_only=True))
+    rows = await cache.keys()
+    assert await anext(rows) == "a"
+    if lost:
+        peer.reader.feed_eof()
+        with pytest.raises((ConnectionError, asyncio.IncompleteReadError)):
+            await cache.size()
+        with pytest.raises(ConnectionError):
+            await anext(rows)
+    else:
+        await cache.release()
+        with pytest.raises(RuntimeError, match="released"):
+            await anext(rows)
+    assert [k async for k in rows] == []
+    await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_page",
+    [
+        page(6, "a", keys_only=True),
+        page(6, "b", cookie=b"next", keys_only=True),
+        page(6, "b", keys_only=True)[:-1],
+        page(6, "b"),
+    ],
+)
 async def test_no_malformed_second_page_exposed(peer: Peer, bad_page: bytes) -> None:
     session, cache = await public_cache(peer)
-    peer.feed(page(5, "a", cookie=b"next"))
+    peer.feed(page(5, "a", cookie=b"next", keys_only=True))
     peer.feed(bad_page)
     rows = await cache.keys()
     assert await anext(rows) == "a"
@@ -167,7 +335,7 @@ async def test_no_malformed_second_page_exposed(peer: Peer, bad_page: bytes) -> 
 @pytest.mark.parametrize("limit", ["_MAX_ROWS", "_MAX_BYTES", "_MAX_REPLIES", "_MAX_COOKIE"])
 async def test_bounded_traversal(peer: Peer, monkeypatch: pytest.MonkeyPatch, limit: str) -> None:
     session, cache = await public_cache(peer)
-    response = page(5, "a", "b", cookie=b"next")
+    response = page(5, "a", "b", cookie=b"next", keys_only=True)
     monkeypatch.setattr(op, limit, 1)
     peer.feed(response)
     with pytest.raises(wire.ProtocolError):
@@ -179,7 +347,7 @@ async def test_bounded_traversal(peer: Peer, monkeypatch: pytest.MonkeyPatch, li
 @pytest.mark.asyncio
 async def test_release_and_reuse_of_numeric_channel(peer: Peer) -> None:
     session, cache = await public_cache(peer)
-    peer.feed(page(5, "a", cookie=b"next"))
+    peer.feed(page(5, "a", cookie=b"next", keys_only=True))
     results = await cache.keys()
     assert await anext(results) == "a"
     await cache.release()
@@ -195,7 +363,7 @@ async def test_release_and_reuse_of_numeric_channel(peer: Peer) -> None:
 @pytest.mark.asyncio
 async def test_deadline_covers_suspended_consumer(peer: Peer, monkeypatch: pytest.MonkeyPatch) -> None:
     session, cache = await public_cache(peer)
-    peer.feed(page(5, "a", cookie=b"next"))
+    peer.feed(page(5, "a", cookie=b"next", keys_only=True))
     rows = await cache.keys()
     assert await anext(rows) == "a"
     monkeypatch.setattr(rows, "_deadline", asyncio.get_running_loop().time())
@@ -242,7 +410,7 @@ async def test_cancel_unconfirmed_invoke_after_first_page(peer: Peer) -> None:
 @pytest.mark.asyncio
 async def test_cookie_cannot_cross_connection_even_on_same_channel(peer: Peer, monkeypatch: pytest.MonkeyPatch) -> None:
     session, cache = await public_cache(peer)
-    peer.feed(page(5, "a", cookie=b"next"))
+    peer.feed(page(5, "a", cookie=b"next", keys_only=True))
     rows = await cache.keys()
     assert await anext(rows) == "a"
     peer.reader.feed_eof()

@@ -410,7 +410,7 @@ class Cache:
                     request.reply,
                     sequence,
                     request.decode,
-                    entry_set=request.code == op.QUERY,
+                    query_result=request.query_result,
                 )
 
     async def lookup(self, key: object) -> PofFrame | None:

@@ -11,6 +11,7 @@ import re
 import secrets
 import struct
 import time
+from enum import Enum
 from typing import Callable, TypeVar
 
 from . import _pof as pof
@@ -25,6 +26,13 @@ ENSURE_CACHE = 1
 PUT, REMOVE, GET_ALL = 5, 6, 21
 _MAX_FRAME = 16 << 20
 T = TypeVar("T")
+
+
+class QueryResult(Enum):
+    # Response property 2 encodes the result format as a compact integer.
+    # Its payload is in property 4 for collections or 5 for entry sets.
+    KEYS = (pof._ZERO - 1, 4)
+    ENTRIES = (pof._ZERO - 2, 5)
 
 
 class ProtocolError(ValueError):
@@ -114,7 +122,7 @@ class Response(pof._Reader):
         *,
         proxy_open: bool = False,
         redirected: bool = False,
-        entry_set: bool = False,
+        query_result: QueryResult | None = None,
     ) -> T:
         self.expect(channel, kind)
         # Channel zero can retain the factory created before negotiation.
@@ -130,11 +138,10 @@ class Response(pof._Reader):
             if proxy_open:
                 self.redirect()
             raise Rejected("Extend request failed")
-        if entry_set:
-            # Response format 2 (entry set) is stored in property 5.
+        if query_result is not None:
             if field != 2:
-                raise ProtocolError("Expected Extend entry set")
-            self.expect(-44, 5)
+                raise ProtocolError("Missing Extend query format")
+            self.expect(*query_result.value)
         elif field != 3:
             raise ProtocolError("Missing Extend result")
         value = result(self)
