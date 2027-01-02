@@ -295,12 +295,14 @@ A traversal uses one deadline including consumer pauses. It allows at most
 4096 responses, 128 MiB of reply bodies, 1048576 rows and 64 KiB per opaque
 cookie. A repeated cookie, duplicate key or lost channel ends the traversal.
 Cookies stay on the original connection and cache channel. These are weakly
-consistent reads. They provide no snapshot, resumable cursor, numbered
-``LimitFilter`` offsets, filter anchors or gRPC paging state.
+consistent reads. Use ``entry_pages``, ``key_pages`` or ``value_pages``
+to batch a single traversal. For :ref:`native-numbered-pages`, the
+separate ``*_pager`` methods use ``LimitFilter`` on a pass-through POF
+proxy. Neither mechanism provides a snapshot or resumable cursor.
 
 Use ``entries_by`` or ``entries_ordered`` with explicit ``max_entries`` and
 ``max_bytes`` for local ordering after a complete read. Ties use ascending
-serialized keys. A remote query comparator is unsupported. ``reconcile``
+serialized keys. Ordinary transfers do not accept comparators. ``reconcile``
 returns matching rows in first-request order with the same explicit limits.
 After an ambiguous write, check current state before deciding how to proceed.
 

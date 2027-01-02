@@ -490,22 +490,18 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
         for operation in ("get_queue", "get_paged_queue", "get_deque"):
             with pytest.raises(Unsupported):
                 await getattr(session, operation)("name")
-        for operation in (
-            "is_ready",
-            "entry_pages",
-            "key_pages",
-            "value_pages",
-        ):
-            assert not session.capabilities.supports(operation)
-            with pytest.raises(Unsupported):
-                await getattr(cache, operation)()
+        assert not session.capabilities.supports("is_ready")
+        with pytest.raises(Unsupported):
+            await cache.is_ready()
+        for name in ("entry", "key", "value"):
+            assert session.capabilities.supports(name + "_pages")
+            assert session.capabilities.supports(name + "_pager")
         assert {"writable_view", "updating_view", "proposed_view"} <= session.capabilities.cache_operations
         assert not session.capabilities.supports("ordered_pages")
         with pytest.raises(Unsupported):
             cache.ordered_pages(5, target="key")
         for pager in (cache.entry_pager, cache.key_pager, cache.value_pager):
-            with pytest.raises(Unsupported):
-                pager(5)
+            assert isinstance(pager(5), coherence.QueryPager)
         for ttl in (-2, 2147483648, False):
             with pytest.raises(ValueError):
                 await cache.put("a", "b", ttl=ttl)

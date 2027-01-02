@@ -226,6 +226,8 @@ async def test_java_connectivity(tmp_path: Path) -> None:
                 retained: NamedCache[str, pof.Int32] = await session.get_cache("routes")
                 assert await retained.is_ready()
                 assert await retained.get("key") == pof.Int32(42)
+                pager = retained.key_pager(1)
+                assert await pager.next() == ["key"]
                 watched: NamedCache[str, pof.Int32] = await via.get_cache("routes")
                 values: asyncio.Queue[pof.Int32 | None] = asyncio.Queue()
                 removed: list[str] = []
@@ -276,6 +278,10 @@ async def test_java_connectivity(tmp_path: Path) -> None:
             assert retained.active
             assert await retained.is_ready()
             assert await retained.get("key") == pof.Int32(42)
+            with pytest.raises(ConnectionError, match="lost its connection"):
+                await pager.next()
+            assert await pager.page(0) == ["key"]
+            print(f"Verified native pager restart after proxy recovery, abrupt={abrupt}")
             assert await session.get_cache("routes") is retained
             assert events == ["lost", "ready"]
             assert_route(session, a, 2)

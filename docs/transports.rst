@@ -99,8 +99,9 @@ of a topic or queue.
      - One-shot aggregates and paging helpers. On eligible v1 deployments,
        CacheService 2 supports continuous aggregation and CacheService 3
        adds :ref:`ordered-query-pages`.
-     - One-shot aggregates, bounded transfers and local ordering.
-       No numbered pager, resumable cursor or maintained aggregate.
+     - One-shot aggregates, bounded transfers, local ordering and
+       :ref:`native-numbered-pages`. No resumable cursor or maintained
+       aggregate.
    * - Events and views
      - Listeners, near caches, read-only and guarded writable views.
      - Listeners, near caches, read-only and :ref:`guarded writable

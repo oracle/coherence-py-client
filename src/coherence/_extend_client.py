@@ -19,6 +19,7 @@ from . import _extend_wire, _pof
 from ._aggregate_result import aggregate_decoder
 from ._extend_listeners import ExtendEvents
 from ._extend_notice import EntryEvent
+from ._extend_pages import ExtendPager
 from ._extend_queues import Queues
 from ._extend_route import Route
 from ._extend_stream import Rows
@@ -46,6 +47,7 @@ from .filter import Filter, Filters, _PageFilter
 from .near import _CacheMutation
 from .pof import PofFrame
 from .processor import EntryProcessor, ExtractorProcessor, _PreparedPut, _TimedValue
+from .query import QueryPager
 from .queue import NamedDeque, NamedQueue
 from .serialization import PofSerializer, Serializer, _FrameSerializer
 from .topic import NamedTopic
@@ -128,6 +130,7 @@ class ExtendSession(Session):
                 raise _extend_wire.ProtocolError("Unexpected priming event on an ordinary channel")
             await cache._events_manager._deliver(message)
         else:
+            cache._query_epoch += 1
             cache._invalidate_near_cache()
             for reader in tuple(cache._readers.active):
                 reader._reset()
@@ -339,6 +342,7 @@ class _ExtendCache(_NearCacheClient[K, V]):
         self._session = owner
         self._serializer = owner._codec
         self._destroyed = False
+        self._query_epoch = 0
         self._events_manager = ExtendEvents(self)
         self._init_near_cache(options, legacy_v0=False)
         self._initializing = asyncio.Lock()
@@ -502,6 +506,8 @@ class _ExtendCache(_NearCacheClient[K, V]):
 
         def project(key: bytes, value: bytes) -> T:
             # Buffered query rows can outlive their channel even on the final page.
+            if guard is not None:
+                guard()
             self._check_active()
             channel._check_active()
             return decode(key, value)
@@ -742,7 +748,13 @@ class _ExtendCache(_NearCacheClient[K, V]):
         if allowed == ():
             return _EmptyStream()
         rows = op.Traversal(codec, op.QUERY, op.ints(1) + op.inline(frame), allowed, keys_only=keys_only)
-        return await self._stream(rows, deadline, decode)
+        epoch = self._query_epoch
+
+        def check_epoch() -> None:
+            if epoch != self._query_epoch:
+                raise ConnectionError("Extend query invalidated by truncate")
+
+        return await self._stream(rows, deadline, decode, guard=check_epoch)
 
     async def entries(
         self, filter: Filter | None = None, comparator: Comparator | None = None, by_page: bool = False
@@ -771,13 +783,30 @@ class _ExtendCache(_NearCacheClient[K, V]):
     async def values(
         self, filter: Filter | None = None, comparator: Comparator | None = None, by_page: bool = False
     ) -> QueryIterator[V]:
+        return await self._query(filter, self._value, comparator)
+
+    def _value(self, key: bytes, value: bytes) -> V:
         codec = self._owner._codec
+        codec.deserialize_key(key)
+        return codec.deserialize(value)
 
-        def project(key: bytes, value: bytes) -> V:
-            codec.deserialize_key(key)
-            return codec.deserialize(value)
+    def entry_pager(
+        self, page_size: int, filter: Filter | None = None, comparator: Comparator | None = None
+    ) -> QueryPager[MapEntry[K, V]]:
+        codec = self._owner._codec
+        return ExtendPager(
+            self, page_size, filter, comparator, lambda k, v: MapEntry._from_wire(codec, k, v, retain_value=True)
+        )
 
-        return await self._query(filter, project, comparator)
+    def key_pager(self, page_size: int, filter: Filter | None = None) -> QueryPager[K]:
+        return ExtendPager(
+            self, page_size, filter, None, lambda key, _: self._owner._codec.deserialize_key(key), keys_only=True
+        )
+
+    def value_pager(
+        self, page_size: int, filter: Filter | None = None, comparator: Comparator | None = None
+    ) -> QueryPager[V]:
+        return ExtendPager(self, page_size, filter, comparator, self._value)
 
     async def add_map_listener(
         self, listener: MapListener[K, V], listener_for: K | Filter | None = None, lite: bool = False
@@ -797,6 +826,7 @@ class _ExtendCache(_NearCacheClient[K, V]):
 
     async def truncate(self) -> None:
         await self._send(op.Request(op.CLEAR, op.ints(1, _pof._TRUE), op.ack), self._start())
+        self._query_epoch += 1
 
     async def destroy(self) -> None:
         if self.destroyed:
@@ -829,14 +859,6 @@ class _ExtendCache(_NearCacheClient[K, V]):
                 await connection.release_name(self.name, deadline)
 
         await owner._run(deadline, 0, release_channel)
-
-    # Keep optional profiles gated even for empty selections and local helpers.
-    entry_pages = _unavailable
-    key_pages = _unavailable
-    value_pages = _unavailable
-    entry_pager = _unsupported
-    key_pager = _unsupported
-    value_pager = _unsupported
 
 
 class _Encoded(EncodedCache[K]):
