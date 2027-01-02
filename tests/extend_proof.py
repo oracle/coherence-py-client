@@ -854,3 +854,111 @@ async def trace_exchange(session: coherence.Session) -> str:
     with parent(5):
         await cache.destroy()
     return remote[36:52]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "variable, digest",
+    [
+        ("EXTEND_COHERENCE_V10_JAR", "a8fd356687c41e3654edf6b549badbe1e93a6bc4d251d74438a731a71a6efa9a"),
+        ("EXTEND_COHERENCE_V11_JAR", "4353be734cad788209355a5f369e5551d5bbb43ec9d02d731791e0258063b403"),
+        ("EXTEND_COHERENCE_V12_JAR", "a74e7c68e78350076a94713cac6751409fb093e4ea03140fd6b73806260a1fc9"),
+        ("EXTEND_COHERENCE_JAR", CORE_SHA256),
+    ],
+)
+async def test_java_restricted_membership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variable: str, digest: str
+) -> None:
+    from coherence._repair import RepairQuery
+    from coherence.view import _ViewBase
+
+    if variable not in os.environ:
+        pytest.skip(f"Set {variable} for the restricted membership proof")
+    jar = Path(os.environ[variable]).resolve(strict=True)
+    assert hashlib.sha256(jar.read_bytes()).hexdigest() == digest
+    subprocess.run(
+        ["javac", "-proc:none", "-cp", jar, "-d", tmp_path, FIXTURES / "MembershipPeer.java"],
+        check=True,
+        timeout=30,
+    )
+    failures: list[object] = []
+    async with member(tmp_path, readiness_jar=jar, membership=True) as (peer, port, _):
+        options = coherence.Options(
+            transport=coherence.Transport.EXTEND,
+            extend=coherence.ExtendOptions(port=port, plaintext=True),
+            ser_format="pof",
+        )
+        async with AsyncExitStack() as stack:
+            reader = await coherence.Session.create(options)
+            stack.push_async_callback(reader.close)
+            writer = await coherence.Session.create(options)
+            stack.push_async_callback(writer.close)
+            cache = await reader.get_cache("available")
+            other = await writer.get_cache("available")
+            selector = Filters.for_keys(Filters.always(), ["nullable", "absent-355"])
+            keys = [k async for k in await cache.keys(selector)]
+            batches = [k for batch in [b async for b in await cache.key_pages(1, selector)] for k in batch]
+            entries = {e.key: e.value async for e in await cache.entries(selector)}
+            assert entries == {"nullable": None}
+            assert not (await other.lookup("absent-355")).present
+            if keys != ["nullable"] or batches != ["nullable"]:
+                failures.append(("keys", keys, batches))
+            null_selector = Filters.for_keys(Filters.is_none(Extractors.identity()), ["nullable", "absent-355"])
+            assert [k async for k in await cache.keys(null_selector)] == ["nullable"]
+            for width in (pof.Int32, pof.Int64):
+                numeric = Filters.for_keys(Filters.always(), [width(42), "absent-355"])
+                selected = [k async for k in await cache.keys(numeric)]
+                assert selected == [width(42)] and type(selected[0]) is width
+            for extracted in (False, True):
+                await other.put("absent-355", pof.Int32(7))
+                scanned, deleted, proceed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+                reads = []
+                original_read, original_mark = RepairQuery.read, _ViewBase._mark
+
+                async def held_read(self: Any, keys: Any = None) -> Any:
+                    rows = await original_read(self, keys)
+                    reads.append(None if keys is None else tuple(keys))
+                    if keys is None and len(reads) == 1:
+                        scanned.set()
+                        await proceed.wait()
+                    return rows
+
+                def mark(self: Any, event: Any) -> None:
+                    original_mark(self, event)
+                    if "absent-355" in self._dirty.values():
+                        deleted.set()
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(RepairQuery, "read", held_read)
+                    patch.setattr(_ViewBase, "_mark", mark)
+                    opening = asyncio.create_task(
+                        cache.extracted_view(Filters.always(), Extractors.identity())
+                        if extracted
+                        else cache.key_view(Filters.always())
+                    )
+                    try:
+                        async with asyncio.timeout(20):
+                            await scanned.wait()
+                            await other.remove("absent-355")
+                            await deleted.wait()
+                            assert not opening.done()
+                            proceed.set()
+                            view = await opening
+                        try:
+                            assert await view.contains_key("nullable")
+                            if await view.contains_key("absent-355"):
+                                failures.append(("repair", extracted, reads))
+                            assert reads == [None, ("absent-355",)], reads
+                            if extracted:
+                                assert await view.get("nullable") is None
+                        finally:
+                            await view.close()
+                    finally:
+                        proceed.set()
+                        if not opening.done():
+                            opening.cancel()
+                            await asyncio.gather(opening, return_exceptions=True)
+                print(f"Restricted membership repair extracted={extracted} reads={reads}")
+    assert peer.returncode == 0
+    assert not failures, failures
+    print(f"Verified restricted membership {jar.name}, mapped null, absent key and both repairs, Java exit 0")

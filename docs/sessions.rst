@@ -318,9 +318,16 @@ removed for membership and duplicate checks, which use the entire serialized
 application key. Two keys may share a partition and still identify distinct
 entries.
 
-``keys`` asks the proxy for a collection of keys. Keys-only views use
-the same request for the initial scan and membership repairs after listener
-acknowledgement. No cache values cross the connection for these queries.
+Unrestricted ``keys`` queries and keys-only view images request a collection
+of keys after listener acknowledgement where applicable. Explicit
+``InKeySetFilter`` selections and dirty membership repairs request bounded
+entries, because keys-only results can include absent keys on supported Java
+releases. The client validates the complete key and value frames, then discards
+values without application decoding. These selected value bytes count toward
+the traversal limit. Full scans and rebuilt membership images transfer only keys.
+On CE 14.1.1-0-29, ``InKeySetFilter`` can also discard an inner predicate that
+does not implement Java's ``IndexAwareFilter``. Entry transfer establishes
+presence but does not correct that separate legacy predicate behavior.
 ``entries`` and ``values`` request entries so the client can validate each key
 before projecting a value. Each query checks for duplicate keys across
 responses and rejects keys outside an explicit key selection.
