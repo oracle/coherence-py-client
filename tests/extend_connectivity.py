@@ -186,6 +186,7 @@ def assert_route(session: Session, port: int, generation: int) -> None:
     assert profile.extend_generation == generation
     assert profile.extend_endpoint == f"127.0.0.1:{port}"
     assert profile.supports("lookup")
+    assert profile.extend_named_cache_version == 11 and profile.supports("is_ready")
 
 
 @pytest.mark.asyncio
@@ -223,6 +224,7 @@ async def test_java_connectivity(tmp_path: Path) -> None:
                 session = await connect(discovered)
                 assert_route(session, b, 1)
                 retained: NamedCache[str, pof.Int32] = await session.get_cache("routes")
+                assert await retained.is_ready()
                 assert await retained.get("key") == pof.Int32(42)
                 watched: NamedCache[str, pof.Int32] = await via.get_cache("routes")
                 values: asyncio.Queue[pof.Int32 | None] = asyncio.Queue()
@@ -269,6 +271,7 @@ async def test_java_connectivity(tmp_path: Path) -> None:
             assert not session.is_ready()
             assert session.capabilities.extend_endpoint is None
             assert retained.active
+            assert await retained.is_ready()
             assert await retained.get("key") == pof.Int32(42)
             assert await session.get_cache("routes") is retained
             assert events == ["lost", "ready"]

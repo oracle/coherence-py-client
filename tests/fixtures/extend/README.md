@@ -40,6 +40,21 @@ The first test suite uses recorded and scripted replies and requires no
 Java member. The [live test](../../extend_proof.py) runs in the CE 26.10
 CI jobs with the original 26.10 core pinned independently of later patches.
 
+## Verify cache readiness
+
+The CI job also runs `test_java_readiness` on three SHA-256 pinned core JARs.
+For local coverage set `EXTEND_COHERENCE_V10_JAR` to the CE 14.1.1-0-29 JAR
+and `EXTEND_COHERENCE_V11_JAR` to the CE 14.1.2-0-10 JAR in addition to
+`EXTEND_COHERENCE_JAR` above. The two older cases skip when their paths
+are omitted. Each case runs a fresh isolated proxy.
+
+[ReadyPeer.java](ReadyPeer.java) and [readiness.xml](readiness.xml) match
+the [Go readiness proof](https://github.com/oracle/coherence-go-client/tree/7830a11dd3e4a8c929f2e689a75489933f404f13/coherence/internal/extend/testdata).
+Java seeds a stored key and checks that a second service has no storage owners.
+The oldest proxy selects NamedCache 10. Python rejects readiness there
+without sending request 61. The other proxies select 11 and return true
+and false for the two services. Java verifies the Python write in every case.
+
 ## Exercise an installed client
 
 For [Python #581](https://github.com/oracle/coherence-py-client/issues/581),
@@ -88,7 +103,7 @@ one storage member with a TCP proxy and seeds a parcel under a composite
 key (10001, tenant `shipment`, long ID 9000000001).
 
 Python opens two connections for each of the internal and public exchanges. Both connections use Messaging 3, CacheService 1
-and NamedCache 10. Channel zero may reply with its pre-negotiation factory
+and NamedCache 11. Channel zero may reply with its pre-negotiation factory
 version 4. After ensuring the cache, the client accepts its returned channel
 on the same connection. Control messages use indexed POF properties. Each
 application key and value is a Java Binary containing a complete POF frame.

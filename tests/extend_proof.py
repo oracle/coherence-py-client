@@ -5,6 +5,9 @@
 """Explicit live test for the native Extend cache profile. See tests/fixtures/extend/README.md."""
 
 import asyncio
+import hashlib
+import os
+import subprocess
 from contextlib import AsyncExitStack
 from pathlib import Path
 from typing import Any
@@ -20,7 +23,7 @@ from coherence.extractor import Extractors
 from coherence.filter import Filters
 from coherence.processor import Processors
 from coherence.serialization import PofSerializer
-from tests.extend_peer import CORE_SHA256, Associated, Key, Parcel, compile_peer, member, old_model
+from tests.extend_peer import CORE_SHA256, FIXTURES, Associated, Key, Parcel, compile_peer, member, old_model
 from tests.extend_queues import queue_exchange
 from tests.extend_topics import topic_exchange
 
@@ -323,13 +326,13 @@ async def public_exchange(port: int, grpc: int | None, monkeypatch: pytest.Monke
             first.capabilities.cache_operations,
             extend_messaging_version=3,
             extend_cache_service_version=1,
-            extend_named_cache_version=10,
+            extend_named_cache_version=11,
             extend_endpoint=f"127.0.0.1:{port}",
             extend_generation=1,
         )
         expected = {"get_all", "put_all", "invoke_all", "aggregate", "entries_by", "encoded"}
         assert expected <= first.capabilities.cache_operations
-        assert not first.capabilities.supports("is_ready")
+        assert first.capabilities.supports("is_ready")
         assert await alias.lookup("missing") == coherence.ReadResult(False, None)
         assert await cache.lookup("python-null") == coherence.ReadResult(True, None)
         assert await other.lookup("zero") == coherence.ReadResult(True, pof.Int32(0))
@@ -343,8 +346,7 @@ async def public_exchange(port: int, grpc: int | None, monkeypatch: pytest.Monke
         assert await cache.put("scratch", "last") is None
         assert await other.remove("scratch") == "last"
         assert await alias.remove("scratch") is None
-        with pytest.raises(coherence.OperationNotSupportedError):
-            await alias.is_ready()
+        assert await alias.is_ready()
         assert cache.active
 
         key = Key("shipment", 9000000001)
@@ -386,3 +388,50 @@ async def test_java_extend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         await public_exchange(proxy, grpc, monkeypatch)
         await queue_exchange(proxy, peer, monkeypatch, old_model())
     print(f"Verified native Extend, CE 26.10 {CORE_SHA256}, Java storage readback and exit {peer.returncode}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "variable, version, digest",
+    [
+        ("EXTEND_COHERENCE_V10_JAR", 10, "a8fd356687c41e3654edf6b549badbe1e93a6bc4d251d74438a731a71a6efa9a"),
+        ("EXTEND_COHERENCE_V11_JAR", 11, "4353be734cad788209355a5f369e5551d5bbb43ec9d02d731791e0258063b403"),
+        ("EXTEND_COHERENCE_JAR", 11, CORE_SHA256),
+    ],
+)
+async def test_java_readiness(tmp_path: Path, variable: str, version: int, digest: str) -> None:
+    if variable not in os.environ:
+        pytest.skip(f"Set {variable} for the stock NamedCache {version} test")
+    jar = Path(os.environ[variable]).resolve(strict=True)
+    assert hashlib.sha256(jar.read_bytes()).hexdigest() == digest
+    subprocess.run(
+        ["javac", "-proc:none", "-cp", jar, "-d", tmp_path, FIXTURES / "ReadyPeer.java"], check=True, timeout=30
+    )
+    async with member(tmp_path, readiness_jar=jar) as (peer, port, _):
+        options = coherence.Options(
+            transport=coherence.Transport.EXTEND,
+            extend=coherence.ExtendOptions(port=port, plaintext=True),
+            ser_format="pof",
+        )
+        session = await coherence.Session.create(options)
+        try:
+            caps = session.capabilities
+            assert caps.extend_named_cache_version == version
+            assert caps.supports("is_ready") == (version == 11)
+            cache: coherence.NamedCache[str, pof.Int32] = await session.get_cache("available")
+            empty: coherence.NamedMap[str, pof.Int32] = await session.get_map("no-storage")
+            for handle in (cache, empty):
+                if version == 10:
+                    with pytest.raises(coherence.OperationNotSupportedError):
+                        await handle.is_ready()
+                else:
+                    assert await handle.is_ready() is (handle is cache)
+            assert await cache.get("key") == pof.Int32(42)
+            assert await cache.put("key", pof.Int32(43)) == pof.Int32(42)
+            assert session.capabilities == caps
+            await cache.release()
+            with pytest.raises(RuntimeError, match="released"):
+                await cache.is_ready()
+        finally:
+            await session.close()
+    print(f"Verified cache readiness, NamedCache {version}, {digest}, Java readback and exit {peer.returncode}")

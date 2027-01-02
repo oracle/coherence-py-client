@@ -2,7 +2,7 @@
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
-"""POF bodies of NamedCache 10 requests. Controls are inline, data is Binary."""
+"""POF bodies of NamedCache requests. Controls are inline, data is Binary."""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from .serialization import Serializer, _BulkKeys
 from .transport import KeyAssociation
 
 SIZE, CONTAINS_VALUE, PUT_ALL, CLEAR = 1, 3, 7, 8
-QUERY, INDEX = 41, 42
+QUERY, INDEX, READY = 41, 42, 61
 AGGREGATE_KEYS, AGGREGATE_FILTER, INVOKE, INVOKE_KEYS, INVOKE_FILTER = 51, 52, 53, 54, 55
 PARTIAL = 1000
 _MAX_ROWS = 1 << 20
@@ -144,8 +144,8 @@ class Request(Generic[T]):
     def mutation(self) -> bool:
         return self.code in _MUTATIONS
 
-    def packet(self, channel: int, sequence: int) -> bytes:
-        return wire.packet(ints(channel, self.code, wire.CACHE, 0, pof._INT64, sequence) + self.fields + ints(-1))
+    def packet(self, channel: int, version: int, sequence: int) -> bytes:
+        return wire.packet(ints(channel, self.code, version, 0, pof._INT64, sequence) + self.fields + ints(-1))
 
 
 def ack(response: wire.Response) -> None:

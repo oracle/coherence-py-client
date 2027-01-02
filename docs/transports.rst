@@ -88,8 +88,8 @@ of a topic or queue.
      - Native Extend
    * - Cache access
      - Default JSON or explicit POF. CacheService v1 or legacy v0.
-     - Explicit POF. Messaging 3, CacheService 1 and NamedCache 10.
-       No cache-level readiness at this version.
+     - Explicit POF. Messaging 3, CacheService 1 and NamedCache 11 or 10.
+       Cache-level readiness requires 11.
    * - Writes and processing
      - Single, bulk and conditional calls, processors and indexes.
        Check the deployment rules for v1 expiry.
@@ -132,10 +132,14 @@ What the installed wheel tests cover
   one POF storage member and separate IPv4 loopback ports. With v1 enabled
   and then disabled on fresh servers, the default gRPC JSON session and
   explicit gRPC POF session negotiate v1 and then v0. Native Extend uses
-  the same 3/1/10 profile in both runs. The Java peer verifies both edits
+  the same 3/1/11 profile in both runs. The Java peer verifies both edits
   to an inherited portable object, including preservation of a middle class
   and nested fields unknown to Python.
-* On that same CE build, separate tests cover two-proxy mTLS discovery
+* Separate readiness checks use CE 14.1.1-0-29 (NamedCache 10),
+  14.1.2-0-10 and 26.10 (NamedCache 11). They cover unsupported, ready
+  and no-storage behavior plus cache reads and writes. This narrower
+  test does not qualify other features on the older proxies.
+* On CE 26.10, separate tests cover two-proxy mTLS discovery
   and redirection, graceful and abrupt loss, listener recovery, queue
   expiry and independent Topics connections. These tests do not establish
   cross-provider message delivery or qualify other Extend server versions.

@@ -21,7 +21,7 @@ from coherence import (
 from coherence import _extend_queue_wire as wire
 from coherence import _extend_wire
 from coherence import _pof as pof
-from tests.unit.test_extend import ENDPOINT, Peer, Script, extend_options
+from tests.unit.test_extend import DOWNGRADED, ENDPOINT, Peer, Script, extend_options
 
 # Stock CE 26.10 vectors from the Go #461 queue_test.go exchange.
 EMPTY = bytes.fromhex("158a0d010042ffffffffffffffffff0140")
@@ -100,7 +100,7 @@ def reply(seq: int, data: bytes) -> bytes:
 
 
 def queue_peer() -> Script:
-    peer = Script()
+    peer = Script(DOWNGRADED)
     peer.ensure(URI)
     peer.replies.extend([(reply(5, pof.encode(False)),), (reply(6, EMPTY),)])
     return peer

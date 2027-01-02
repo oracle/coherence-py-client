@@ -106,15 +106,22 @@ jobs:
           poetry build --format wheel --output "$RUNNER_TEMP/candidate"
           poetry run bash tests/scripts/install-consumer.sh "$RUNNER_TEMP/candidate/"*.whl "$RUNNER_TEMP/consumer"
 
-      - name: Prove native Extend and mixed installed consumers on stock CE 26.10
+      - name: Verify Extend readiness and mixed CE 26.10 installed consumers
         if: matrix.coherence.line == '26.10'
         timeout-minutes: 5
         env:
           EXTEND_COHERENCE_JAR: ${{ runner.temp }}/coherence-26.10.jar
+          EXTEND_COHERENCE_V10_JAR: ${{ runner.temp }}/coherence-14.1.1-0-29.jar
+          EXTEND_COHERENCE_V11_JAR: ${{ runner.temp }}/coherence-14.1.2-0-10.jar
         run: |
-          curl --fail --silent --show-error --retry 3 --max-time 60 \
-            https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/26.10/coherence-26.10.jar \
-            --output "$EXTEND_COHERENCE_JAR"
+          fetch_core() {
+            curl --fail --silent --show-error --retry 3 --max-time 60 \
+              "https://repo.maven.apache.org/maven2/com/oracle/coherence/ce/coherence/$1/coherence-$1.jar" \
+              --output "$2"
+          }
+          fetch_core 14.1.1-0-29 "$EXTEND_COHERENCE_V10_JAR"
+          fetch_core 14.1.2-0-10 "$EXTEND_COHERENCE_V11_JAR"
+          fetch_core 26.10 "$EXTEND_COHERENCE_JAR"
           export EXTEND_GRPC_CLASSPATH="$RUNNER_TEMP/extend-classpath"
           mvn -B -ntp -f tests/coherence-server/pom.xml -Pgrpc -Dcoherence.version=26.10 \
             org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \

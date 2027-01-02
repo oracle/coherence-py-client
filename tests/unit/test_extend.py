@@ -27,6 +27,8 @@ CONNECTED = bytes.fromhex(
     "0541c5c88a920e0641ed80c7f40c400e000042bcfa8896da680141baf494c50a024197def6e80f0341978ce0f007"
     "0441f9a49ae7050541facaf0d90e0641ec80c7f40c4040"
 )
+# Keep the v10 peer responses behind an explicit NamedCache downgrade.
+DOWNGRADED = CONNECTED[:-1] + b"\x06" + _pof.encode_raw({"NamedCacheProtocol": pof.Int32(10)}) + b"\x40"
 
 
 @pytest.mark.parametrize(
@@ -147,10 +149,10 @@ class Peer:
 
 
 class Script(Peer):
-    def __init__(self) -> None:
+    def __init__(self, connected: bytes = CONNECTED) -> None:
         super().__init__()
         self.replies: deque[tuple[bytes, ...]] = deque()
-        self.feed(CONNECTED)
+        self.feed(connected)
         self.reply(0, 4, 2, pof.Int32(2), kind=12)
 
     def ensure(self, value: object) -> None:
@@ -168,7 +170,7 @@ class Script(Peer):
 async def peer(monkeypatch: pytest.MonkeyPatch) -> Peer:
     stub = Peer()
     monkeypatch.setattr(asyncio, "open_connection", stub.connect)
-    stub.feed(CONNECTED)
+    stub.feed(DOWNGRADED)
     stub.reply(0, 4, 2, pof.Int32(2), kind=12)
     return stub
 
@@ -624,7 +626,7 @@ async def test_failure_retires_wire_channels_without_replay(peer: Peer, monkeypa
     assert not session.capabilities.cache_operations
     new = Peer()
     monkeypatch.setattr(asyncio, "open_connection", new.connect)
-    new.feed(CONNECTED)
+    new.feed(DOWNGRADED)
     new.reply(0, 4, 2, pof.Int32(3), kind=12)
     new.reply(3, 1, 3, "channel:9#NamedCacheProtocol")
     new.reply(0, 4, 4, pof.Int32(9), kind=14)

@@ -102,7 +102,7 @@ plaintext explicitly. Use TLS for remote proxies.
             await session.close()
 
 Use ``await Session.create(options)`` to negotiate Messaging 3, CacheService 1 and
-NamedCache 10. The synchronous constructor remains gRPC-only. Extend takes a
+NamedCache 11 or 10. The synchronous constructor remains gRPC-only. Extend takes a
 snapshot of the optional ``pof_context`` at connection time and uses the existing
 POF key and value codecs. Supply application keys without routing decorations. A custom gRPC
 address, channel options, gRPC TLS settings, expiry qualifications or
@@ -235,7 +235,7 @@ serializer deployments have no native adapter here.
         selected = Filters.greater(value, pof.Int64(0))
         return await cache.aggregate(Aggregators.long_sum(value), filter=selected)
 
-The negotiated NamedCache 10 profile supports these operations.
+Both negotiated NamedCache versions support these operations.
 
 * ``size``, ``is_empty``, ``clear``, ``contains_value`` and ``contains_entry``
   supplement the single-key reads above. ``clear`` leaves the cache usable.
@@ -294,9 +294,21 @@ serialized keys. A remote query comparator is unsupported. ``reconcile``
 returns matching rows in first-request order with the same explicit limits.
 After an ambiguous write, check current state before deciding how to proceed.
 
-Cache-level readiness needs NamedCache 11. Maintained aggregates require
-NamedCache 13 plus registration ownership, recovery and removal semantics.
-This profile negotiates neither. Write-enabled views and bundlers remain
+Use ``await cache.is_ready()`` to ask a NamedCache 11 proxy about this cache.
+For example, a service with no storage members returns ``False`` even when
+``session.is_ready()`` is true. A lost response raises an exception.
+On NamedCache 10 the client raises ``OperationNotSupportedError`` locally
+and ordinary cache operations remain available.
+
+The client offers versions 11 through 10 on each cache connection. A retained
+handle uses the version selected after redirection or reconnection, even if
+the channel number is reused. Check the current
+``session.capabilities.extend_named_cache_version`` and
+``session.capabilities.supports("is_ready")``. Cache readiness does not
+qualify queue indexes, Topics or individual storage operations.
+
+Maintained aggregates require NamedCache 13 plus registration ownership,
+recovery and removal semantics. Write-enabled views and bundlers remain
 outside it. :ref:`Native Extend queues <extend-queues>` require dedicated,
 explicitly reserved POF caches with Java queue indexes.
 :ref:`Native Extend Topics <extend-topics>` use separate
@@ -338,7 +350,7 @@ This preserves old values on ordinary updates and directs each refresh to the
 requesting owner. Concurrent updates can interleave with priming. Recovery
 refreshes only the remaining priming owners. A lite event can omit values.
 ``listen_projected`` delivers transformed payloads only to the selected routes.
-NamedCache 10 reports synthetic, priming and expiry flags.
+Both NamedCache versions report synthetic, priming and expiry flags.
 
 An idle subscription keeps the socket reader active. A lost connection or
 a no-storage notification invalidates near entries and withdraws view images.

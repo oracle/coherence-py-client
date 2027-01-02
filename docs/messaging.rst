@@ -109,7 +109,7 @@ state before retrying. The client never replays these operations.
 Native Extend queues
 --------------------
 
-A simple Java FIFO or deque uses an indexed cache on NamedCache 10.
+A simple Java FIFO or deque uses an indexed cache on a dedicated Extend connection.
 The client invokes the stock queue processors on the partition associated
 with the boxed Integer hash of the UTF-8 cache name. The stored QueueKey
 also carries the signed Long position. Java assigns that position atomically.

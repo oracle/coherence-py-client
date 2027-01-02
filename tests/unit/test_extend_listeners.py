@@ -17,7 +17,7 @@ from coherence import _extend_wire as wire
 from coherence import _pof, pof
 from coherence.event import MapListener, SessionLifecycleEvent
 from coherence.serialization import PofSerializer
-from tests.unit.test_extend import CONNECTED, Peer, ensure_reply, public_cache
+from tests.unit.test_extend import DOWNGRADED, Peer, ensure_reply, public_cache
 
 T = TypeVar("T")
 
@@ -33,7 +33,7 @@ async def managed(session: Any):
 
 def ready_peer() -> Peer:
     stub = Peer()
-    stub.feed(CONNECTED)
+    stub.feed(DOWNGRADED)
     stub.reply(0, 4, 2, pof.Int32(2), kind=12)
     return stub
 
@@ -59,7 +59,7 @@ def update(*ids: int, transform: int = 0, key: str = "k", value: str = "new") ->
 
 def test_event_shapes() -> None:
     raw = update(0, 33, 0, 1 << 42, transform=2)
-    event = notice.event(wire.Response(raw[2:]))
+    event = notice.event(wire.Response(raw[2:]), 10)
     assert event
     assert event.filter_ids == (33, 1 << 42)
     assert event.transformation_state == 2
@@ -68,7 +68,7 @@ def test_event_shapes() -> None:
     assert not event.expired
     delete = op.ints(10, 0, _pof._INT32, 3, 2) + op.Key.freeze(PofSerializer(), "k").binary
     delete += op.ints(5, _pof._TRUE, 9, _pof._TRUE, -1)
-    expired = notice.event(wire.Response(delete))
+    expired = notice.event(wire.Response(delete), 10)
     assert expired
     assert expired.synthetic
     assert expired.expired
@@ -76,10 +76,10 @@ def test_event_shapes() -> None:
     assert not expired.new_value
     assert not expired.old_value
     marker = op.ints(10, 0, _pof._INT32, 0, 2, _pof._NULL, 3, _pof._NULL, 4, _pof._NULL, 7, _pof._TRUE, -1)
-    assert notice.event(wire.Response(marker)) is None
+    assert notice.event(wire.Response(marker), 10) is None
     for i in range(2, len(raw)):
         with pytest.raises(ValueError):
-            notice.event(wire.Response(raw[2:i]))
+            notice.event(wire.Response(raw[2:i]), 10)
 
 
 @pytest.mark.parametrize(
@@ -97,7 +97,7 @@ def test_event_shapes() -> None:
 )
 def test_bad_notification(body: bytes) -> None:
     with pytest.raises(ValueError):
-        notice.event(wire.Response(body))
+        notice.event(wire.Response(body), 10)
 
 
 async def start(stub: Peer, operation: Coroutine[Any, Any, T]) -> asyncio.Task[T]:
@@ -334,7 +334,7 @@ async def test_replaced_channel_cannot_receive_from_old_connection(peer: Peer, m
             await asyncio.sleep(0)
         new.reply(7, 10, 5, None)
         await cache._events_manager._wait_ready()
-        await delayed(channel, notice.event(wire.Response(update(value="late")[2:])), False)
+        await delayed(channel, notice.event(wire.Response(update(value="late")[2:]), 10), False)
         await delayed(channel, None, True)
         new.feed(update())
         assert (await queue.get()).new == "new"
