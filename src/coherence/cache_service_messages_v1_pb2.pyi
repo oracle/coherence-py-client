@@ -1,4 +1,4 @@
-import coherence.common_messages_v1_pb2 as _common_messages_v1_pb2
+import common_messages_v1_pb2 as _common_messages_v1_pb2
 from google.protobuf import any_pb2 as _any_pb2
 from google.protobuf import empty_pb2 as _empty_pb2
 from google.protobuf import timestamp_pb2 as _timestamp_pb2
@@ -45,6 +45,8 @@ class NamedCacheRequestType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     Truncate: _ClassVar[NamedCacheRequestType]
     ContinuousAggregation: _ClassVar[NamedCacheRequestType]
     QueryPage: _ClassVar[NamedCacheRequestType]
+    CacheCapabilities: _ClassVar[NamedCacheRequestType]
+    ExecuteGuarded: _ClassVar[NamedCacheRequestType]
 
 class ResponseType(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -83,10 +85,54 @@ Size: NamedCacheRequestType
 Truncate: NamedCacheRequestType
 ContinuousAggregation: NamedCacheRequestType
 QueryPage: NamedCacheRequestType
+CacheCapabilities: NamedCacheRequestType
+ExecuteGuarded: NamedCacheRequestType
 Message: ResponseType
 MapEvent: ResponseType
 Destroyed: ResponseType
 Truncated: ResponseType
+
+class CacheCapabilitiesRequest(_message.Message):
+    __slots__ = ("operations",)
+    OPERATIONS_FIELD_NUMBER: _ClassVar[int]
+    operations: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, operations: _Optional[_Iterable[int]] = ...) -> None: ...
+
+class CacheCapabilitiesResponse(_message.Message):
+    __slots__ = ("results",)
+    RESULTS_FIELD_NUMBER: _ClassVar[int]
+    results: _containers.RepeatedCompositeFieldContainer[CacheCapability]
+    def __init__(self, results: _Optional[_Iterable[_Union[CacheCapability, _Mapping]]] = ...) -> None: ...
+
+class CacheCapability(_message.Message):
+    __slots__ = ("operation", "state", "guard")
+    class State(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+        __slots__ = ()
+        UNKNOWN: _ClassVar[CacheCapability.State]
+        SUPPORTED: _ClassVar[CacheCapability.State]
+        UNSUPPORTED: _ClassVar[CacheCapability.State]
+        UNAVAILABLE: _ClassVar[CacheCapability.State]
+    UNKNOWN: CacheCapability.State
+    SUPPORTED: CacheCapability.State
+    UNSUPPORTED: CacheCapability.State
+    UNAVAILABLE: CacheCapability.State
+    OPERATION_FIELD_NUMBER: _ClassVar[int]
+    STATE_FIELD_NUMBER: _ClassVar[int]
+    GUARD_FIELD_NUMBER: _ClassVar[int]
+    operation: int
+    state: CacheCapability.State
+    guard: bytes
+    def __init__(self, operation: _Optional[int] = ..., state: _Optional[_Union[CacheCapability.State, str]] = ..., guard: _Optional[bytes] = ...) -> None: ...
+
+class GuardedCacheRequest(_message.Message):
+    __slots__ = ("operation", "guard", "message")
+    OPERATION_FIELD_NUMBER: _ClassVar[int]
+    GUARD_FIELD_NUMBER: _ClassVar[int]
+    MESSAGE_FIELD_NUMBER: _ClassVar[int]
+    operation: int
+    guard: bytes
+    message: _any_pb2.Any
+    def __init__(self, operation: _Optional[int] = ..., guard: _Optional[bytes] = ..., message: _Optional[_Union[_any_pb2.Any, _Mapping]] = ...) -> None: ...
 
 class ContinuousAggregationRequest(_message.Message):
     __slots__ = ("operation", "filter", "aggregator")

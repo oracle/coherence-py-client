@@ -381,6 +381,12 @@ class UnaryDispatcher(ResponseObserver, Dispatcher, ScalarResultProducer[T]):
 
         assert self._complete is False
 
+        if self._expiry is not None and stream_handler._session.options.guarded_cache_operations is True:
+            from .capabilities import _dispatch_expiry
+
+            await _dispatch_expiry(self, stream_handler)
+            return
+
         stream_handler.register_observer(self)
 
         async def _dispatch_and_wait() -> None:

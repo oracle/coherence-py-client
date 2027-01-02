@@ -93,6 +93,8 @@ class ContinuousAggregation(Generic[R]):
             assert isinstance(cache, _ExtendCache)
             result = await cache._continuous(self._filter, self._agent, operation)
             return self._read_result(cast(bytes, result)) if operation == Definition.Query else None
+        if session.options.guarded_cache_operations is True:
+            return await self._guarded(operation)
         async with asyncio.timeout(timeout(session)):
             await _wait_for_cache(cache)
             rpc = ProxyServiceStub(session.channel).subChannel(wait_for_ready=session._ready_enabled)
@@ -109,6 +111,29 @@ class ContinuousAggregation(Generic[R]):
                 for event in events:
                     cache._emitter.off(event.value, stop)
                 rpc.cancel()
+
+    async def _guarded(self, operation: Definition.Operation) -> R | None:
+        from .capabilities import CacheOperation, _control
+        from .client import NamedCacheClientV1
+
+        cache = self._cache
+        assert isinstance(cache, NamedCacheClientV1)
+        definition = Definition(operation=operation, filter=self._filter, aggregator=self._agent)
+        async with _control(cache) as stream:
+            reply = await stream.guarded(
+                CacheOperation.CONTINUOUS_AGGREGATION,
+                pack(definition),
+                operation == Definition.Query,
+                mutation=operation != Definition.Query,
+                allow_zero=True,
+            )
+            if reply is None:
+                return None
+            value = BytesValueTransformer[R](
+                cache._serializer, control_result=True, aggregate=self._read_result if self._result_type else None
+            ).transform(reply)
+            stream.check()
+            return value
 
     async def _run(self, rpc: Any, operation: Definition.Operation) -> R | None:
         from .client import OperationNotSupportedError

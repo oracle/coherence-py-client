@@ -1,0 +1,3 @@
+<pof-config xmlns="http://xmlns.oracle.com/coherence/coherence-pof-config">
+ <user-type-list><include>coherence-pof-config.xml</include></user-type-list>
+</pof-config>

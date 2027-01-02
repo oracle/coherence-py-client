@@ -34,6 +34,7 @@ from tests.bean_paths import bean_paths
 from tests.bulk_freeze import bulk_freeze
 from tests.bulk_targets import bulk_targets
 from tests.cache_views import cache_views
+from tests.capability_compatibility import capability_compatibility
 from tests.comparator_controls import comparator_controls, has_sorted_results
 from tests.composite_results import composite_results
 from tests.conditional_expiry import conditional_expiry
@@ -805,6 +806,7 @@ def run(fixtures: Path, classpath: Path, transfer_only: bool, strict_index: bool
                                 runner.run(like_controls(session, service))
                                 runner.run(membership(session, service))
                                 runner.run(continuous(session, writer, service, core))
+                                runner.run(capability_compatibility(session, writer, service))
                                 runner.run(conditional_expiry(session, writer, service, storage))
                                 runner.run(verified_expiry(session, writer, service, storage, proxy_member, port))
                                 runner.run(path_controls(session, service, storage))

@@ -79,6 +79,10 @@ the client adapter. The service, serializer and storage configuration can
 impose further limits. A cache connection says nothing about the availability
 of a topic or queue.
 
+For separate client, protocol, local deployment policy and effective owner
+evidence, see :ref:`effective-cache-capabilities`. Its optional guarded gRPC
+path requires CacheService 4; ordinary connections retain their defaults.
+
 .. list-table::
    :header-rows: 1
    :widths: 20 36 44

@@ -9,6 +9,7 @@
 
    installation
    transports
+   cache-capabilities
    sessions
    messaging
    concurrent
