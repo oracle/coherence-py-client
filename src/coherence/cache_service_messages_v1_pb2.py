@@ -29,7 +29,7 @@ from google.protobuf import timestamp_pb2 as google_dot_protobuf_dot_timestamp__
 from google.protobuf import wrappers_pb2 as google_dot_protobuf_dot_wrappers__pb2
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1f\x63\x61\x63he_service_messages_v1.proto\x12\x12\x63oherence.cache.v1\x1a\x18\x63ommon_messages_v1.proto\x1a\x19google/protobuf/any.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1egoogle/protobuf/wrappers.proto\"\xd0\x01\n\x1c\x43ontinuousAggregationRequest\x12M\n\toperation\x18\x01 \x01(\x0e\x32:.coherence.cache.v1.ContinuousAggregationRequest.Operation\x12\x0e\n\x06\x66ilter\x18\x02 \x01(\x0c\x12\x12\n\naggregator\x18\x03 \x01(\x0c\"=\n\tOperation\x12\x0b\n\x07Unknown\x10\x00\x12\x0c\n\x08Register\x10\x01\x12\n\n\x06Remove\x10\x02\x12\t\n\x05Query\x10\x03\"\xa6\x01\n\x11NamedCacheRequest\x12\x37\n\x04type\x18\x01 \x01(\x0e\x32).coherence.cache.v1.NamedCacheRequestType\x12\x14\n\x07\x63\x61\x63heId\x18\x02 \x01(\x05H\x00\x88\x01\x01\x12*\n\x07message\x18\x03 \x01(\x0b\x32\x14.google.protobuf.AnyH\x01\x88\x01\x01\x42\n\n\x08_cacheIdB\n\n\x08_message\"\x8d\x01\n\x12NamedCacheResponse\x12\x0f\n\x07\x63\x61\x63heId\x18\x01 \x01(\x05\x12.\n\x04type\x18\x02 \x01(\x0e\x32 .coherence.cache.v1.ResponseType\x12*\n\x07message\x18\x03 \x01(\x0b\x32\x14.google.protobuf.AnyH\x00\x88\x01\x01\x42\n\n\x08_message\"#\n\x12\x45nsureCacheRequest\x12\r\n\x05\x63\x61\x63he\x18\x01 \x01(\t\"B\n\nPutRequest\x12\x0b\n\x03key\x18\x01 \x01(\x0c\x12\r\n\x05value\x18\x02 \x01(\x0c\x12\x10\n\x03ttl\x18\x03 \x01(\x03H\x00\x88\x01\x01\x42\x06\n\x04_ttl\"b\n\rPutAllRequest\x12\x37\n\x07\x65ntries\x18\x01 \x03(\x0b\x32&.coherence.common.v1.BinaryKeyAndValue\x12\x10\n\x03ttl\x18\x02 \x01(\x03H\x00\x88\x01\x01\x42\x06\n\x04_ttl\"M\n\x15ReplaceMappingRequest\x12\x0b\n\x03key\x18\x01 \x01(\x0c\x12\x15\n\rpreviousValue\x18\x02 \x01(\x0c\x12\x10\n\x08newValue\x18\x03 \x01(\x0c\"v\n\x0cIndexRequest\x12\x0b\n\x03\x61\x64\x64\x18\x01 \x01(\x08\x12\x11\n\textractor\x18\x02 \x01(\x0c\x12\x13\n\x06sorted\x18\x03 \x01(\x08H\x00\x88\x01\x01\x12\x17\n\ncomparator\x18\x04 \x01(\x0cH\x01\x88\x01\x01\x42\t\n\x07_sortedB\r\n\x0b_comparator\"|\n\x0cKeysOrFilter\x12\r\n\x03key\x18\x01 \x01(\x0cH\x00\x12<\n\x04keys\x18\x02 \x01(\x0b\x32,.coherence.common.v1.CollectionOfBytesValuesH\x00\x12\x10\n\x06\x66ilter\x18\x03 \x01(\x0cH\x00\x42\r\n\x0bkeyOrFilter\"=\n\x0bKeyOrFilter\x12\r\n\x03key\x18\x01 \x01(\x0cH\x00\x12\x10\n\x06\x66ilter\x18\x02 \x01(\x0cH\x00\x42\r\n\x0bkeyOrFilter\"]\n\x0e\x45xecuteRequest\x12\r\n\x05\x61gent\x18\x01 \x01(\x0c\x12\x33\n\x04keys\x18\x03 \x01(\x0b\x32 .coherence.cache.v1.KeysOrFilterH\x00\x88\x01\x01\x42\x07\n\x05_keys\"V\n\x0cQueryRequest\x12\x13\n\x06\x66ilter\x18\x01 \x01(\x0cH\x00\x88\x01\x01\x12\x17\n\ncomparator\x18\x02 \x01(\x0cH\x01\x88\x01\x01\x42\t\n\x07_filterB\r\n\x0b_comparator\"\x8a\x01\n\x10QueryPageRequest\x12\x37\n\x04open\x18\x01 \x01(\x0b\x32\'.coherence.cache.v1.QueryPageDefinitionH\x00\x12\x16\n\x0c\x63ontinuation\x18\x02 \x01(\x0cH\x00\x12\x18\n\x0ereleaseQueryId\x18\x03 \x01(\x0cH\x00\x42\x0b\n\toperation\"\xca\x02\n\x13QueryPageDefinition\x12\x0f\n\x07queryId\x18\x01 \x01(\x0c\x12\x13\n\x06\x66ilter\x18\x02 \x01(\x0cH\x00\x88\x01\x01\x12\x17\n\ncomparator\x18\x03 \x01(\x0cH\x01\x88\x01\x01\x12\x46\n\x06target\x18\x04 \x01(\x0e\x32\x36.coherence.cache.v1.QueryPageDefinition.OrderingTarget\x12\x12\n\ndescending\x18\x05 \x01(\x08\x12\x10\n\x08rowLimit\x18\x06 \x01(\r\x12\x11\n\tbyteLimit\x18\x07 \x01(\r\x12\x15\n\rtimeoutMillis\x18\x08 \x01(\r\"B\n\x0eOrderingTarget\x12\x11\n\rUnknownTarget\x10\x00\x12\x07\n\x03Key\x10\x01\x12\t\n\x05Value\x10\x02\x12\t\n\x05\x45ntry\x10\x03\x42\t\n\x07_filterB\r\n\x0b_comparator\"\xcf\x01\n\x11QueryPageResponse\x12\x0f\n\x07queryId\x18\x01 \x01(\x0c\x12\x0f\n\x07ordinal\x18\x02 \x01(\x04\x12\x37\n\x07\x65ntries\x18\x03 \x03(\x0b\x32&.coherence.common.v1.BinaryKeyAndValue\x12\x14\n\x0c\x63ontinuation\x18\x04 \x01(\x0c\x12\x0b\n\x03\x65nd\x18\x05 \x01(\x08\x12\x10\n\x08rowLimit\x18\x06 \x01(\r\x12\x11\n\tbyteLimit\x18\x07 \x01(\r\x12\x17\n\x0f\x65xpiresAtMillis\x18\x08 \x01(\x03\"\xc9\x01\n\x12MapListenerRequest\x12\x11\n\tsubscribe\x18\x01 \x01(\x08\x12\x39\n\x0bkeyOrFilter\x18\x02 \x01(\x0b\x32\x1f.coherence.cache.v1.KeyOrFilterH\x00\x88\x01\x01\x12\x10\n\x08\x66ilterId\x18\x03 \x01(\x03\x12\x0c\n\x04lite\x18\x04 \x01(\x08\x12\x13\n\x0bsynchronous\x18\x05 \x01(\x08\x12\x0f\n\x07priming\x18\x06 \x01(\x08\x12\x0f\n\x07trigger\x18\x07 \x01(\x0c\x42\x0e\n\x0c_keyOrFilter\"\xd5\x02\n\x0fMapEventMessage\x12\n\n\x02id\x18\x01 \x01(\x05\x12\x0b\n\x03key\x18\x02 \x01(\x0c\x12\x10\n\x08newValue\x18\x03 \x01(\x0c\x12\x10\n\x08oldValue\x18\x04 \x01(\x0c\x12T\n\x13transformationState\x18\x05 \x01(\x0e\x32\x37.coherence.cache.v1.MapEventMessage.TransformationState\x12\x11\n\tfilterIds\x18\x06 \x03(\x03\x12\x11\n\tsynthetic\x18\x07 \x01(\x08\x12\x0f\n\x07priming\x18\x08 \x01(\x08\x12\x0f\n\x07\x65xpired\x18\t \x01(\x08\x12\x15\n\rversionUpdate\x18\n \x01(\x08\"P\n\x13TransformationState\x12\x15\n\x11NON_TRANSFORMABLE\x10\x00\x12\x11\n\rTRANSFORMABLE\x10\x01\x12\x0f\n\x0bTRANSFORMED\x10\x02*\xe7\x03\n\x15NamedCacheRequestType\x12\x0b\n\x07Unknown\x10\x00\x12\x0f\n\x0b\x45nsureCache\x10\x01\x12\r\n\tAggregate\x10\x02\x12\t\n\x05\x43lear\x10\x03\x12\x11\n\rContainsEntry\x10\x04\x12\x0f\n\x0b\x43ontainsKey\x10\x05\x12\x11\n\rContainsValue\x10\x06\x12\x0b\n\x07\x44\x65stroy\x10\x07\x12\x0b\n\x07IsEmpty\x10\x08\x12\x0b\n\x07IsReady\x10\t\x12\x07\n\x03Get\x10\n\x12\n\n\x06GetAll\x10\x0b\x12\t\n\x05Index\x10\x0c\x12\n\n\x06Invoke\x10\r\x12\x0f\n\x0bMapListener\x10\x0e\x12\x11\n\rPageOfEntries\x10\x0f\x12\x0e\n\nPageOfKeys\x10\x10\x12\x07\n\x03Put\x10\x11\x12\n\n\x06PutAll\x10\x12\x12\x0f\n\x0bPutIfAbsent\x10\x13\x12\x10\n\x0cQueryEntries\x10\x14\x12\r\n\tQueryKeys\x10\x15\x12\x0f\n\x0bQueryValues\x10\x16\x12\n\n\x06Remove\x10\x17\x12\x11\n\rRemoveMapping\x10\x18\x12\x0b\n\x07Replace\x10\x19\x12\x12\n\x0eReplaceMapping\x10\x1a\x12\x08\n\x04Size\x10\x1b\x12\x0c\n\x08Truncate\x10\x1c\x12\x19\n\x15\x43ontinuousAggregation\x10\x1d\x12\r\n\tQueryPage\x10\x1e*G\n\x0cResponseType\x12\x0b\n\x07Message\x10\x00\x12\x0c\n\x08MapEvent\x10\x01\x12\r\n\tDestroyed\x10\x02\x12\r\n\tTruncated\x10\x03\x42/\n+com.oracle.coherence.grpc.messages.cache.v1P\x01\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x1f\x63\x61\x63he_service_messages_v1.proto\x12\x12\x63oherence.cache.v1\x1a\x18\x63ommon_messages_v1.proto\x1a\x19google/protobuf/any.proto\x1a\x1bgoogle/protobuf/empty.proto\x1a\x1fgoogle/protobuf/timestamp.proto\x1a\x1egoogle/protobuf/wrappers.proto\".\n\x18\x43\x61\x63heCapabilitiesRequest\x12\x12\n\noperations\x18\x01 \x03(\r\"Q\n\x19\x43\x61\x63heCapabilitiesResponse\x12\x34\n\x07results\x18\x01 \x03(\x0b\x32#.coherence.cache.v1.CacheCapability\"\xb4\x01\n\x0f\x43\x61\x63heCapability\x12\x11\n\toperation\x18\x01 \x01(\r\x12\x38\n\x05state\x18\x02 \x01(\x0e\x32).coherence.cache.v1.CacheCapability.State\x12\r\n\x05guard\x18\x03 \x01(\x0c\"E\n\x05State\x12\x0b\n\x07UNKNOWN\x10\x00\x12\r\n\tSUPPORTED\x10\x01\x12\x0f\n\x0bUNSUPPORTED\x10\x02\x12\x0f\n\x0bUNAVAILABLE\x10\x03\"^\n\x13GuardedCacheRequest\x12\x11\n\toperation\x18\x01 \x01(\r\x12\r\n\x05guard\x18\x02 \x01(\x0c\x12%\n\x07message\x18\x03 \x01(\x0b\x32\x14.google.protobuf.Any\"\xd0\x01\n\x1c\x43ontinuousAggregationRequest\x12M\n\toperation\x18\x01 \x01(\x0e\x32:.coherence.cache.v1.ContinuousAggregationRequest.Operation\x12\x0e\n\x06\x66ilter\x18\x02 \x01(\x0c\x12\x12\n\naggregator\x18\x03 \x01(\x0c\"=\n\tOperation\x12\x0b\n\x07Unknown\x10\x00\x12\x0c\n\x08Register\x10\x01\x12\n\n\x06Remove\x10\x02\x12\t\n\x05Query\x10\x03\"\xa6\x01\n\x11NamedCacheRequest\x12\x37\n\x04type\x18\x01 \x01(\x0e\x32).coherence.cache.v1.NamedCacheRequestType\x12\x14\n\x07\x63\x61\x63heId\x18\x02 \x01(\x05H\x00\x88\x01\x01\x12*\n\x07message\x18\x03 \x01(\x0b\x32\x14.google.protobuf.AnyH\x01\x88\x01\x01\x42\n\n\x08_cacheIdB\n\n\x08_message\"\x8d\x01\n\x12NamedCacheResponse\x12\x0f\n\x07\x63\x61\x63heId\x18\x01 \x01(\x05\x12.\n\x04type\x18\x02 \x01(\x0e\x32 .coherence.cache.v1.ResponseType\x12*\n\x07message\x18\x03 \x01(\x0b\x32\x14.google.protobuf.AnyH\x00\x88\x01\x01\x42\n\n\x08_message\"#\n\x12\x45nsureCacheRequest\x12\r\n\x05\x63\x61\x63he\x18\x01 \x01(\t\"B\n\nPutRequest\x12\x0b\n\x03key\x18\x01 \x01(\x0c\x12\r\n\x05value\x18\x02 \x01(\x0c\x12\x10\n\x03ttl\x18\x03 \x01(\x03H\x00\x88\x01\x01\x42\x06\n\x04_ttl\"b\n\rPutAllRequest\x12\x37\n\x07\x65ntries\x18\x01 \x03(\x0b\x32&.coherence.common.v1.BinaryKeyAndValue\x12\x10\n\x03ttl\x18\x02 \x01(\x03H\x00\x88\x01\x01\x42\x06\n\x04_ttl\"M\n\x15ReplaceMappingRequest\x12\x0b\n\x03key\x18\x01 \x01(\x0c\x12\x15\n\rpreviousValue\x18\x02 \x01(\x0c\x12\x10\n\x08newValue\x18\x03 \x01(\x0c\"v\n\x0cIndexRequest\x12\x0b\n\x03\x61\x64\x64\x18\x01 \x01(\x08\x12\x11\n\textractor\x18\x02 \x01(\x0c\x12\x13\n\x06sorted\x18\x03 \x01(\x08H\x00\x88\x01\x01\x12\x17\n\ncomparator\x18\x04 \x01(\x0cH\x01\x88\x01\x01\x42\t\n\x07_sortedB\r\n\x0b_comparator\"|\n\x0cKeysOrFilter\x12\r\n\x03key\x18\x01 \x01(\x0cH\x00\x12<\n\x04keys\x18\x02 \x01(\x0b\x32,.coherence.common.v1.CollectionOfBytesValuesH\x00\x12\x10\n\x06\x66ilter\x18\x03 \x01(\x0cH\x00\x42\r\n\x0bkeyOrFilter\"=\n\x0bKeyOrFilter\x12\r\n\x03key\x18\x01 \x01(\x0cH\x00\x12\x10\n\x06\x66ilter\x18\x02 \x01(\x0cH\x00\x42\r\n\x0bkeyOrFilter\"]\n\x0e\x45xecuteRequest\x12\r\n\x05\x61gent\x18\x01 \x01(\x0c\x12\x33\n\x04keys\x18\x03 \x01(\x0b\x32 .coherence.cache.v1.KeysOrFilterH\x00\x88\x01\x01\x42\x07\n\x05_keys\"V\n\x0cQueryRequest\x12\x13\n\x06\x66ilter\x18\x01 \x01(\x0cH\x00\x88\x01\x01\x12\x17\n\ncomparator\x18\x02 \x01(\x0cH\x01\x88\x01\x01\x42\t\n\x07_filterB\r\n\x0b_comparator\"\x8a\x01\n\x10QueryPageRequest\x12\x37\n\x04open\x18\x01 \x01(\x0b\x32\'.coherence.cache.v1.QueryPageDefinitionH\x00\x12\x16\n\x0c\x63ontinuation\x18\x02 \x01(\x0cH\x00\x12\x18\n\x0ereleaseQueryId\x18\x03 \x01(\x0cH\x00\x42\x0b\n\toperation\"\xca\x02\n\x13QueryPageDefinition\x12\x0f\n\x07queryId\x18\x01 \x01(\x0c\x12\x13\n\x06\x66ilter\x18\x02 \x01(\x0cH\x00\x88\x01\x01\x12\x17\n\ncomparator\x18\x03 \x01(\x0cH\x01\x88\x01\x01\x12\x46\n\x06target\x18\x04 \x01(\x0e\x32\x36.coherence.cache.v1.QueryPageDefinition.OrderingTarget\x12\x12\n\ndescending\x18\x05 \x01(\x08\x12\x10\n\x08rowLimit\x18\x06 \x01(\r\x12\x11\n\tbyteLimit\x18\x07 \x01(\r\x12\x15\n\rtimeoutMillis\x18\x08 \x01(\r\"B\n\x0eOrderingTarget\x12\x11\n\rUnknownTarget\x10\x00\x12\x07\n\x03Key\x10\x01\x12\t\n\x05Value\x10\x02\x12\t\n\x05\x45ntry\x10\x03\x42\t\n\x07_filterB\r\n\x0b_comparator\"\xcf\x01\n\x11QueryPageResponse\x12\x0f\n\x07queryId\x18\x01 \x01(\x0c\x12\x0f\n\x07ordinal\x18\x02 \x01(\x04\x12\x37\n\x07\x65ntries\x18\x03 \x03(\x0b\x32&.coherence.common.v1.BinaryKeyAndValue\x12\x14\n\x0c\x63ontinuation\x18\x04 \x01(\x0c\x12\x0b\n\x03\x65nd\x18\x05 \x01(\x08\x12\x10\n\x08rowLimit\x18\x06 \x01(\r\x12\x11\n\tbyteLimit\x18\x07 \x01(\r\x12\x17\n\x0f\x65xpiresAtMillis\x18\x08 \x01(\x03\"\xc9\x01\n\x12MapListenerRequest\x12\x11\n\tsubscribe\x18\x01 \x01(\x08\x12\x39\n\x0bkeyOrFilter\x18\x02 \x01(\x0b\x32\x1f.coherence.cache.v1.KeyOrFilterH\x00\x88\x01\x01\x12\x10\n\x08\x66ilterId\x18\x03 \x01(\x03\x12\x0c\n\x04lite\x18\x04 \x01(\x08\x12\x13\n\x0bsynchronous\x18\x05 \x01(\x08\x12\x0f\n\x07priming\x18\x06 \x01(\x08\x12\x0f\n\x07trigger\x18\x07 \x01(\x0c\x42\x0e\n\x0c_keyOrFilter\"\xd5\x02\n\x0fMapEventMessage\x12\n\n\x02id\x18\x01 \x01(\x05\x12\x0b\n\x03key\x18\x02 \x01(\x0c\x12\x10\n\x08newValue\x18\x03 \x01(\x0c\x12\x10\n\x08oldValue\x18\x04 \x01(\x0c\x12T\n\x13transformationState\x18\x05 \x01(\x0e\x32\x37.coherence.cache.v1.MapEventMessage.TransformationState\x12\x11\n\tfilterIds\x18\x06 \x03(\x03\x12\x11\n\tsynthetic\x18\x07 \x01(\x08\x12\x0f\n\x07priming\x18\x08 \x01(\x08\x12\x0f\n\x07\x65xpired\x18\t \x01(\x08\x12\x15\n\rversionUpdate\x18\n \x01(\x08\"P\n\x13TransformationState\x12\x15\n\x11NON_TRANSFORMABLE\x10\x00\x12\x11\n\rTRANSFORMABLE\x10\x01\x12\x0f\n\x0bTRANSFORMED\x10\x02*\x92\x04\n\x15NamedCacheRequestType\x12\x0b\n\x07Unknown\x10\x00\x12\x0f\n\x0b\x45nsureCache\x10\x01\x12\r\n\tAggregate\x10\x02\x12\t\n\x05\x43lear\x10\x03\x12\x11\n\rContainsEntry\x10\x04\x12\x0f\n\x0b\x43ontainsKey\x10\x05\x12\x11\n\rContainsValue\x10\x06\x12\x0b\n\x07\x44\x65stroy\x10\x07\x12\x0b\n\x07IsEmpty\x10\x08\x12\x0b\n\x07IsReady\x10\t\x12\x07\n\x03Get\x10\n\x12\n\n\x06GetAll\x10\x0b\x12\t\n\x05Index\x10\x0c\x12\n\n\x06Invoke\x10\r\x12\x0f\n\x0bMapListener\x10\x0e\x12\x11\n\rPageOfEntries\x10\x0f\x12\x0e\n\nPageOfKeys\x10\x10\x12\x07\n\x03Put\x10\x11\x12\n\n\x06PutAll\x10\x12\x12\x0f\n\x0bPutIfAbsent\x10\x13\x12\x10\n\x0cQueryEntries\x10\x14\x12\r\n\tQueryKeys\x10\x15\x12\x0f\n\x0bQueryValues\x10\x16\x12\n\n\x06Remove\x10\x17\x12\x11\n\rRemoveMapping\x10\x18\x12\x0b\n\x07Replace\x10\x19\x12\x12\n\x0eReplaceMapping\x10\x1a\x12\x08\n\x04Size\x10\x1b\x12\x0c\n\x08Truncate\x10\x1c\x12\x19\n\x15\x43ontinuousAggregation\x10\x1d\x12\r\n\tQueryPage\x10\x1e\x12\x15\n\x11\x43\x61\x63heCapabilities\x10\x1f\x12\x12\n\x0e\x45xecuteGuarded\x10 *G\n\x0cResponseType\x12\x0b\n\x07Message\x10\x00\x12\x0c\n\x08MapEvent\x10\x01\x12\r\n\tDestroyed\x10\x02\x12\r\n\tTruncated\x10\x03\x42/\n+com.oracle.coherence.grpc.messages.cache.v1P\x01\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -37,48 +37,58 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'cache_service_messages_v1_p
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
   _globals['DESCRIPTOR']._serialized_options = b'\n+com.oracle.coherence.grpc.messages.cache.v1P\001'
-  _globals['_NAMEDCACHEREQUESTTYPE']._serialized_start=2735
-  _globals['_NAMEDCACHEREQUESTTYPE']._serialized_end=3222
-  _globals['_RESPONSETYPE']._serialized_start=3224
-  _globals['_RESPONSETYPE']._serialized_end=3295
-  _globals['_CONTINUOUSAGGREGATIONREQUEST']._serialized_start=203
-  _globals['_CONTINUOUSAGGREGATIONREQUEST']._serialized_end=411
-  _globals['_CONTINUOUSAGGREGATIONREQUEST_OPERATION']._serialized_start=350
-  _globals['_CONTINUOUSAGGREGATIONREQUEST_OPERATION']._serialized_end=411
-  _globals['_NAMEDCACHEREQUEST']._serialized_start=414
-  _globals['_NAMEDCACHEREQUEST']._serialized_end=580
-  _globals['_NAMEDCACHERESPONSE']._serialized_start=583
-  _globals['_NAMEDCACHERESPONSE']._serialized_end=724
-  _globals['_ENSURECACHEREQUEST']._serialized_start=726
-  _globals['_ENSURECACHEREQUEST']._serialized_end=761
-  _globals['_PUTREQUEST']._serialized_start=763
-  _globals['_PUTREQUEST']._serialized_end=829
-  _globals['_PUTALLREQUEST']._serialized_start=831
-  _globals['_PUTALLREQUEST']._serialized_end=929
-  _globals['_REPLACEMAPPINGREQUEST']._serialized_start=931
-  _globals['_REPLACEMAPPINGREQUEST']._serialized_end=1008
-  _globals['_INDEXREQUEST']._serialized_start=1010
-  _globals['_INDEXREQUEST']._serialized_end=1128
-  _globals['_KEYSORFILTER']._serialized_start=1130
-  _globals['_KEYSORFILTER']._serialized_end=1254
-  _globals['_KEYORFILTER']._serialized_start=1256
-  _globals['_KEYORFILTER']._serialized_end=1317
-  _globals['_EXECUTEREQUEST']._serialized_start=1319
-  _globals['_EXECUTEREQUEST']._serialized_end=1412
-  _globals['_QUERYREQUEST']._serialized_start=1414
-  _globals['_QUERYREQUEST']._serialized_end=1500
-  _globals['_QUERYPAGEREQUEST']._serialized_start=1503
-  _globals['_QUERYPAGEREQUEST']._serialized_end=1641
-  _globals['_QUERYPAGEDEFINITION']._serialized_start=1644
-  _globals['_QUERYPAGEDEFINITION']._serialized_end=1974
-  _globals['_QUERYPAGEDEFINITION_ORDERINGTARGET']._serialized_start=1882
-  _globals['_QUERYPAGEDEFINITION_ORDERINGTARGET']._serialized_end=1948
-  _globals['_QUERYPAGERESPONSE']._serialized_start=1977
-  _globals['_QUERYPAGERESPONSE']._serialized_end=2184
-  _globals['_MAPLISTENERREQUEST']._serialized_start=2187
-  _globals['_MAPLISTENERREQUEST']._serialized_end=2388
-  _globals['_MAPEVENTMESSAGE']._serialized_start=2391
-  _globals['_MAPEVENTMESSAGE']._serialized_end=2732
-  _globals['_MAPEVENTMESSAGE_TRANSFORMATIONSTATE']._serialized_start=2652
-  _globals['_MAPEVENTMESSAGE_TRANSFORMATIONSTATE']._serialized_end=2732
+  _globals['_NAMEDCACHEREQUESTTYPE']._serialized_start=3145
+  _globals['_NAMEDCACHEREQUESTTYPE']._serialized_end=3675
+  _globals['_RESPONSETYPE']._serialized_start=3677
+  _globals['_RESPONSETYPE']._serialized_end=3748
+  _globals['_CACHECAPABILITIESREQUEST']._serialized_start=202
+  _globals['_CACHECAPABILITIESREQUEST']._serialized_end=248
+  _globals['_CACHECAPABILITIESRESPONSE']._serialized_start=250
+  _globals['_CACHECAPABILITIESRESPONSE']._serialized_end=331
+  _globals['_CACHECAPABILITY']._serialized_start=334
+  _globals['_CACHECAPABILITY']._serialized_end=514
+  _globals['_CACHECAPABILITY_STATE']._serialized_start=445
+  _globals['_CACHECAPABILITY_STATE']._serialized_end=514
+  _globals['_GUARDEDCACHEREQUEST']._serialized_start=516
+  _globals['_GUARDEDCACHEREQUEST']._serialized_end=610
+  _globals['_CONTINUOUSAGGREGATIONREQUEST']._serialized_start=613
+  _globals['_CONTINUOUSAGGREGATIONREQUEST']._serialized_end=821
+  _globals['_CONTINUOUSAGGREGATIONREQUEST_OPERATION']._serialized_start=760
+  _globals['_CONTINUOUSAGGREGATIONREQUEST_OPERATION']._serialized_end=821
+  _globals['_NAMEDCACHEREQUEST']._serialized_start=824
+  _globals['_NAMEDCACHEREQUEST']._serialized_end=990
+  _globals['_NAMEDCACHERESPONSE']._serialized_start=993
+  _globals['_NAMEDCACHERESPONSE']._serialized_end=1134
+  _globals['_ENSURECACHEREQUEST']._serialized_start=1136
+  _globals['_ENSURECACHEREQUEST']._serialized_end=1171
+  _globals['_PUTREQUEST']._serialized_start=1173
+  _globals['_PUTREQUEST']._serialized_end=1239
+  _globals['_PUTALLREQUEST']._serialized_start=1241
+  _globals['_PUTALLREQUEST']._serialized_end=1339
+  _globals['_REPLACEMAPPINGREQUEST']._serialized_start=1341
+  _globals['_REPLACEMAPPINGREQUEST']._serialized_end=1418
+  _globals['_INDEXREQUEST']._serialized_start=1420
+  _globals['_INDEXREQUEST']._serialized_end=1538
+  _globals['_KEYSORFILTER']._serialized_start=1540
+  _globals['_KEYSORFILTER']._serialized_end=1664
+  _globals['_KEYORFILTER']._serialized_start=1666
+  _globals['_KEYORFILTER']._serialized_end=1727
+  _globals['_EXECUTEREQUEST']._serialized_start=1729
+  _globals['_EXECUTEREQUEST']._serialized_end=1822
+  _globals['_QUERYREQUEST']._serialized_start=1824
+  _globals['_QUERYREQUEST']._serialized_end=1910
+  _globals['_QUERYPAGEREQUEST']._serialized_start=1913
+  _globals['_QUERYPAGEREQUEST']._serialized_end=2051
+  _globals['_QUERYPAGEDEFINITION']._serialized_start=2054
+  _globals['_QUERYPAGEDEFINITION']._serialized_end=2384
+  _globals['_QUERYPAGEDEFINITION_ORDERINGTARGET']._serialized_start=2292
+  _globals['_QUERYPAGEDEFINITION_ORDERINGTARGET']._serialized_end=2358
+  _globals['_QUERYPAGERESPONSE']._serialized_start=2387
+  _globals['_QUERYPAGERESPONSE']._serialized_end=2594
+  _globals['_MAPLISTENERREQUEST']._serialized_start=2597
+  _globals['_MAPLISTENERREQUEST']._serialized_end=2798
+  _globals['_MAPEVENTMESSAGE']._serialized_start=2801
+  _globals['_MAPEVENTMESSAGE']._serialized_end=3142
+  _globals['_MAPEVENTMESSAGE_TRANSFORMATIONSTATE']._serialized_start=3062
+  _globals['_MAPEVENTMESSAGE_TRANSFORMATIONSTATE']._serialized_end=3142
 # @@protoc_insertion_point(module_scope)

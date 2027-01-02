@@ -20,6 +20,11 @@ from ._view_write import ViewWriteResult as ViewWriteResult
 from .aggregator import Aggregators as Aggregators
 from .bundle import ReadBundler as ReadBundler
 from .bundle import ReadResult as ReadResult
+from .capabilities import CacheCapability as CacheCapability
+from .capabilities import CacheOperation as CacheOperation
+from .capabilities import CacheOperationOutcomeUnknown as CacheOperationOutcomeUnknown
+from .capabilities import CapabilityError as CapabilityError
+from .capabilities import CapabilityState as CapabilityState
 from .client import CacheOptions as CacheOptions
 from .client import EncodedCache as EncodedCache
 from .client import NamedCache as NamedCache

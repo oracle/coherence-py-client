@@ -175,6 +175,21 @@ OrderedQueryPages
 .. autoclass:: coherence.OrderedQueryPages
     :members:
 
+Cache capabilities
+------------------
+.. autoclass:: coherence.CacheCapability
+    :members:
+
+.. autoclass:: coherence.CacheOperation
+    :members:
+
+.. autoclass:: coherence.CapabilityState
+    :members:
+
+.. autoclass:: coherence.CapabilityError
+
+.. autoclass:: coherence.CacheOperationOutcomeUnknown
+
 QueryPager
 ----------
 .. autoclass:: coherence.QueryPager

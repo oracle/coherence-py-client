@@ -178,7 +178,9 @@ class SessionCapabilities:
         return operation in self.cache_operations
 
 
-_BASIC = frozenset({"get", "lookup", "get_or_default", "contains_key", "put", "remove", "release"})
+_BASIC = frozenset(
+    {"get", "lookup", "get_or_default", "contains_key", "put", "remove", "release", "probe_capabilities"}
+)
 _COMMON = _BASIC.union(
     {
         "get_all",

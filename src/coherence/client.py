@@ -54,6 +54,7 @@ from ._query_keys import query_keys
 from .aggregator import AverageAggregator, EntryAggregator, PriorityAggregator, SumAggregator
 from .bundle import ReadBundler, ReadResult
 from .cache_service_messages_v1_pb2 import MapEventMessage, NamedCacheResponse, ResponseType
+from .capabilities import CacheCapability, CacheOperation, _legacy_expiry
 from .comparator import Comparator
 from .continuous import ContinuousAggregation
 from .entry import MapEntry
@@ -339,6 +340,17 @@ class NamedMap(abc.ABC, Generic[K, V]):
     """
 
     _events_manager: _MapEventsManager[K, V]
+
+    async def probe_capabilities(self, *operations: int) -> tuple["CacheCapability", ...]:
+        """Report local, protocol, policy and effective support in request order.
+
+        Use 1 to 32 distinct nonzero operation IDs. Reports contain no dispatch
+        guard and are immediately historical. gRPC v1 probes a dedicated stream;
+        older peers and native Extend report effective support as UNKNOWN.
+        """
+        from .capabilities import _probe
+
+        return await _probe(self, operations)
 
     @property
     def cache_service_info(self) -> CacheServiceInfo:
@@ -1394,6 +1406,7 @@ class EncodedCache(Generic[K]):
             with _CacheMutation.for_frames(cache, self._v1(cache)._write_keys(request)):
                 await request.dispatch(cache._stream_handler)
                 return request.result()
+        _legacy_expiry(cache, expiry, CacheOperation.CONDITIONAL_EXPIRY)
         put = self._v0.put_if_absent_request(key, value, expiry)
         with _CacheMutation.for_frames(cache, (put.key,)):
             reply = await cache._client_stub.putIfAbsent(put)
@@ -1408,6 +1421,7 @@ class EncodedCache(Generic[K]):
             with _CacheMutation.for_frames(cache, self._v1(cache)._write_keys(request)):
                 await request.dispatch(cache._stream_handler)
         else:
+            _legacy_expiry(cache, ttl, CacheOperation.BULK_EXPIRY)
             put = self._v0.put_all_request(entries, ttl)
             with _CacheMutation.for_frames(cache, (row.key for row in put.entry)):
                 await cache._client_stub.putAll(put)
@@ -1693,6 +1707,7 @@ class NamedCacheClient(_NearCacheClient[K, V]):
 
     @_pre_call_cache
     async def put_if_absent(self, key: K, value: V, ttl: Optional[int] = None) -> Optional[V]:
+        _legacy_expiry(self, ttl if ttl is not None else self._default_expiry, CacheOperation.CONDITIONAL_EXPIRY)
         p = self._request_factory.put_if_absent_request(key, value, ttl if ttl is not None else self._default_expiry)
         with _CacheMutation.for_frames(self, (p.key,)):
             v = await self._client_stub.putIfAbsent(p)
@@ -1700,6 +1715,7 @@ class NamedCacheClient(_NearCacheClient[K, V]):
 
     @_pre_call_cache
     async def put_all(self, map: dict[K, V], ttl: Optional[int] = 0) -> None:
+        _legacy_expiry(self, ttl, CacheOperation.BULK_EXPIRY)
         p = self._request_factory.put_all_request(map, ttl)
         with _CacheMutation.for_frames(self, (row.key for row in p.entry)):
             await self._client_stub.putAll(p)
@@ -2030,6 +2046,7 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
         self._stream_handler: StreamHandler = StreamHandler(session, self._request_factory, self._events_manager)
         self._init_near_cache(cache_options, legacy_v0=False)
         self._ordered_pages: WeakSet[OrderedQueryPages[K, V]] = WeakSet()
+        self._capability_calls: set[Any] = set()
         self._internal_emitter.on(MapLifecycleEvent.TRUNCATED.value, self._invalidate_pages)
         self._setup_event_handlers()
 
@@ -2037,6 +2054,8 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
         if name is None or name == self.name:
             for pages in tuple(self._ordered_pages):
                 pages._invalidate()
+            for call in tuple(self._capability_calls):
+                call.invalidate()
 
     @property
     def cache_id(self) -> int:
@@ -2160,6 +2179,7 @@ class NamedCacheClientV1(_NearCacheClient[K, V]):
     async def release(self) -> None:
         if self.active:
             self._stop_readers()
+            self._invalidate_pages()
             await self._stream_handler.close()
             self._internal_emitter.once(MapLifecycleEvent.RELEASED.value)
             self._internal_emitter.emit(MapLifecycleEvent.RELEASED.value, self.name)
@@ -2547,6 +2567,7 @@ class Options:
         *,
         transport: Transport = Transport.GRPC,
         extend: ExtendOptions | None = None,
+        guarded_cache_operations: bool = False,
     ) -> None:
         """
         Construct a new :func:`coherence.client.Options`
@@ -2579,11 +2600,17 @@ class Options:
             Omit to reject nonzero v1 bulk and conditional expiry.
         :param transport: Session provider. Defaults to gRPC.
         :param extend: Required only with Transport.EXTEND and explicit POF serialization.
+        :param guarded_cache_operations: Require fresh CacheService 4 owner evidence for
+            ordered pages, nonzero bulk/conditional expiry and maintained aggregation.
+            gRPC only. Independent deployment checks still apply; no unguarded fallback.
         """
         if not isinstance(transport, Transport):
             raise TypeError("Expected a Transport")
         self._transport = transport
         self._extend = extend
+        if type(guarded_cache_operations) is not bool:
+            raise TypeError("guarded_cache_operations must be a boolean")
+        self._guarded_cache_operations = guarded_cache_operations
         self._request_timeout_seconds = Options._get_float_from_env(
             Options.ENV_REQUEST_TIMEOUT, request_timeout_seconds
         )
@@ -2593,6 +2620,7 @@ class Options:
                 or channel_options is not None
                 or tls_options is not None
                 or verified_v1_expiry is not None
+                or guarded_cache_operations
                 or ready_timeout_seconds != self.DEFAULT_READY_TIMEOUT
                 or session_disconnect_seconds != self.DEFAULT_SESSION_DISCONNECT_TIMEOUT
             ):
@@ -2708,6 +2736,11 @@ class Options:
     def verified_v1_expiry(self) -> tuple[VerifiedV1Expiry, ...]:
         """Operator-provided qualifications, frozen when options were constructed."""
         return self._verified_v1_expiry
+
+    @property
+    def guarded_cache_operations(self) -> bool:
+        """Whether deployment-sensitive gRPC calls require fresh owner guards."""
+        return self._guarded_cache_operations
 
     @property
     def pof_context(self) -> Optional[PofContext]:

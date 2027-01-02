@@ -106,6 +106,10 @@ class WriteBundler(Generic[K, V]):
         expiry = self._cache._default_expiry if ttl is None else ttl
         if type(expiry) is not int or not -1 <= expiry < 2**31:
             raise ValueError("TTL must be -1, zero or positive signed 32-bit milliseconds")
+        if expiry and not isinstance(self._cache, NamedCacheClientV1) and self._native is None:
+            from .capabilities import CacheOperation, _legacy_expiry
+
+            _legacy_expiry(self._cache, expiry, CacheOperation.BULK_EXPIRY)
         if expiry and isinstance(self._cache, NamedCacheClientV1):
             if metadata is None:
                 self._cache.cache_service_info._require(expiry, bulk=True)
@@ -160,7 +164,7 @@ class WriteBundler(Generic[K, V]):
                 await slot.result
             except asyncio.CancelledError as exc:
                 if slot.dispatched:
-                    raise exc from WriteOutcomeUnknown("Cancelled after Extend batch dispatch")
+                    raise exc from WriteOutcomeUnknown("Cancelled after batch dispatch")
                 raise
             finally:
                 # A cancelled caller releases its capacity immediately. Never
@@ -285,11 +289,46 @@ class WriteBundler(Generic[K, V]):
             return
         await _wait_for_cache(self._cache)
         self._check()
+        if (
+            isinstance(self._cache, NamedCacheClientV1)
+            and self._cache.session.options.guarded_cache_operations is True
+            and self._current[0].expiry
+            and not self._current[0].remove
+        ):
+            await self._guarded_put(headers)
+            return
         if headers is not None and isinstance(self._cache, NamedCacheClientV1):
             async with _private_cache(self._cache, headers) as private:
                 await self._send(private)
         else:
             await self._send()
+
+    async def _guarded_put(self, headers: _Headers | None) -> None:
+        from .capabilities import CacheOperation, _control, _wrapped
+        from .client import NamedCacheClientV1
+
+        cache = self._cache
+        assert isinstance(cache, NamedCacheClientV1)
+        expiry = self._current[0].expiry
+        ordinary = cache.cache_service_info
+        ordinary._require(expiry, bulk=True)
+        async with _control(cache, headers) as stream:
+            stream.expiry._require(expiry, bulk=True)
+            row = (await stream.probe((CacheOperation.BULK_EXPIRY,)))[0]
+            self._check()
+            if ordinary is not cache.cache_service_info:
+                raise ConnectionError("Expiry permission changed before guarded bundle dispatch")
+            batch = self._live()
+            if not batch:
+                return
+            self._check_listener(batch[0])
+            identities = tuple(item.identity for item in batch)
+            if len(set(identities)) != len(identities):
+                raise ValueError("Duplicate bundled key")
+            body = pb.PutAllRequest(entries=[BinaryKeyAndValue(key=w.key, value=w.value) for w in batch], ttl=expiry)
+            payload = _wrapped(CacheOperation.BULK_EXPIRY, row, pack(body))
+            with _CacheMutation(cache, None, identities=identities):
+                await stream.exchange(pb.ExecuteGuarded, payload, False, mutation=True, claim=self._claim)
 
     def _validate_native(self, version: int) -> None:
         from .client import OperationNotSupportedError

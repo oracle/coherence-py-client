@@ -99,6 +99,7 @@ class OrderedQueryPages(QueryIterator[list[MapEntry[K, V]]]):
         self._token = b""
         self._expires = 0
         self._closed = self._invalidated = self._busy = False
+        self._guarded = cache.session.options.guarded_cache_operations is True
 
     async def __aenter__(self) -> Self:
         return self
@@ -180,14 +181,19 @@ class OrderedQueryPages(QueryIterator[list[MapEntry[K, V]]]):
         self._rpc = ProxyServiceStub(session.channel).subChannel(wait_for_ready=session._ready_enabled)
         cache._ordered_pages.add(self)
         cache._events_manager._gap_handlers.add(cache._invalidate_pages)
-        init = RequestFactoryV1.init_sub_channel(session.scope, session.format, protocol_version=3)
+        offered = 4 if self._guarded else 3
+        init = RequestFactoryV1.init_sub_channel(session.scope, session.format, protocol_version=offered)
         self._request_id = init.id
         await self._rpc.write(init)
         header = await self._read()
         if header.HasField("init") and header.init.protocolVersion in (1, 2):
             raise OperationNotSupportedError("Ordered pages require CacheService protocol 3")
-        if not header.HasField("init") or header.init.protocolVersion != 3:
+        if not header.HasField("init") or not 3 <= header.init.protocolVersion <= offered:
             raise ConnectionError("Invalid CacheService protocol 3 negotiation")
+        if self._guarded and header.init.protocolVersion != 4:
+            from .capabilities import CacheOperation, CapabilityError, CapabilityState
+
+            raise CapabilityError(CacheOperation.ORDERED_PAGES, CapabilityState.UNKNOWN)
         await self._send(pb.EnsureCache, pb.EnsureCacheRequest(cache=cache.name))
         ensured = await self._message()
         if ensured.cacheId <= 0 or ensured.HasField("message"):
@@ -218,6 +224,17 @@ class OrderedQueryPages(QueryIterator[list[MapEntry[K, V]]]):
     async def _send(self, operation: pb.NamedCacheRequestType, message: Message) -> None:
         self._check()
         request = pb.NamedCacheRequest(type=operation, message=pack(message))
+        if self._guarded and operation == pb.QueryPage and not message.HasField("releaseQueryId"):
+            from .capabilities import CacheOperation, _results, _wrapped
+
+            identity = CacheOperation.ORDERED_PAGES
+            await self._send(pb.CacheCapabilities, pb.CacheCapabilitiesRequest(operations=[identity]))
+            response = await self._message()
+            await self._complete()
+            result = _results(response, self._cache_id, (identity,))[0]
+            self._check()
+            request.type = pb.ExecuteGuarded
+            request.message.CopyFrom(_wrapped(identity, result, request.message))
         if self._cache_id:
             request.cacheId = self._cache_id
         self._request_id += 1
