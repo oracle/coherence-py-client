@@ -15,7 +15,7 @@ from coherence import _extend_operations as op
 from coherence import _extend_wire as wire
 from coherence import _pof, pof
 from coherence.serialization import PofSerializer
-from tests.unit.test_extend import CONNECTED, DOWNGRADED, Peer, ensure_reply, public_cache
+from tests.unit.test_extend import DOWNGRADED, V11, Peer, ensure_reply, public_cache
 
 pytestmark = pytest.mark.asyncio
 CONFIRM = pof.ObjectArray((True, None))
@@ -84,7 +84,7 @@ async def test_no_grpc_metadata(peer: Peer, operation: str) -> None:
 async def test_order_and_expiry_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
     peer = Peer()
     monkeypatch.setattr(asyncio, "open_connection", peer.connect)
-    peer.feed(CONNECTED)
+    peer.feed(V11)
     peer.reply(0, 4, 2, pof.Int32(2), kind=12)
     session, cache = await public_cache(peer)
     async with cache.write_bundler(max_size=8, delay_millis=20) as writer:
@@ -273,7 +273,7 @@ async def test_rebind_checks_expiry_on_actual_channel(peer: Peer, monkeypatch: p
             if version != 10 or peer.closed:
                 peer = Peer()
                 monkeypatch.setattr(asyncio, "open_connection", peer.connect)
-                peer.feed(CONNECTED if version == 11 else DOWNGRADED)
+                peer.feed(V11 if version == 11 else DOWNGRADED)
                 peer.reply(0, 4, 2, pof.Int32(2), kind=12)
                 ensure_reply(peer)
             if version == 10:

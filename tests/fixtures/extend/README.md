@@ -17,7 +17,7 @@ through the same native connection code. gRPC remains the default.
 The test uses a direct TCP connection to the Java proxy.
 
 [Python #595](https://github.com/oracle/coherence-py-client/issues/595)
-covers bundled reads, puts and confirmed removals on both cache protocol
+covers bundled reads, puts and confirmed removals on all three cache protocol
 versions. The readiness peers verify stored values after the client exits.
 The CE 26.10 proof also checks associated keys, mapped nulls and typed
 and encoded near readers. It holds a reply after a second session sees
@@ -59,8 +59,27 @@ are omitted. Each case runs a fresh isolated proxy.
 the [Go readiness proof](https://github.com/oracle/coherence-go-client/tree/7830a11dd3e4a8c929f2e689a75489933f404f13/coherence/internal/extend/testdata).
 Java seeds a stored key and checks that a second service has no storage owners.
 The oldest proxy selects NamedCache 10. Python rejects readiness there
-without sending request 61. The other proxies select 11 and return true
+without sending request 61. The other proxies select 11 and 12 respectively and return true
 and false for the two services. Java verifies the Python write in every case.
+
+## Verify native tracing
+
+The [Java peer](tracing/TracePeer.java) adapts the
+[Go tracing observer](https://github.com/oracle/coherence-go-client/tree/a9f4bbf7dcf1a124f0fb907eac53ab0f5c6b759d/coherence/internal/extend/testdata/tracing).
+Only the observer JVM uses the OpenTelemetry SDK. It exports spans to
+memory without a collector. The test matches the remote parent and state
+on each cache service, key and filter registration, read, write and
+isolated bundle request. It follows the delivered event's span back through
+storage to the initiating write and checks an unrelated untraced write.
+
+Set `EXTEND_COHERENCE_V12_JAR` to the CE 15.1.1-0-6 core JAR and
+`EXTEND_COHERENCE_JAR` to the CE 26.10 core JAR. Set `EXTEND_OTEL_DIR`
+to a directory with the ten [pinned JARs](tracing/jars.sha256) from
+Maven Central, group `io.opentelemetry`, version 1.69.1.
+Run `python -m pytest -s tests/extend_proof.py::test_java_tracing`.
+Each case checks the file digests before compilation and runs on its
+own proxy. The two older readiness deployments keep their original
+profiles without any Java telemetry libraries.
 
 ## Verify numbered queries
 
@@ -123,8 +142,8 @@ writes. Java instruments the classes with PortableTypeGenerator, starts
 one storage member with a TCP proxy and seeds a parcel under a composite
 key (10001, tenant `shipment`, long ID 9000000001).
 
-Python opens two connections for each of the internal and public exchanges. Both connections use Messaging 3, CacheService 1
-and NamedCache 11. Channel zero may reply with its pre-negotiation factory
+Python opens two connections for each of the internal and public exchanges. Both connections use Messaging 3, CacheService 2
+and NamedCache 12. Channel zero may reply with its pre-negotiation factory
 version 4. After ensuring the cache, the client accepts its returned channel
 on the same connection. Control messages use indexed POF properties. Each
 application key and value is a Java Binary containing a complete POF frame.
@@ -208,8 +227,8 @@ on a later call. The scripted tests cover malformed and late notifications,
 storage loss, consumer overflow and unacknowledged changes.
 
 [Python #596](https://github.com/oracle/coherence-py-client/issues/596)
-checks key, current-entry and proposed-value guards on NamedCache 10 and
-11. On CE 26.10 an independent session races changes against view
+checks key, current-entry and proposed-value guards on NamedCache 10, 11
+and 12. On CE 26.10 an independent session races changes against view
 membership, checks expiry and reads a registered POF record. With a
 write reply held, that session replaces the applied 77 with 78. Canceling
 the first call must preserve 78 and the read-only transition after

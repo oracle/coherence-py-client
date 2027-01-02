@@ -14,7 +14,7 @@ from coherence import CommitStatus, OperationNotSupportedError, Session, TopicPo
 from coherence import _extend_topic_wire as topic
 from coherence import _pof as pof
 from coherence._extend_wire import ProtocolError, Response
-from tests.unit.test_extend import CONNECTED, Peer, Script, extend_options
+from tests.unit.test_extend import CONNECTED, V11, Peer, Script, extend_options
 
 # CE 26.10 message bodies from coherence-go-client #470 topic_test.go.
 PUBLISHED = bytes.fromhex(
@@ -98,7 +98,7 @@ def response(seq: int, body: bytes, channel: int = 7) -> bytes:
 
 
 async def session_for(monkeypatch: pytest.MonkeyPatch, *scripts: Peer) -> Session:
-    cache = Script()
+    cache = Script(V11)
     cache.ensure("channel:7#NamedCacheProtocol")
     peers = iter((cache, *scripts))
     monkeypatch.setattr(asyncio, "open_connection", lambda host, port: next(peers).connect(host, port))

@@ -88,8 +88,12 @@ of a topic or queue.
      - Native Extend
    * - Cache access
      - Default JSON or explicit POF. CacheService v1 or legacy v0.
-     - Explicit POF. Messaging 3, CacheService 1 and NamedCache 11 or 10.
-       Cache-level readiness requires 11.
+     - Explicit POF. Messaging 3, CacheService 2 or 1 and NamedCache 12
+       through 10. Cache-level readiness requires 11 or later.
+   * - :ref:`Native trace context <extend-tracing>`
+     - No effect on gRPC calls.
+     - CacheService 2 for ensure and destroy. NamedCache 12 for cache
+       requests and event context. Each version negotiates independently.
    * - Writes and processing
      - Single, bulk and conditional calls, processors and indexes.
        Check the deployment rules for v1 expiry.
@@ -109,7 +113,7 @@ of a topic or queue.
    * - :ref:`Bundlers <cache-bundlers>`
      - Reads and confirmation-only writes. Calls with metadata run alone.
      - Reads and confirmation-only writes. Nonzero bundled expiry
-       requires NamedCache 11 and the Java expiry processor. No RPC metadata.
+       requires NamedCache 11 or later and the Java expiry processor. No RPC metadata.
    * - Queues
      - QueueService v1 for FIFO, deque and paged queues.
      - Declare each simple FIFO or deque and provision its POF index
@@ -137,14 +141,17 @@ What the installed wheel tests cover
   one POF storage member and separate IPv4 loopback ports. With v1 enabled
   and then disabled on fresh servers, the default gRPC JSON session and
   explicit gRPC POF session negotiate v1 and then v0. Native Extend uses
-  the same 3/1/11 profile in both runs. The Java peer verifies both edits
+  the same 3/2/12 profile in both runs. The Java peer verifies both edits
   to an inherited portable object, including preservation of a middle class
   and nested fields unknown to Python.
 * Separate readiness checks use CE 14.1.1-0-29 (NamedCache 10),
-  14.1.2-0-10 and 26.10 (NamedCache 11). They cover unsupported, ready
+  14.1.2-0-10 (NamedCache 11) and 26.10 (NamedCache 12). They cover unsupported, ready
   and no-storage behavior, cache reads and writes, and the three
   guarded view policies. CE 26.10 also covers direct POF property
   proposals, timed writes and recovery after a lost confirmation.
+* CE 15.1.1-0-6 and 26.10 verify W3C propagation with an in-memory Java
+  exporter. The peer follows the delivered event through storage to the
+  originating write and checks the next untraced write independently.
 * On CE 26.10, separate tests cover two-proxy mTLS discovery
   and redirection, graceful and abrupt loss, listener recovery, queue
   expiry and independent Topics connections. These tests do not establish

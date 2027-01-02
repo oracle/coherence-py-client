@@ -129,12 +129,20 @@ def verify_origins(log: Path, classpath: str, version: int) -> None:
 
 @asynccontextmanager
 async def member(
-    tmp_path: Path, mixed_version: int | None = None, *, readiness_jar: Path | None = None
+    tmp_path: Path,
+    mixed_version: int | None = None,
+    *,
+    readiness_jar: Path | None = None,
+    trace_jars: str | None = None,
 ) -> AsyncIterator[tuple[asyncio.subprocess.Process, int, int | None]]:
     jar = readiness_jar or Path(os.environ["EXTEND_COHERENCE_JAR"]).resolve(strict=True)
     proxy = free_port()
     cluster = free_port(proxy)
     classpath = os.pathsep.join(map(str, [tmp_path, FIXTURES, jar]))
+    main = "sample.ReadyPeer" if readiness_jar else "sample.Peer"
+    if trace_jars:
+        classpath += os.pathsep + trace_jars
+        main = "sample.TracePeer"
     grpc = None
     if readiness_jar is None and (extra := os.environ.get("EXTEND_GRPC_CLASSPATH")):
         classpath += os.pathsep + grpc_classpath(Path(extra))
@@ -165,7 +173,7 @@ async def member(
         "-Dcoherence.grpc.server.address=127.0.0.1",
         "-cp",
         classpath,
-        "sample.ReadyPeer" if readiness_jar else "sample.Peer",
+        main,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
     )
@@ -173,7 +181,8 @@ async def member(
         async with asyncio.timeout(90):
             assert peer.stdout and (await peer.stdout.readline()).strip() == b"READY"
             yield peer, proxy, grpc
-            out, _ = await peer.communicate(b"verify\n" if readiness_jar else b"updated\n")
+            command = b"verify\n" if readiness_jar else b"updated\n"
+            out, _ = await peer.communicate(None if trace_jars else command)
             assert peer.returncode == 0 and out.strip() == b"VERIFIED"
             if mixed_version is not None:
                 verify_origins(log, classpath, mixed_version)

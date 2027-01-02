@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, Sequence, TypeVar
 
 from . import _extend_operations as op
+from . import _extend_trace as trace
 from . import cache_service_messages_v1_pb2 as pb
 from ._cache_rpc import unary
 from ._messaging import pack, timeout
@@ -48,6 +49,7 @@ class _Write:
     admitted: float
     result: asyncio.Future[None]
     target: op.Key | None
+    origin: trace.Trace | None = None
     dispatched: bool = False
 
     @property
@@ -148,7 +150,8 @@ class WriteBundler(Generic[K, V]):
             now = loop.time()
             if now >= deadline:
                 raise TimeoutError()
-            slot = _Write(frame, identity, data, expiry, headers, deadline, now, loop.create_future(), target)
+            origin = trace.current() if self._native is not None else None
+            slot = _Write(frame, identity, data, expiry, headers, deadline, now, loop.create_future(), target, origin)
             self._queue.append(slot)
             self._wake.set()
             if self._worker is None or self._worker.done():
@@ -183,7 +186,7 @@ class WriteBundler(Generic[K, V]):
         # Sealing is final, even if a caller later times out during readiness.
         first = self._queue.popleft()
         self._current.append(first)
-        if first.headers is not None:
+        if first.headers is not None or first.origin is not None:
             return
         end = first.admitted + self._delay
         seen = {first.identity}
@@ -202,6 +205,7 @@ class WriteBundler(Generic[K, V]):
             if (
                 item.admitted >= end
                 or item.headers is not None
+                or item.origin is not None
                 or item.remove != first.remove
                 or item.expiry != first.expiry
                 or item.identity in seen
@@ -248,7 +252,8 @@ class WriteBundler(Generic[K, V]):
                         request_timeout(end - asyncio.get_running_loop().time()),
                     ):
                         self._budget = budget
-                        await self._dispatch(end, active[0].headers)
+                        with trace.scope(active[0].origin):
+                            await self._dispatch(end, active[0].headers)
                     for item in self._live():
                         item.result.set_result(None)
                 except asyncio.CancelledError as exc:

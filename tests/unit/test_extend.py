@@ -27,8 +27,15 @@ CONNECTED = bytes.fromhex(
     "0541c5c88a920e0641ed80c7f40c400e000042bcfa8896da680141baf494c50a024197def6e80f0341978ce0f007"
     "0441f9a49ae7050541facaf0d90e0641ec80c7f40c4040"
 )
-# Keep the v10 peer responses behind an explicit NamedCache downgrade.
-DOWNGRADED = CONNECTED[:-1] + b"\x06" + _pof.encode_raw({"NamedCacheProtocol": pof.Int32(10)}) + b"\x40"
+
+
+def downgrade(**selections: int) -> bytes:
+    values = {name: pof.Int32(value) for name, value in selections.items()}
+    return CONNECTED[:-1] + b"\x06" + _pof.encode_raw(values) + b"\x40"
+
+
+V11 = downgrade(CacheServiceProtocol=1, NamedCacheProtocol=11)
+DOWNGRADED = downgrade(NamedCacheProtocol=10, CacheServiceProtocol=1)
 
 
 @pytest.mark.parametrize(

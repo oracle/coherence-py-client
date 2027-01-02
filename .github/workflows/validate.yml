@@ -112,6 +112,8 @@ jobs:
         env:
           EXTEND_COHERENCE_JAR: ${{ runner.temp }}/coherence-26.10.jar
           EXTEND_COHERENCE_V10_JAR: ${{ runner.temp }}/coherence-14.1.1-0-29.jar
+          EXTEND_COHERENCE_V12_JAR: ${{ runner.temp }}/coherence-15.1.1-0-6.jar
+          EXTEND_OTEL_DIR: ${{ runner.temp }}/extend-otel
           EXTEND_COHERENCE_V11_JAR: ${{ runner.temp }}/coherence-14.1.2-0-10.jar
         run: |
           fetch_core() {
@@ -121,7 +123,16 @@ jobs:
           }
           fetch_core 14.1.1-0-29 "$EXTEND_COHERENCE_V10_JAR"
           fetch_core 14.1.2-0-10 "$EXTEND_COHERENCE_V11_JAR"
+          fetch_core 15.1.1-0-6 "$EXTEND_COHERENCE_V12_JAR"
           fetch_core 26.10 "$EXTEND_COHERENCE_JAR"
+          mkdir -p "$EXTEND_OTEL_DIR"
+          while read -r digest jar; do
+            artifact=${jar%-1.69.1.jar}
+            curl --fail --silent --show-error --retry 3 --max-time 60 --proto '=https' \
+              "https://repo.maven.apache.org/maven2/io/opentelemetry/$artifact/1.69.1/$jar" \
+              --output "$EXTEND_OTEL_DIR/$jar"
+            echo "$digest  $EXTEND_OTEL_DIR/$jar" | sha256sum --check
+          done < tests/fixtures/extend/tracing/jars.sha256
           export EXTEND_GRPC_CLASSPATH="$RUNNER_TEMP/extend-classpath"
           mvn -B -ntp -f tests/coherence-server/pom.xml -Pgrpc -Dcoherence.version=26.10 \
             org.apache.maven.plugins:maven-dependency-plugin:3.8.1:build-classpath \

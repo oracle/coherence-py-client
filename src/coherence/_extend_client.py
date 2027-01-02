@@ -15,6 +15,7 @@ from pymitter import EventEmitter
 
 from . import _extend
 from . import _extend_operations as op
+from . import _extend_trace as trace
 from . import _extend_wire, _pof
 from ._aggregate_result import aggregate_decoder
 from ._extend_listeners import ExtendEvents
@@ -75,7 +76,8 @@ async def _unavailable(*args: object, **kwargs: object) -> Never:
 def _emit(emitter: EventEmitter, name: str, *args: str) -> None:
     # A callback must not mask a failed write or prevent the other handles retiring.
     try:
-        emitter.emit(name, *args)
+        with trace.scope(None):
+            emitter.emit(name, *args)
     except (Exception, asyncio.CancelledError):
         logging.getLogger("coherence").exception("Extend lifecycle callback failed")
 
@@ -172,7 +174,7 @@ class ExtendSession(Session):
             Transport.EXTEND,
             _EXTEND | {"is_ready"} if self._connection.cache_version >= 11 else _EXTEND,
             extend_messaging_version=_extend_wire.MESSAGING,
-            extend_cache_service_version=_extend_wire.SERVICE,
+            extend_cache_service_version=self._connection.service_version,
             extend_named_cache_version=self._connection.cache_version,
             extend_endpoint=self._connection.endpoint,
             extend_generation=self._generation,
@@ -497,11 +499,13 @@ class _ExtendCache(_NearCacheClient[K, V]):
         *,
         guard: Callable[[], None] | None = None,
     ) -> QueryIterator[T]:
+        origin = trace.current()
         request = traversal.request()
         first, channel = await self._exchange(request, deadline, guard=guard)
 
         async def fetch(cookie: bytes) -> op.Page:
-            page, _ = await self._exchange(traversal.request(cookie), deadline, channel, guard=guard)
+            with trace.scope(origin):
+                page, _ = await self._exchange(traversal.request(cookie), deadline, channel, guard=guard)
             return page
 
         def project(key: bytes, value: bytes) -> T:

@@ -21,6 +21,7 @@ from coherence import _extend_wire, pof
 from coherence._extend import Session
 from coherence.aggregator import Aggregators
 from coherence.comparator import InverseComparator, SafeComparator
+from coherence.event import MapEvent, MapListener
 from coherence.extractor import Extractors
 from coherence.filter import Filters
 from coherence.processor import Processors
@@ -573,8 +574,8 @@ async def public_exchange(port: int, grpc: int | None, monkeypatch: pytest.Monke
             coherence.Transport.EXTEND,
             first.capabilities.cache_operations,
             extend_messaging_version=3,
-            extend_cache_service_version=1,
-            extend_named_cache_version=11,
+            extend_cache_service_version=2,
+            extend_named_cache_version=12,
             extend_endpoint=f"127.0.0.1:{port}",
             extend_generation=1,
         )
@@ -686,7 +687,7 @@ async def numbered_pages(cache: coherence.NamedCache[str, pof.Int32], version: i
     [
         ("EXTEND_COHERENCE_V10_JAR", 10, "a8fd356687c41e3654edf6b549badbe1e93a6bc4d251d74438a731a71a6efa9a"),
         ("EXTEND_COHERENCE_V11_JAR", 11, "4353be734cad788209355a5f369e5551d5bbb43ec9d02d731791e0258063b403"),
-        ("EXTEND_COHERENCE_JAR", 11, CORE_SHA256),
+        ("EXTEND_COHERENCE_JAR", 12, CORE_SHA256),
     ],
 )
 async def test_java_readiness(tmp_path: Path, variable: str, version: int, digest: str) -> None:
@@ -707,7 +708,8 @@ async def test_java_readiness(tmp_path: Path, variable: str, version: int, diges
         try:
             caps = session.capabilities
             assert caps.extend_named_cache_version == version
-            assert caps.supports("is_ready") == (version == 11)
+            assert caps.extend_cache_service_version == (2 if version == 12 else 1)
+            assert caps.supports("is_ready") == (version >= 11)
             cache: coherence.NamedCache[str, pof.Int32] = await session.get_cache("available")
             empty: coherence.NamedMap[str, pof.Int32] = await session.get_map("no-storage")
             for handle in (cache, empty):
@@ -761,3 +763,94 @@ async def test_java_readiness(tmp_path: Path, variable: str, version: int, diges
         finally:
             await session.close()
     print(f"Verified cache readiness, NamedCache {version}, {digest}, Java readback and exit {peer.returncode}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "variable, digest",
+    [
+        ("EXTEND_COHERENCE_V12_JAR", "a74e7c68e78350076a94713cac6751409fb093e4ea03140fd6b73806260a1fc9"),
+        ("EXTEND_COHERENCE_JAR", CORE_SHA256),
+    ],
+)
+async def test_java_tracing(tmp_path: Path, variable: str, digest: str) -> None:
+    if variable not in os.environ or "EXTEND_OTEL_DIR" not in os.environ:
+        pytest.skip(f"Set {variable} and EXTEND_OTEL_DIR for the Java tracing test")
+    jar = Path(os.environ[variable]).resolve(strict=True)
+    assert hashlib.sha256(jar.read_bytes()).hexdigest() == digest
+    observer = FIXTURES / "tracing"
+    jars = []
+    for line in (observer / "jars.sha256").read_text().splitlines():
+        expected, name = line.split()
+        library = (Path(os.environ["EXTEND_OTEL_DIR"]) / name).resolve(strict=True)
+        assert hashlib.sha256(library.read_bytes()).hexdigest() == expected
+        jars.append(str(library))
+    extra = os.pathsep.join(jars)
+    spi = tmp_path / "META-INF" / "services"
+    spi.mkdir(parents=True)
+    provider = "io.opentelemetry.sdk.autoconfigure.spi.traces.ConfigurableSpanExporterProvider"
+    (spi / provider).write_text("sample.TracePeer\n")
+    subprocess.run(
+        ["javac", "-proc:none", "-cp", str(jar) + os.pathsep + extra, "-d", tmp_path, observer / "TracePeer.java"],
+        check=True,
+        timeout=30,
+    )
+    async with member(tmp_path, readiness_jar=jar, trace_jars=extra) as (peer, port, _):
+        options = coherence.Options(
+            transport=coherence.Transport.EXTEND,
+            extend=coherence.ExtendOptions(port=port, plaintext=True),
+            ser_format="pof",
+        )
+        session = await coherence.Session.create(options)
+        try:
+            assert session.capabilities.extend_cache_service_version == 2
+            assert session.capabilities.extend_named_cache_version == 12
+            span = await trace_exchange(session)
+        finally:
+            await session.close()
+        # Java follows this specific MapEvent.post span back to the caller via storage.
+        assert peer.stdin
+        peer.stdin.write(span.encode("ascii") + b"\n")
+        await peer.stdin.drain()
+    print(f"Verified Java trace parents, event ancestry, isolated bundles and untraced reuse, {digest}, exit 0")
+
+
+async def trace_exchange(session: coherence.Session) -> str:
+    root = "00-4bf92f3577b34da6a3ce929d0e0e4736-"
+
+    def parent(number: int):
+        return coherence.extend_trace(f"{root}{number:016x}-01", "python=proof")
+
+    events: asyncio.Queue[MapEvent[str, pof.Int32]] = asyncio.Queue()
+    listener = MapListener[str, pof.Int32]().on_any(events.put_nowait)
+    with parent(1):
+        cache: coherence.NamedCache[str, pof.Int32] = await session.get_cache("available")
+        await cache.add_map_listener(listener, "key")
+    with parent(2):
+        assert await cache.put("key", pof.Int32(42)) is None
+    event = await asyncio.wait_for(events.get(), 5)
+    assert event.new == pof.Int32(42) and event.extend_trace is not None
+    remote, state = event.extend_trace
+    assert remote.startswith(root) and state == "python=proof"
+    with parent(3):
+        assert await cache.get("key") == pof.Int32(42)
+    assert await cache.put("key", pof.Int32(43)) == pof.Int32(42)
+    other = await asyncio.wait_for(events.get(), 5)
+    assert other.new == pof.Int32(43)
+    if other.extend_trace:  # Java can independently start a new trace.
+        assert not other.extend_trace[0].startswith(root) and not other.extend_trace[1]
+    with parent(4):
+        await cache.remove_map_listener(listener, "key")
+    with parent(6):
+        await cache.add_map_listener(listener)
+    with parent(7):
+        await cache.remove_map_listener(listener)
+    async with cache.write_bundler(max_size=2, delay_millis=60000) as writer:
+        with parent(8):
+            await writer.put("other", pof.Int32(44))
+    async with cache.read_bundler(max_size=2, delay_millis=60000) as reader:
+        with parent(9):
+            assert await reader.get("other") == coherence.ReadResult(True, pof.Int32(44))
+    with parent(5):
+        await cache.destroy()
+    return remote[36:52]

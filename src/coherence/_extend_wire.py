@@ -14,12 +14,13 @@ import time
 from enum import Enum
 from typing import Callable, TypeVar
 
+from . import _extend_trace as trace
 from . import _pof as pof
 from .pof import PofFrame
 from .transport import _Endpoint
 
 MESSAGING, SERVICE = 3, 1
-CACHE_CURRENT, CACHE_MIN = 11, 10
+SERVICE_CURRENT, CACHE_CURRENT, CACHE_MIN = 2, 12, 10
 # Message numbers are local to each protocol.
 OPEN_CONNECTION, OPEN_CHANNEL, ACCEPT_CHANNEL, CHANNEL_CLOSED = 1, 11, 13, 20
 ENSURE_CACHE = 1
@@ -63,9 +64,49 @@ def connection_fields(*, directory: bool = False, topics: bool = False) -> tuple
         for protocol in services:
             versions[protocol] = pof.Int32Array((1, 1))
     else:
-        versions["CacheServiceProtocol"] = pof.Int32Array((SERVICE, SERVICE))
+        versions["CacheServiceProtocol"] = pof.Int32Array((SERVICE_CURRENT, SERVICE))
         versions["NamedCacheProtocol"] = pof.Int32Array((CACHE_CURRENT, CACHE_MIN))
     return uid, pof.Int32(5), versions
+
+
+# The inherited POF property layout depends on the message class, not
+# simply the number of non-default fields present on an individual request.
+_CACHE_TRACE = {
+    1: 1,  # Size
+    61: 1,  # Ready
+    3: 2,  # ContainsValue
+    GET_ALL: 2,
+    7: 2,  # PutAll
+    8: 2,  # Clear
+    51: 3,  # AggregateKeys
+    52: 3,  # AggregateFilter
+    53: 3,  # Invoke
+    54: 3,  # InvokeKeys
+    REMOVE: 3,
+    55: 4,  # InvokeFilter
+    42: 5,  # Index
+    PUT: 5,
+    41: 5,  # Query
+    11: 6,  # ListenerKey
+    12: 7,  # ListenerFilter
+}
+
+
+def trace_property(kind: int, version: int) -> tuple[int, dict[str, str]] | None:
+    context = trace.current()
+    if context is None:
+        return None
+    if version == 2 and kind in (ENSURE_CACHE, 2):
+        index = 2
+    elif version >= 12 and kind in _CACHE_TRACE:
+        index = _CACHE_TRACE[kind]
+    else:
+        return None
+    parent, state = context
+    headers = {"traceparent": parent}
+    if state:
+        headers["tracestate"] = state
+    return index, headers
 
 
 def frame(channel: int, kind: int, version: int, *fields: object, extra: tuple[tuple[int, object], ...] = ()) -> bytes:
@@ -74,9 +115,11 @@ def frame(channel: int, kind: int, version: int, *fields: object, extra: tuple[t
     writer.packed(channel)
     properties = list(enumerate(fields))
     properties.extend(extra)
-    if version in (CACHE_MIN, CACHE_CURRENT) and kind in (PUT, REMOVE):
+    if CACHE_MIN <= version <= CACHE_CURRENT and kind in (PUT, REMOVE):
         # ReturnRequired. Leave Put's expiry (3) absent to use the cache default.
         properties.append((4 if kind == PUT else 2, pof.Compact(True)))
+    if item := trace_property(kind, version):
+        properties.append(item)
     writer.write_record(kind, version, properties, 0)
     return packet(writer.data)
 
@@ -136,7 +179,7 @@ class Response(pof._Reader):
         if field == 1:
             self.expect(pof._TRUE)
             if proxy_open:
-                self.redirect()
+                self.redirect(actual)
             raise Rejected("Extend request failed")
         if query_result is not None:
             if field != 2:
@@ -145,6 +188,11 @@ class Response(pof._Reader):
         elif field != 3:
             raise ProtocolError("Missing Extend result")
         value = result(self)
+        # OpenConnection uses 6 for protocol selections. Partial responses
+        # use 6 through 8 for continuation, filter and filter cookie.
+        if actual in (2, 4) or actual >= 12:
+            index = 7 if channel == 0 and kind == 0 else 9 if kind == 1000 else 6
+            self.optional_trace(index)
         if redirected:
             self.expect(10, pof._TRUE)
         self.expect(-1)
@@ -157,17 +205,70 @@ class Response(pof._Reader):
         for _ in range(2):  # connection and process UUIDs
             self.uuid()
 
-    def cache_version(self) -> int:
-        # OpenConnection returns only protocols negotiated below our offer.
-        # NamedCache is the sole range. The optional redirect echo follows it.
+    def versions(self) -> tuple[int, int]:
+        # OpenConnection only names protocols negotiated below our offer.
         if self.data[self.pos : self.pos + 1] != b"\x06":
-            return CACHE_CURRENT
-        name = b"NamedCacheProtocol"
-        self.expect(6, pof._MAP, 1, pof._STRING, len(name))
-        if self.take(len(name)) != name:
-            raise ProtocolError("Unexpected Extend protocol downgrade")
-        self.expect(pof._INT32, CACHE_MIN)
-        return CACHE_MIN
+            return SERVICE_CURRENT, CACHE_CURRENT
+        self.expect(6, pof._MAP)
+        count = self.packed()
+        if not 1 <= count <= 2:
+            raise ProtocolError("Invalid Extend protocol selections")
+        service, cache = SERVICE_CURRENT, CACHE_CURRENT
+        for _ in range(count):
+            self.expect(pof._STRING)
+            length = self.packed()
+            if not 0 < length <= len("CacheServiceProtocol"):
+                raise ProtocolError("Invalid Extend protocol name")
+            name = self.take(length)
+            self.expect(pof._INT32)
+            version = self.packed()
+            if name == b"CacheServiceProtocol" and SERVICE <= version < SERVICE_CURRENT and service == SERVICE_CURRENT:
+                service = version
+            elif name == b"NamedCacheProtocol" and CACHE_MIN <= version < CACHE_CURRENT and cache == CACHE_CURRENT:
+                cache = version
+            else:
+                raise ProtocolError("Unexpected Extend protocol downgrade")
+        return service, cache
+
+    def optional_trace(self, index: int) -> None:
+        if self.data[self.pos : self.pos + 1] == bytes([index]):
+            self.pos += 1
+            self.trace_context()
+
+    def _trace_string(self) -> str:
+        tag = self.packed()
+        if tag == pof._EMPTY_STRING:
+            return ""
+        if tag != pof._STRING:
+            raise ProtocolError("Expected trace string")
+        length = self.packed()
+        if length > 512:
+            if length > len(self.data) - self.pos:
+                raise ProtocolError("Truncated trace string")
+            self.pos += length
+            return "\x00"  # outside the W3C alphabet
+        return self.take(length).decode("ascii", errors="replace")
+
+    def trace_context(self) -> trace.Trace | None:
+        # Bad metadata on a well-framed message must not lose a confirmation
+        # or event. Malformed POF still retires the connection.
+        tag = self.packed()
+        if tag in (pof._NULL, pof._EMPTY_COLLECTION):
+            return None
+        if tag != pof._MAP:
+            raise ProtocolError("Expected trace map")
+        count = self.packed()
+        if not 0 <= count <= 64:
+            raise ProtocolError("Invalid trace map length")
+        fields: dict[str, str] = {}
+        duplicate = False
+        for _ in range(count):
+            key, value = self._trace_string(), self._trace_string()
+            if key in ("traceparent", "tracestate"):
+                duplicate |= key in fields
+                fields[key] = value
+        parent, state = fields.get("traceparent", ""), fields.get("tracestate", "")
+        return (parent, state) if not duplicate and trace.valid(parent, state) else None
 
     def uuid(self) -> None:
         self.expect(14, 0, 0, pof._INT64)
@@ -203,7 +304,7 @@ class Response(pof._Reader):
             raise ProtocolError("Invalid NameService response")
         return self.address()
 
-    def redirect(self) -> None:
+    def redirect(self, version: int) -> None:
         # Only a cause-free ConnectionException in a failed proxy open can
         # redirect us. Never construct remote exceptions or interpret their text.
         self.expect(3, 3, 0, 0, pof._STRING)
@@ -218,6 +319,8 @@ class Response(pof._Reader):
         for _ in range(count):
             self.take(self.packed())
         self.expect(3, pof._NULL, -1)
+        if version == 4:
+            self.optional_trace(7)
         if self.pos + 1 >= len(self.data):
             raise Rejected("Extend connection refused")
         self.expect(10, pof._TRUE, 11, pof._COLLECTION)

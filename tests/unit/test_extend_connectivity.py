@@ -18,7 +18,16 @@ from coherence import _pof, pof
 from coherence._extend_route import Route, _DialFailed
 from coherence.serialization import PofSerializer
 from coherence.transport import _Endpoint
-from tests.unit.test_extend import CONNECTED, DOWNGRADED, ENDPOINT, Peer, ensure_reply, extend_options, public_cache
+from tests.unit.test_extend import (
+    CONNECTED,
+    DOWNGRADED,
+    ENDPOINT,
+    V11,
+    Peer,
+    ensure_reply,
+    extend_options,
+    public_cache,
+)
 
 TLS = ExtendTLS(server_name="extend.test")
 
@@ -142,7 +151,7 @@ def test_only_complete_correlated_redirect_accepted() -> None:
         missing_echo.decode(0, 3, 0, 1, wire.Response.connection, redirected=True)
 
 
-def negotiated(*, redirected: bool = False, response: bytes = CONNECTED) -> Peer:
+def negotiated(*, redirected: bool = False, response: bytes = V11) -> Peer:
     peer = Peer()
     peer.feed(response[:-1] + b"\x0a\x61\x40" if redirected else response)
     peer.reply(0, 4, 2, pof.Int32(2), kind=12)
@@ -155,7 +164,7 @@ async def test_directory_is_separate_and_identity_only_on_tls_proxy(monkeypatch:
     opts = ExtendOptions(port=7574, tls=TLS, proxy_service="SecureProxy", cluster="test", identity_token=token)
     assert "test-private-token" not in repr(opts)
     route = Route(opts, "tenant")
-    directory = negotiated()
+    directory = negotiated(response=CONNECTED)
     directory.reply(2, 1, 3, endpoint("first", 3001))
     first = Peer()
     first.feed(redirect(endpoint("refused", 3002), endpoint("second", 3003)))
@@ -388,7 +397,7 @@ async def test_budget_includes_recovery_and_rebinding(peer: Peer, monkeypatch: p
     [
         {},
         {"NamedCacheProtocol": pof.Int32(9)},
-        {"NamedCacheProtocol": pof.Int32(11)},
+        {"CacheServiceProtocol": pof.Int32(2)},
         {"NamedCacheProtocol": pof.Int32(12)},
         {"NamedCacheProtocol": pof.Int64(10)},
         {"CacheServiceProtocol": pof.Int32(10)},

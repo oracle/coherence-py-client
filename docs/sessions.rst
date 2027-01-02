@@ -101,14 +101,56 @@ plaintext explicitly. Use TLS for remote proxies.
         finally:
             await session.close()
 
-Use ``await Session.create(options)`` to negotiate Messaging 3, CacheService 1 and
-NamedCache 11 or 10. The synchronous constructor remains gRPC-only. Extend takes a
+Use ``await Session.create(options)`` to negotiate Messaging 3, CacheService 2 or 1
+and NamedCache 12, 11 or 10. The synchronous constructor remains gRPC-only. Extend takes a
 snapshot of the optional ``pof_context`` at connection time and uses the existing
 POF key and value codecs. Supply application keys without routing decorations. A custom gRPC
 address, channel options, gRPC TLS settings, expiry qualifications or
 non-default gRPC readiness and reconnect settings conflict with this profile.
 gRPC address, readiness and disconnect environment variables have no effect
 on Extend.
+
+.. _extend-tracing:
+
+Tracing native cache calls
+~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use ``extend_trace`` inside an async task to pass an existing W3C parent to Java.
+Supply the version 00 ``traceparent`` from your instrumentation and, optionally,
+its ``tracestate``. Only those two fields travel with the request. Python
+creates no spans and requires no tracing library.
+
+.. code-block:: python
+
+    from coherence import extend_trace
+
+    async def write_order(session, parent, state=""):
+        with extend_trace(parent, state):
+            cache = await session.get_cache("orders")
+            await cache.put("order-9", "shipped")
+        return await cache.get("order-9")
+
+The previous context returns when the block exits, including on cancellation.
+Nested ``with extend_trace(""):`` suppresses propagation. Child tasks inherit the
+context at creation. Invalid fields raise a local error. Use a nonzero trace
+ID and parent ID, lower-case hexadecimal, and at most 32 state members and
+512 ASCII characters. Baggage and gRPC metadata stay out of these fields.
+
+* CacheService 2 carries context on ensure and destroy. NamedCache 12
+  carries it on individual operations, including listener changes and query
+  fragments. A query keeps its original parent for transfer continuations.
+  Traced bundler calls use individual requests to preserve caller identity.
+* Each connection negotiates the two versions independently. Older protocols
+  omit the corresponding field. Inspect ``session.capabilities.extend_cache_service_version``
+  and ``extend_named_cache_version`` after a connection change. Java needs
+  tracing configured to record spans.
+* ``event.extend_trace`` on a map or projected event returns a
+  ``(traceparent, tracestate)`` pair, with an empty string for absent state,
+  or ``None`` without a valid native parent. Treat it as remote metadata.
+  Callback tasks and automatic listener restoration start without a caller
+  parent. Neither a reply nor an event installs its trace on subsequent calls.
+
+This scope leaves gRPC, discovery, channel setup and Topics unchanged.
 
 Discovery and proxy identity
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -235,7 +277,7 @@ serializer deployments have no native adapter here.
         selected = Filters.greater(value, pof.Int64(0))
         return await cache.aggregate(Aggregators.long_sum(value), filter=selected)
 
-Both negotiated NamedCache versions support these operations.
+All three NamedCache versions support these operations.
 
 * ``size``, ``is_empty``, ``clear``, ``contains_value`` and ``contains_entry``
   supplement the single-key reads above. ``clear`` leaves the cache usable.
@@ -260,7 +302,7 @@ Both negotiated NamedCache versions support these operations.
   The gRPC v1 expiry qualifications remain specific to gRPC.
 * Use :ref:`read and write bundlers <cache-bundlers>` to combine concurrent
   calls. Both typed and encoded handles support them. Bundled puts inherit
-  the handle default. Nonzero bundled expiry requires NamedCache 11 and
+  the handle default. Nonzero bundled expiry requires NamedCache 11 or later and
   the Java bulk expiry processor.
 * Use POF filters, ``invoke``, ``invoke_all``, one-shot ``aggregate``,
   ``add_index`` and ``remove_index``. Unsupported controls fail locally.
@@ -306,13 +348,13 @@ serialized keys. Ordinary transfers do not accept comparators. ``reconcile``
 returns matching rows in first-request order with the same explicit limits.
 After an ambiguous write, check current state before deciding how to proceed.
 
-Use ``await cache.is_ready()`` to ask a NamedCache 11 proxy about this cache.
+Use ``await cache.is_ready()`` to ask a NamedCache 11 or 12 proxy about this cache.
 For example, a service with no storage members returns ``False`` even when
 ``session.is_ready()`` is true. A lost response raises an exception.
 On NamedCache 10 the client raises ``OperationNotSupportedError`` locally
 and ordinary cache operations remain available.
 
-The client offers versions 11 through 10 on each cache connection. A retained
+The client offers versions 12 through 10 on each cache connection. A retained
 handle uses the version selected after redirection or reconnection, even if
 the channel number is reused. Check the current
 ``session.capabilities.extend_named_cache_version`` and
@@ -362,7 +404,7 @@ This preserves old values on ordinary updates and directs each refresh to the
 requesting owner. Concurrent updates can interleave with priming. Recovery
 refreshes only the remaining priming owners. A lite event can omit values.
 ``listen_projected`` delivers transformed payloads only to the selected routes.
-Both NamedCache versions report synthetic, priming and expiry flags.
+All three NamedCache versions report synthetic, priming and expiry flags.
 
 An idle subscription keeps the socket reader active. A lost connection or
 a no-storage notification invalidates near entries and withdraws view images.

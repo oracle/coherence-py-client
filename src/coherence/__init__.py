@@ -13,6 +13,7 @@ from typing import Final
 # expose these symbols in top-level namespace
 from ._expiry import CacheServiceInfo as CacheServiceInfo
 from ._expiry import VerifiedV1Expiry as VerifiedV1Expiry
+from ._extend_trace import extend_trace as extend_trace
 from ._repair import ViewCapacityError as ViewCapacityError
 from ._view_write import ViewWriteError as ViewWriteError
 from ._view_write import ViewWriteResult as ViewWriteResult
