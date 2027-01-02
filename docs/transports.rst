@@ -121,7 +121,8 @@ of a topic or queue.
    * - Topics
      - TopicService v1 with separate service negotiation.
      - Separate TopicService 1 and NamedTopic 1 connections. Simple
-       subscribers with explicit commits. No seek or automatic commit.
+       subscribers with explicit commits and selected heads. Position seek
+       requires explicit deployment verification. No automatic commit.
 
 For exact :doc:`messaging` constraints, qualify each service separately.
 Equal queue or topic names alone do not prove a common backing structure

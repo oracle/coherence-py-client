@@ -590,6 +590,36 @@ async def test_seek_rejects_bad_or_failed_acknowledgements(topic: NamedTopic[str
 
 
 @pytest.mark.asyncio
+async def test_seek_revokes_only_target_channel_receipts(topic: NamedTopic[str]) -> None:
+    wire = TopicWire()
+    sub = await subscriber(topic, wire)
+    read = asyncio.create_task(sub.receive_many(2))
+    key, _ = await wire.request("SimpleReceive", 8)
+    wire.answer(key, 8, pb.SimpleReceiveResponse(values=[delivery(topic, 0), delivery(topic, 1)]))
+    first, other = await read
+    seek = asyncio.create_task(sub.seek(0, TopicPosition(0, 9)))
+    key, _ = await wire.request("SeekSubscriber", 8)
+    # A commit waiting behind the seek must recheck its original receipt.
+    queued = asyncio.create_task(sub.commit(first))
+    await asyncio.sleep(0)
+    pair = pb.SeekedPositions(seekedTo=item(4).position, head=item(5).position)
+    wire.answer(key, 8, pb.SeekResponse(positions={0: pair}))
+    await seek
+    await asyncio.sleep(0)
+    try:
+        assert wire.sent.empty(), "A pre-seek receipt dispatched a later commit"
+        with pytest.raises(ValueError):
+            await queued
+        commit = asyncio.create_task(sub.commit(other))
+        key, _ = await wire.request("CommitPosition", 8)
+        wire.answer(key, 8, pb.CommitResponse(channel=1, position=delivery(topic, 1).position, status=pb.Committed))
+        assert (await commit).successful
+    finally:
+        queued.cancel()
+        await asyncio.gather(queued, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("op", ["commit", "seek"])
 async def test_position_cancellation_before_and_after_dispatch(topic: NamedTopic[str], op: str) -> None:
     wire = TopicWire()

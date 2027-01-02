@@ -13,4 +13,4 @@ cd "${1:?Supply the directory created by install-consumer.sh}"
 env/bin/python -E -s -m tests.transport_consumer
 env/bin/python -I -m pip install --disable-pip-version-check --only-binary=:all: 'pytest~=9.2.0' 'pytest-asyncio~=1.5.0'
 env/bin/python -I -m pip check
-env/bin/python -E -s -m pytest -q -s tests/extend_proof.py tests/extend_connectivity.py tests/extend_continuous.py
+env/bin/python -E -s -m pytest -q -s tests/extend_proof.py tests/extend_connectivity.py tests/extend_continuous.py tests/extend_navigation.py

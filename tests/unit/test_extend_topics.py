@@ -211,8 +211,7 @@ async def test_cancel_before_and_after_dispatch(monkeypatch: pytest.MonkeyPatch)
     try:
         with pytest.raises(OperationNotSupportedError):
             await sub.seek(1, POS)
-        with pytest.raises(OperationNotSupportedError):
-            await sub.get_heads()
+        assert await sub.get_heads([]) == {}
         pending = asyncio.create_task(sub.receive())
         await asyncio.wait_for(peer.wrote.wait(), 1)
         queued = asyncio.create_task(sub.receive())

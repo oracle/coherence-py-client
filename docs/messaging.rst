@@ -345,7 +345,9 @@ the group's committed positions before resuming. Python sends no implicit
 commit and exposes no topic tails operation.
 
 Receives, seeks and explicit commits run one at a time on a subscriber.
-Finish processing earlier deliveries before seeking. Cancelling or timing
+Finish processing earlier deliveries before seeking. A successful seek
+invalidates earlier delivery receipts on that channel, including commits
+waiting behind it. Receive a fresh element before committing. Cancelling or timing
 out a dispatched position change retires that subscriber because the
 remote outcome is uncertain. Other subscribers keep their streams.
 
@@ -449,8 +451,12 @@ These are independent of the cache connection's readiness and generation.
   and the returned positions. There is no automatic resubmission.
 * Use ``get_owned_channels()``, ``heartbeat()``, ``get_last_committed()``
   and ``is_position_committed()`` on the simple subscriber. An anonymous
-  subscriber can report an empty assignment. ``get_heads()`` and ``seek()``
-  raise ``OperationNotSupportedError`` locally. This profile has no peek,
+  subscriber can report an empty assignment. ``get_heads(channels=None)``
+  selects populated channels from the current assignment, or all topic
+  channels for an anonymous subscriber. An explicit empty collection returns
+  an empty dictionary. Explicit channels must belong to the subscriber.
+  The returned head offset is ``-1``, a boundary suitable for seeking before
+  the first retained element. Empty channels are omitted. This profile has no peek,
   tails, manual allocation, subscriber filters, transformers or automatic
   commit. :ref:`Native Extend queues <extend-queues>` use the cache protocol.
 * Commit the exact element delivered to this subscriber. Loss of a
@@ -467,6 +473,56 @@ These are independent of the cache connection's readiness and generation.
   ``asyncio.CancelledError`` with that uncertainty as its cause for writes.
   Reacquire a lost handle and check group progress. The client never
   migrates pending deliveries or replays a write.
+
+Native position seek
+~~~~~~~~~~~~~~~~~~~~
+
+``subscriber.seek(channel, position)`` is disabled by default on native
+Extend. Enable it only after qualifying post-seek delivery and durable
+rollback on the actual proxy and storage deployment:
+
+.. code-block:: python
+
+    endpoint = ExtendOptions(
+        host="127.0.0.1", port=7574, plaintext=True, verified_topic_seek=True
+    )
+
+``verified_topic_seek`` is an explicit deployment declaration. Negotiating
+NamedTopic 1 or successfully inspecting heads does not establish working
+seek semantics. Stock CE26.10 can acknowledge a seek while subsequent
+simple receives remain empty despite retained messages. Without the
+declaration Python raises ``OperationNotSupportedError`` before sending
+seek, leaving the subscriber usable. The gRPC admission defaults are unchanged.
+
+Use an observed position from the same topic/channel, including a head's
+``-1`` offset. Python checks current ownership, sends one seek, validates
+the returned actual position and next head, and for a named group verifies
+that the actual committed watermark is not ahead of the seek position.
+These steps share one deadline and the subscriber's receive/commit lock.
+An assignment change, including a disconnect followed by reassignment of
+the same channel, invalidates the operation's ownership evidence. A confirmed
+seek revokes old receipts only on that channel. It does not commit a new
+delivery or reopen the subscriber.
+
+A lost or malformed mutation reply, or an unverified watermark after an
+acknowledgement, retires only that subscriber and reports
+``WriteOutcomeUnknown``. Cancellation retains ``CancelledError`` with
+uncertainty as its cause. No seek is replayed. Other handles remain usable.
+Cancellation while waiting for admission sends nothing and leaves the
+subscriber open.
+
+The public API qualification uses separate fresh gRPC and Extend sessions
+on these exact development snapshots: CE26.1
+``26.1.0-0-1-20270102.034757-77``, CE26.10
+``26.10.1-20270102.023226-82``, and ``27.01-20270102.042541-104``.
+It covers partial and drained replay without new publication, exact
+positions, backwards progress, and independent Java restart. CE26.1 build77
+can retain a stale remaining-message count after rollback; the check uses
+the actual committed watermark and reopened suffix instead. This is not a
+GA release claim. Tests are in ``tests/extend_navigation.py``; supply an
+independently checked ``EXTEND_SEEK_PROFILE`` manifest of the core and gRPC
+provider paths and SHA-256 digests. Stock heads and default refusal controls
+remain in the regular native Topics suite.
 
 The stock CE 26.10 test uses a three-channel paged topic on a loopback
 POF proxy. Java and Python exchange wide Long values in both directions.
