@@ -200,6 +200,8 @@ _COMMON = _BASIC.union(
         "entries_ordered",
         "entries_by",
         "reconcile",
+        "read_bundler",
+        "write_bundler",
     }
 )
 _EXTEND = _COMMON.union(
@@ -232,8 +234,6 @@ _GRPC = _COMMON.union(
         "remove_map_listener",
         "listen_projected",
         "near",
-        "read_bundler",
-        "write_bundler",
         "view",
         "projected_view",
         "extracted_view",

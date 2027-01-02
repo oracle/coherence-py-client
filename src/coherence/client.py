@@ -352,13 +352,13 @@ class NamedMap(abc.ABC, Generic[K, V]):
     def read_bundler(self, *, max_size: int, delay_millis: int) -> ReadBundler[K, V]:
         """Combine overlapping reads into remote GetAll calls, bypassing near caches."""
         if not isinstance(self, _NearCacheClient):
-            raise OperationNotSupportedError("Bundled reads require a gRPC cache")
+            raise OperationNotSupportedError("Bundled reads require a remote cache")
         return ReadBundler(self, self._serializer, max_size, delay_millis)
 
     def write_bundler(self, *, max_size: int, delay_millis: int) -> WriteBundler[K, V]:
         """Collect concurrent puts and removals in admission order without returning previous values."""
         if not isinstance(self, _NearCacheClient):
-            raise OperationNotSupportedError("Bundled writes require a gRPC cache")
+            raise OperationNotSupportedError("Bundled writes require a remote cache")
         return WriteBundler(self, self._serializer, max_size, delay_millis)
 
     def encoded(self) -> EncodedCache[K]:

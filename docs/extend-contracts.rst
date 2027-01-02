@@ -200,8 +200,8 @@ Concurrent writes and removals
 and discard previous values. Python offers two independent opt-in APIs.
 ``read_bundler()`` returns a presence flag and value per caller.
 ``write_bundler()`` follows the `Go write bundler`_ design. It serializes
-batches in admission order, isolates metadata and waits for a complete
-set of removal confirmations. See :doc:`caches` for deadline, expiry and
+batches in admission order and waits for a complete set of removal
+confirmations. gRPC isolates metadata. Native Extend rejects it. See :doc:`caches` for deadline, expiry and
 failure semantics. Use ordinary ``put`` or ``remove`` for prior values.
 
 Python requires :ref:`verified-v1-expiry` for nonzero bulk and conditional

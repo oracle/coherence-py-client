@@ -269,9 +269,19 @@ class Session:
     async def _dispatch(
         self, packet: bytes, *, mutation: bool = False, reply: bool = True, guard: Callable[[], None] | None = None
     ) -> AsyncIterator[None]:
+        await self._before_dispatch()
+        async with self._transmit(packet, mutation, reply, guard):
+            yield
+
+    async def _before_dispatch(self) -> None:
         # Honor pending cancellation before handing any bytes to the stream.
         await asyncio.sleep(0)
         self._check_open()
+
+    @asynccontextmanager
+    async def _transmit(
+        self, packet: bytes, mutation: bool, reply: bool, guard: Callable[[], None] | None
+    ) -> AsyncIterator[None]:
         if asyncio.get_running_loop().time() >= self._deadline:
             raise TimeoutError("Extend deadline expired before dispatch")
         if guard is not None:
@@ -393,14 +403,25 @@ class Cache:
                 self._channel, session.cache_version, kind, Response.previous, encoded, *payload
             )
 
-    async def execute(self, request: op.Request[T], deadline: float) -> T:
+    async def execute(
+        self,
+        request: op.Request[T] | Callable[[], op.Request[T]],
+        deadline: float,
+        *,
+        guard: Callable[[], None] | None = None,
+    ) -> T:
         session = self._session
         async with session._admit(deadline):
+            await session._before_dispatch()
             self._check_active()
+            # A bundle can lose individual callers while waiting for admission.
+            # Resolve its final membership without yielding before write().
+            if callable(request):
+                request = request()
             session._sequence += 1
             sequence = session._sequence
             packet = request.packet(self._channel, session.cache_version, sequence)
-            async with session._dispatch(packet, mutation=request.mutation):
+            async with session._transmit(packet, request.mutation, True, guard):
                 response = await session._response()
                 if session._writer.is_closing():
                     raise ConnectionError("Extend session closed during request")

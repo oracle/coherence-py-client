@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Oracle and/or its affiliates.
+# Copyright (c) 2026, 2027 Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -16,9 +16,11 @@ from typing import TYPE_CHECKING, Any, Callable, Generic, Sequence, TypeVar
 
 from google.protobuf.message import Message
 
+from . import _extend_operations as op
 from . import cache_service_messages_v1_pb2 as pb
 from ._cache_rpc import read_response, unary
 from ._expiry import CacheServiceInfo
+from ._extend_wire import GET_ALL
 from ._messaging import pack, timeout, unpack
 from .common_messages_v1_pb2 import BinaryKeyAndValue, CollectionOfBytesValues
 from .messages_pb2 import GetAllRequest
@@ -48,6 +50,7 @@ class _Slot:
     identity: bytes
     frame: bytes
     deadline: float
+    target: op.Key | None
 
 
 @dataclass(eq=False, slots=True)
@@ -144,7 +147,10 @@ class ReadBundler(Generic[K, V]):
     """
 
     def __init__(self, cache: _NearCacheClient[K, Any], serializer: Serializer, max_size: int, delay_millis: int):
+        from ._extend_client import _ExtendCache
+
         self._cache = cache
+        self._native = cache if isinstance(cache, _ExtendCache) else None
         self._serializer = serializer
         self._size, self._delay = _limits(max_size, delay_millis)
         self._pending: _Batch | None = None
@@ -178,7 +184,10 @@ class ReadBundler(Generic[K, V]):
         if not math.isfinite(deadline):
             raise ValueError("Expected a finite deadline")
         self._check(deadline)
+        if self._native is not None and metadata is not None:
+            raise ValueError("Extend does not accept gRPC metadata")
         frame = self._serializer.serialize_key(key)
+        target = op.Key.from_frame(self._serializer, key, frame) if self._native is not None else None
         identity = self._serializer._key_identity(frame)
         headers = None if metadata is None else tuple((k, v) for k, v in metadata)
         self._check(deadline)
@@ -194,7 +203,7 @@ class ReadBundler(Generic[K, V]):
                 self._pending = batch
                 batch.timer = loop.call_later(self._delay, self._seal, batch, context=Context())
         future: asyncio.Future[bytes | None] = loop.create_future()
-        batch.slots[future] = _Slot(identity, frame, deadline)
+        batch.slots[future] = _Slot(identity, frame, deadline, target)
         if headers is not None or len(batch.slots) == self._size:
             self._seal(batch)
         try:
@@ -232,6 +241,26 @@ class ReadBundler(Generic[K, V]):
         if batch.task is not None and not batch.task.done():
             batch.task.cancel()
 
+    @staticmethod
+    def _live(batch: _Batch) -> list[_Slot]:
+        now = asyncio.get_running_loop().time()
+        slots = []
+        for future, slot in batch.slots.items():
+            if not future.done():
+                if slot.deadline <= now:
+                    future.set_exception(TimeoutError())
+                else:
+                    slots.append(slot)
+        return slots
+
+    def _get_all(self, slots: list[_Slot]) -> op.Request[op.Page]:
+        targets: dict[bytes, op.Key] = {}
+        for slot in slots:
+            assert slot.target is not None
+            if targets.setdefault(slot.identity, slot.target) != slot.target:
+                raise ValueError("Conflicting routes for the same Extend key")
+        return op.Traversal(self._serializer, GET_ALL, op.selection(tuple(targets.values())), targets).request()
+
     async def _dispatch(self, batch: _Batch) -> None:
         from .client import _wait_for_cache, request_timeout
 
@@ -242,19 +271,17 @@ class ReadBundler(Generic[K, V]):
             # owns its individual timeout and can leave at any point.
             self._check(end)
             async with asyncio.timeout_at(end), request_timeout(end - loop.time()):
-                await _wait_for_cache(self._cache)
-                now = loop.time()
-                keys: dict[bytes, bytes] = {}
-                for future, slot in batch.slots.items():
-                    if future.done():
-                        continue
-                    if slot.deadline <= now:
-                        future.set_exception(TimeoutError())
-                    else:
+                if self._native is not None:
+                    page = await self._native._bundle(end, lambda: self._live(batch), self._get_all)
+                    rows = dict(page.rows)
+                else:
+                    await _wait_for_cache(self._cache)
+                    keys: dict[bytes, bytes] = {}
+                    for slot in self._live(batch):
                         keys.setdefault(slot.identity, slot.frame)
-                if not keys:
-                    return
-                rows = await self._read(keys, batch.headers)
+                    if not keys:
+                        return
+                    rows = await self._read(keys, batch.headers)
             self._check()
         except (Exception, asyncio.CancelledError) as error:
             failure = ConnectionError("Bundled read cancelled") if isinstance(error, asyncio.CancelledError) else error

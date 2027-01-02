@@ -126,12 +126,18 @@ Use POF throughout when the same cache can contain both Java Integer and
 Long keys of equal value. A proxy can present both as the same JSON token.
 No listener or local cache can recover the original width from that token.
 
+.. _cache-bundlers:
+
 Bundling concurrent reads
 =========================
 
 Use a read bundler when several tasks need individual keys from the same
 cache at about the same time. The bundler combines overlapping calls into
 a remote ``GetAll``. It bypasses near caches and never buffers writes.
+Both bundlers work on gRPC and native Extend, including encoded POF
+handles. On Extend, each call freezes the key and its routing association
+before waiting. The complete serialized key identifies the entry.
+Only gRPC accepts the ``metadata`` argument.
 
 .. code-block:: python
 
@@ -198,7 +204,7 @@ of outstanding tasks because callers retain their serialized arguments
 while waiting. ``delay_millis`` is a positive signed 32-bit collection window
 starting at the first admission. Capacity, a repeated serialized key, a
 change between writes and removals, or a change in expiry closes a batch.
-Each call supplying ``metadata`` runs alone. On v1 it uses its own stream.
+Each gRPC call supplying ``metadata`` runs alone. On v1 it uses its own stream.
 
 Puts use ``put_all``. Omitting ``ttl`` on a bundled put uses the handle's
 configured expiry. Explicit zero requests the service default. Nonzero
@@ -206,6 +212,15 @@ values on v1 require :ref:`bulk qualification <verified-v1-expiry>`,
 including inherited defaults. For a call with metadata the client checks
 the private stream's member before sending the batch. For preframed POF values use ``cache.encoded().write_bundler(...)``
 with the same restrictions on typed full listeners as ``encoded().put_all``.
+
+On Extend, zero expiry uses ``PutAll``. Nonzero expiry (including
+``-1`` or an inherited default) requires NamedCache 11 and the
+``PutAllWithExpiry`` processor (POF type 493) on the deployment.
+The client checks the negotiated version at dispatch, including after
+reconnection. On NamedCache 10 the call fails locally and the worker
+remains available for zero-expiry puts and removals. Negotiation alone
+cannot certify the installed processor. The native request size and
+session queue limits still apply.
 
 Removals use a composite processor on explicit keys. The client requires
 one confirmation per key and successful stream completion. An empty set
@@ -217,7 +232,9 @@ You can set ``deadline`` to an absolute event-loop time. Cancellation or
 timeout before dispatch drops that caller. After dispatch the worker keeps
 waiting for the batch even if one caller leaves. Closing the bundler stops
 the worker and fails pending calls without releasing the cache. Closing
-the session or releasing the cache also retires the worker.
+the session or releasing the cache also retires the worker. Canceling an
+individual Extend write after dispatch raises ``CancelledError`` with
+``WriteOutcomeUnknown`` as its cause. Reconcile timed-out writes too.
 
 .. warning::
 
