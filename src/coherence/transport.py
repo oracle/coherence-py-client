@@ -202,6 +202,9 @@ _COMMON = _BASIC.union(
         "reconcile",
         "read_bundler",
         "write_bundler",
+        "writable_view",
+        "updating_view",
+        "proposed_view",
     }
 )
 _EXTEND = _COMMON.union(
@@ -238,9 +241,6 @@ _GRPC = _COMMON.union(
         "projected_view",
         "extracted_view",
         "key_view",
-        "writable_view",
-        "updating_view",
-        "proposed_view",
     }
 )
 

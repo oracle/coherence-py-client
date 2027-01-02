@@ -318,7 +318,8 @@ the channel number is reused. Check the current
 qualify queue indexes, Topics or individual storage operations.
 
 Maintained aggregates require NamedCache 13 plus registration ownership,
-recovery and removal semantics. Write-enabled views remain unavailable. :ref:`Native Extend queues <extend-queues>` require dedicated,
+recovery and removal semantics.
+:ref:`Native Extend queues <extend-queues>` require dedicated,
 explicitly reserved POF caches with Java queue indexes.
 :ref:`Native Extend Topics <extend-topics>` use separate
 connections with their own protocol negotiation and lifetime.
@@ -380,6 +381,12 @@ and views without destroying data. Reacquire the cache to start again.
   subject to the configured size and work limits. On truncate or recovery,
   ``await view.wait_ready()`` waits for a complete rebuilt image. A scan can
   overlap writes and provides no point-in-time snapshot.
+* For :ref:`guarded writes <guarded-view-writes>`, open a full view with
+  ``writable_view``, ``updating_view`` or ``proposed_view``. Each write
+  checks that the same view generation is still writable before sending.
+  Storage decides whether a key or current entry matches. The client
+  checks a proposed value before submitting it. An unconfirmed write
+  can have taken effect even if the view is rebuilding.
 
 gRPC readiness and reconnect
 ----------------------------

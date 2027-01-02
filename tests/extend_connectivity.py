@@ -242,7 +242,7 @@ async def test_java_connectivity(tmp_path: Path) -> None:
                 await watched.add_map_listener(former, "key")
                 await watched.remove_map_listener(former, "key")
                 front = await watched.near()
-                view = await watched.view(Filters.always())
+                view = await watched.updating_view(Filters.present())
                 assert await front.get("key") == await view.get("key") == pof.Int32(42)
                 gaps: asyncio.Queue[bool] = asyncio.Queue()
                 via.on(SessionLifecycleEvent.DISCONNECTED, lambda: gaps.put_nowait(view.ready))
@@ -260,8 +260,11 @@ async def test_java_connectivity(tmp_path: Path) -> None:
                 assert await values.get() == pof.Int32(43) and not await primes.get()
                 while await front.get("key") != pof.Int32(43) or await view.get("key") != pof.Int32(43):
                     await asyncio.sleep(0.01)
-                assert await cache.put("key", pof.Int32(42)) == pof.Int32(43)
+                change = await view.put_returning("key", pof.Int32(42))
+                assert change.applied and change.was_member and change.previous == pof.Int32(43)
+                assert await cache.get("key") == pof.Int32(42)
                 assert await values.get() == pof.Int32(42) and not removed
+                print(f"Verified guarded update after Extend proxy recovery, abrupt={abrupt}")
                 await view.close()
                 await front.close()
                 await watched.release()

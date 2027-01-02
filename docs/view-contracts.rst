@@ -1,5 +1,5 @@
 ..
-   Copyright (c) 2026 Oracle and/or its affiliates.
+   Copyright (c) 2026, 2027, Oracle and/or its affiliates.
    Licensed under the Universal Permissive License v 1.0 as shown at
    https://oss.oracle.com/licenses/upl.
 
@@ -93,10 +93,11 @@ Write-through limits
 
 Choose ``writable_view()`` for key eligibility or ``updating_view()``
 to require a current match. Both policies support scoped processors.
-Use ``proposed_view()`` to admit a new string or signed 32-bit integer
-independently of the old value. It checks the proposed scalar locally
-and leaves any key test to storage. All removals require current
-membership. See :doc:`querying` for the exact predicate restrictions.
+Use ``proposed_view()`` to admit a new string, signed 32-bit integer or
+supported record independently of the old value. The client checks
+the proposal locally and leaves any key test to storage. All removals
+require current membership. See :ref:`guarded-view-writes` for the
+gRPC and native Extend predicate and expiry restrictions.
 
 A composite entry processor records the guard decision and applies a
 conditional put or removal under the same entry lock. Batches can change

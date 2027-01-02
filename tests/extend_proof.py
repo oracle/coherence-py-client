@@ -8,7 +8,8 @@ import asyncio
 import hashlib
 import os
 import subprocess
-from contextlib import AsyncExitStack
+from collections.abc import Iterator
+from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -216,6 +217,122 @@ async def native_operations(session: coherence.Session, monkeypatch: pytest.Monk
     print(f"Verified Extend association, expiry and 257 partitions, Query {query}, InvokeFilter {counts}")
 
 
+async def writable_exchange(first: coherence.Session, second: coherence.Session) -> None:
+    n = pof.Int32
+    result = coherence.ViewWriteResult
+    data: coherence.NamedCache[Any, Any] = await first.get_cache("guarded", coherence.CacheOptions(default_expiry=-1))
+    observer: coherence.NamedCache[Any, Any] = await second.get_cache("guarded")
+    await observer.put("excluded", n(-2))
+    eligible = Filters.like(Extractors.key(), "west-%")
+    async with await data.writable_view(eligible) as keys:
+        with pytest.raises(ValueError, match="expiry"):
+            await keys.put("west-1", n(5))
+        assert await keys.put_returning("west-1", None, ttl=0) == result(True, False, None)
+        assert await observer.lookup("west-1") == coherence.ReadResult(True, None)
+        assert await keys.put_returning("west-1", n(27), ttl=0) == result(True, True, None)
+        assert await keys.put_all([("west-2", n(33)), ("excluded", n(33))], ttl=0) == (True, False)
+        assert await keys.remove_returning("excluded") == result(False, False, None)
+        assert await keys.remove_returning("west-2") == result(True, True, n(33))
+        assert not await keys.remove("west-2")
+        assert await observer.get("excluded") == n(-2)
+
+    positive = Filters.greater(Extractors.identity(), n(0))
+    async with await data.updating_view(positive) as current:
+        assert await current.get("west-1") == n(27)
+        await observer.put("west-1", n(-1))
+        assert await current.put_returning("west-1", n(88), ttl=0) == result(False, False, None)
+        assert not await current.put("missing", n(30), ttl=0)
+        assert not await current.remove("west-1")
+        assert await observer.get("west-1") == n(-1)
+        await observer.put("west-1", n(29))
+        assert await current.put_returning("west-1", n(-3), ttl=0) == result(True, True, n(29))
+        assert await observer.get("west-1") == n(-3)
+
+    async with await data.proposed_view(positive.And(eligible)) as scoped:
+        with pytest.raises(ValueError, match="expiry"):
+            await scoped.put("west-1", n(42))
+        assert not await scoped.put("excluded", n(41), ttl=0)
+        assert await scoped.put_returning("west-1", n(42), ttl=0) == result(True, False, None)
+        assert await observer.get("west-1") == n(42)
+
+    async with await data.proposed_view(positive) as proposals:
+        with pytest.raises(ValueError):
+            await proposals.put_all([("west-1", n(81)), ("invalid", n(-1))])
+        assert await observer.get("west-1") == n(42)
+        assert await proposals.put("timed", n(43), ttl=1000)
+        assert await observer.get("timed") == n(43)
+        assert await proposals.put_all([("other", n(77)), ("clear", n(76))]) == (True, True)
+        assert await proposals.clear(keys=["clear", "excluded"]) == ("clear",)
+        async with asyncio.timeout(6):
+            while await observer.contains_key("timed"):
+                await asyncio.sleep(0.02)
+        proposals.make_read_only()
+        with pytest.raises(PermissionError):
+            await proposals.remove("other")
+
+    await observer.put("nullable", None)
+    async with await data.updating_view(Filters.present()) as members:
+        assert await members.put_returning("nullable", None, ttl=0) == result(True, True, None)
+        assert await members.invoke("other", Processors.extract()) == n(77)
+        rows = await members.invoke_all(Processors.extract(), filter=eligible)
+        assert [(r.key, r.value) for r in rows] == [("west-1", n(42))]
+        await data.release()
+        with pytest.raises(RuntimeError):
+            await members.remove("other")
+    assert await observer.get("other") == n(77)
+    records: coherence.NamedCache[Any, Any] = await first.get_cache("guarded-records")
+    remote: coherence.NamedCache[Any, Any] = await second.get_cache("guarded-records")
+    rule = Filters.greater(Extractors.pof(1, pof.Int64), pof.Int64(40))
+    async with await records.proposed_view(rule, record=True) as products:
+        with pytest.raises(ValueError):
+            await products.put("item", Key("east", 39))
+        assert await products.put("item", Key("east", 41))
+        assert await products.put_returning("item", Key("east", 42)) == result(True, True, Key("east", 41))
+        assert await remote.get("item") == Key("east", 42)
+    print("Verified Extend guarded views, independent writers, prior membership, expiry and POF proposals")
+
+
+@contextmanager
+def hold_reply(first: coherence.Session, monkeypatch: pytest.MonkeyPatch) -> Iterator[asyncio.Event]:
+    """Pause after the physical reply arrives but before the client can consume it."""
+    connection: Session = getattr(first, "_connection")
+    response = connection._response
+    held = asyncio.Event()
+
+    async def barrier() -> _extend_wire.Response:
+        reply = await response()
+        held.set()
+        await asyncio.Event().wait()
+        return reply
+
+    with monkeypatch.context() as patch:
+        patch.setattr(connection, "_response", barrier)
+        yield held
+
+
+async def held_view(first: coherence.Session, second: coherence.Session, monkeypatch: pytest.MonkeyPatch) -> None:
+    data: coherence.NamedCache[str, pof.Int32] = await first.get_cache("held-view")
+    observer: coherence.NamedCache[str, pof.Int32] = await second.get_cache("held-view")
+    await observer.put("key", pof.Int32(76))
+    async with asyncio.timeout(15), await data.writable_view(Filters.always()) as view:
+        with hold_reply(first, monkeypatch) as held:
+            task = asyncio.create_task(view.put_returning("key", pof.Int32(77)))
+            await held.wait()
+            assert await observer.put("key", pof.Int32(78)) == pof.Int32(77)
+            view.make_read_only()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError) as cancelled:
+                await task
+            assert isinstance(cancelled.value.__cause__, coherence.WriteOutcomeUnknown)
+        await view.wait_ready()
+        assert view.metrics.resync_count >= 1 and view.read_only
+        assert await view.get("key") == pof.Int32(78)
+        with pytest.raises(PermissionError):
+            await view.put("key", pof.Int32(79))
+        assert await observer.get("key") == pof.Int32(78)
+    print("Verified applied guarded write cancellation, read-only recovery and no replay")
+
+
 async def bundle_exchange(first: coherence.Session, second: coherence.Session) -> None:
     opts = coherence.CacheOptions(default_expiry=1500)
     data: coherence.NamedCache[Any, Any] = await first.get_cache("bundles", opts)
@@ -261,16 +378,6 @@ async def held_bundle(first: coherence.Session, second: coherence.Session, monke
     observer: coherence.NamedCache[str, str] = await second.get_cache("held-bundle")
     await observer.put_all({"one": "before", "two": "before", "other": "untouched"})
     options = coherence.NearCacheOptions(mode="none", ttl=60000, high_units=5)
-    connection: Session = getattr(first, "_connection")
-    response = connection._response
-    held = asyncio.Event()
-
-    async def barrier() -> _extend_wire.Response:
-        reply = await response()
-        held.set()
-        await asyncio.Event().wait()
-        return reply
-
     async with (
         asyncio.timeout(15),
         await data.near(options) as typed,
@@ -287,8 +394,7 @@ async def held_bundle(first: coherence.Session, second: coherence.Session, monke
         async with data.read_bundler(max_size=1, delay_millis=1) as reader:
             assert await reader.get("one") == coherence.ReadResult(True, "new")
         assert await typed.get("one") == "before"
-        with monkeypatch.context() as patch:
-            patch.setattr(connection, "_response", barrier)
+        with hold_reply(first, monkeypatch) as held:
             first_write = asyncio.create_task(writer.put("one", "applied"))
             sibling = asyncio.create_task(writer.put("two", "applied"))
             await held.wait()
@@ -487,6 +593,8 @@ async def public_exchange(port: int, grpc: int | None, monkeypatch: pytest.Monke
         assert fresh is not cache and await fresh.get(key) == changed
         await event_exchange(first, second)
         await front_exchange(first, second)
+        await writable_exchange(first, second)
+        await held_view(first, second, monkeypatch)
         await bundle_exchange(first, second)
         await held_bundle(first, second, monkeypatch)
         await operations(first, "operations")
@@ -579,6 +687,18 @@ async def test_java_readiness(tmp_path: Path, variable: str, version: int, diges
                             await asyncio.sleep(0.05)
             assert session.capabilities == caps
             print(f"Verified bundled GetAll, PutAll and confirmed removals on NamedCache {version}")
+            async with await cache.writable_view(Filters.equals(Extractors.key(), "check")) as keys:
+                assert await keys.put("check", None)
+                assert not await keys.put("one", None)
+                assert await keys.remove_returning("check") == coherence.ViewWriteResult(True, True, None)
+            async with await cache.updating_view(Filters.present()) as current:
+                assert await current.put("one", pof.Int32(2))
+                assert not await current.put("absent", pof.Int32(4))
+            async with await cache.proposed_view(Filters.greater(Extractors.identity(), pof.Int32(0))) as proposals:
+                assert await proposals.put_returning("one", pof.Int32(1)) == coherence.ViewWriteResult(
+                    True, True, pof.Int32(2)
+                )
+            print(f"Verified three guarded view policies on NamedCache {version}")
             await cache.release()
             with pytest.raises(RuntimeError, match="released"):
                 await cache.is_ready()

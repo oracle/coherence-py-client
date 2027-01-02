@@ -167,6 +167,19 @@ public final class Peer {
                     || !"untouched".equals(held.get("other"))) {
                 throw new AssertionError("Unexpected state after lost reply: " + held.entrySet());
             }
+            NamedCache<String, Integer> recovered = CacheFactory.getCache("held-view");
+            if (recovered.size() != 1 || !Integer.valueOf(78).equals(recovered.get("key"))) {
+                throw new AssertionError("Guarded write was replayed or read-only transition lost");
+            }
+            NamedCache<String, Integer> guarded = CacheFactory.getCache("guarded");
+            NamedCache<String, Key> records = CacheFactory.getCache("guarded-records");
+            if (guarded.size() != 4 || !Integer.valueOf(42).equals(guarded.get("west-1"))
+                    || !Integer.valueOf(-2).equals(guarded.get("excluded"))
+                    || !Integer.valueOf(77).equals(guarded.get("other"))
+                    || !guarded.containsKey("nullable") || guarded.get("nullable") != null
+                    || records.size() != 1 || !new Key("east", 42).equals(records.get("item"))) {
+                throw new AssertionError("Unexpected guarded writes: " + guarded.entrySet() + records.entrySet());
+            }
             verifyOperations("operations");
             if (Boolean.getBoolean("proof.grpc")) {
                 verifyOperations("grpc-operations");

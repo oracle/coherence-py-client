@@ -103,8 +103,8 @@ of a topic or queue.
        No numbered pager, resumable cursor or maintained aggregate.
    * - Events and views
      - Listeners, near caches, read-only and guarded writable views.
-     - Listeners, near caches and read-only views. Recovery can miss
-       events. No writable views.
+     - Listeners, near caches, read-only and :ref:`guarded writable
+       views <guarded-view-writes>`. Recovery can miss events.
    * - :ref:`Bundlers <cache-bundlers>`
      - Reads and confirmation-only writes. Calls with metadata run alone.
      - Reads and confirmation-only writes. Nonzero bundled expiry
@@ -141,8 +141,9 @@ What the installed wheel tests cover
   and nested fields unknown to Python.
 * Separate readiness checks use CE 14.1.1-0-29 (NamedCache 10),
   14.1.2-0-10 and 26.10 (NamedCache 11). They cover unsupported, ready
-  and no-storage behavior plus cache reads and writes. This narrower
-  test does not qualify other features on the older proxies.
+  and no-storage behavior, cache reads and writes, and the three
+  guarded view policies. CE 26.10 also covers direct POF property
+  proposals, timed writes and recovery after a lost confirmation.
 * On CE 26.10, separate tests cover two-proxy mTLS discovery
   and redirection, graceful and abrupt loss, listener recovery, queue
   expiry and independent Topics connections. These tests do not establish

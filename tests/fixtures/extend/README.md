@@ -193,6 +193,16 @@ A removed owner must stay removed. The ordinary session still checks recovery
 on a later call. The scripted tests cover malformed and late notifications,
 storage loss, consumer overflow and unacknowledged changes.
 
+[Python #596](https://github.com/oracle/coherence-py-client/issues/596)
+checks key, current-entry and proposed-value guards on NamedCache 10 and
+11. On CE 26.10 an independent session races changes against view
+membership, checks expiry and reads a registered POF record. With a
+write reply held, that session replaces the applied 77 with 78. Canceling
+the first call must preserve 78 and the read-only transition after
+recovery. Java verifies the final values, excluded rows and mapped null.
+Both proxy shutdown modes also require a guarded write through the
+recovered view.
+
 Use only isolated test caches. Follow the remaining profiles under
 [epic #573](https://github.com/oracle/coherence-py-client/issues/573).
 
