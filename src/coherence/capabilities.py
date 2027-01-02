@@ -198,30 +198,11 @@ class _Control:
         if self.target:
             body.cacheId = self.target
         request = ProxyRequest(id=self.sequence, message=pack(body))
-        received = None
         if claim is not None:
             claim()
         try:
             await self.rpc.write(request)
-            while True:
-                frame = await self.read()
-                if frame.HasField("error"):
-                    if received is not None:
-                        raise ValueError("Error after a capability operation result")
-                    raise RemoteError(frame.error.message)
-                if frame.HasField("complete"):
-                    if value != (received is not None):
-                        raise ValueError("Missing capability operation result")
-                    return received
-                if not frame.HasField("message") or received is not None or not value:
-                    raise ValueError("Unexpected capability operation response")
-                received = unpack(frame.message, pb.NamedCacheResponse())
-                if (
-                    received.type != pb.Message
-                    or self.target
-                    and received.cacheId not in ((0, self.target) if allow_zero else (self.target,))
-                ):
-                    raise ValueError("Unexpected capability response cache or type")
+            return await self._completion(value, allow_zero)
         except RemoteError:
             raise
         except BaseException as error:
@@ -232,6 +213,35 @@ class _Control:
                     raise error from unknown
                 raise unknown from error
             raise
+
+    async def _completion(self, value: bool, allow_zero: bool) -> pb.NamedCacheResponse | None:
+        received = None
+        while True:
+            frame = await self.read()
+            if frame.HasField("error"):
+                if received is not None:
+                    raise ValueError("Error after a capability operation result")
+                raise RemoteError(frame.error.message)
+            if frame.HasField("complete"):
+                if value != (received is not None):
+                    raise ValueError("Missing capability operation result")
+                return received
+            if not frame.HasField("message") or received is not None or not value:
+                raise ValueError("Unexpected capability operation response")
+            received = unpack(frame.message, pb.NamedCacheResponse())
+            self._validate_reply(received, allow_zero)
+
+    def _validate_reply(self, received: pb.NamedCacheResponse, allow_zero: bool) -> None:
+        accepted = (0, self.target) if allow_zero else (self.target,)
+        if received.type != pb.Message or self.target and received.cacheId not in accepted:
+            raise ValueError("Unexpected capability response cache or type")
+
+    def check_cancellation(self, error: asyncio.CancelledError) -> None:
+        # grpc.aio also raises CancelledError when invalidate() cancels the RPC.
+        # Only cancellation of this caller's task retains task-cancel semantics.
+        task = asyncio.current_task()
+        if self.closed and task and not task.cancelling():
+            raise ConnectionError("Capability stream invalidated") from error
 
     async def probe(self, ids: tuple[int, ...]) -> list[pb.CacheCapability]:
         if self.version != 4:
@@ -286,9 +296,7 @@ async def _control(cache: NamedCacheClientV1[Any, Any], metadata: Any = None) ->
             await stream.open()
             yield stream
         except asyncio.CancelledError as error:
-            task = asyncio.current_task()
-            if stream.closed and task and not task.cancelling():
-                raise ConnectionError("Capability stream invalidated") from error
+            stream.check_cancellation(error)
             raise
         finally:
             for event in events:
@@ -296,6 +304,28 @@ async def _control(cache: NamedCacheClientV1[Any, Any], metadata: Any = None) ->
             cache._events_manager._gap_handlers.discard(stream.invalidate)
             cache._capability_calls.discard(stream)
             stream.invalidate()
+
+
+def _support(operation: int, native: bool, version: int) -> tuple[bool, bool]:
+    if operation == CacheOperation.ORDERED_PAGES:
+        client = not native and version > 0
+        return client, client and version >= 3
+    if operation == CacheOperation.CONTINUOUS_AGGREGATION:
+        client = native or version > 0
+        return client, client and version >= (13 if native else 2)
+    if operation in (CacheOperation.BULK_EXPIRY, CacheOperation.CONDITIONAL_EXPIRY):
+        return True, not native or version >= 10
+    return False, False
+
+
+def _allowed(cache: NamedMap[Any, Any], operation: int, client: bool, expiry: CacheServiceInfo) -> bool:
+    if cache.session.transport is Transport.EXTEND:
+        return client
+    if operation == CacheOperation.BULK_EXPIRY:
+        return expiry.bulk_expiry and cache.cache_service_info.bulk_expiry
+    if operation == CacheOperation.CONDITIONAL_EXPIRY:
+        return expiry.conditional_expiry and cache.cache_service_info.conditional_expiry
+    return client
 
 
 def _describe(
@@ -307,27 +337,9 @@ def _describe(
 ) -> tuple[CacheCapability, ...]:
     session = cache.session
     native = session.transport is Transport.EXTEND
-    known = (CacheOperation.BULK_EXPIRY, CacheOperation.CONDITIONAL_EXPIRY, CacheOperation.CONTINUOUS_AGGREGATION)
     reports = []
     for index, operation in enumerate(ids):
-        client = operation in known or operation == CacheOperation.ORDERED_PAGES and not native and version > 0
-        if operation == CacheOperation.CONTINUOUS_AGGREGATION and not native and version == 0:
-            client = False
-        protocol = client
-        if operation == CacheOperation.ORDERED_PAGES:
-            protocol = client and version >= 3
-        elif operation == CacheOperation.CONTINUOUS_AGGREGATION:
-            protocol = client and version >= (13 if native else 2)
-        elif native:
-            protocol = client and version >= 10
-        policy = client
-        if not native and operation in (CacheOperation.BULK_EXPIRY, CacheOperation.CONDITIONAL_EXPIRY):
-            ordinary = cache.cache_service_info
-            policy = (
-                expiry.bulk_expiry and ordinary.bulk_expiry
-                if operation == CacheOperation.BULK_EXPIRY
-                else expiry.conditional_expiry and ordinary.conditional_expiry
-            )
+        client, protocol = _support(operation, native, version)
         reports.append(
             CacheCapability(
                 operation,
@@ -335,7 +347,7 @@ def _describe(
                 session.format,
                 client,
                 protocol,
-                policy,
+                _allowed(cache, operation, client, expiry),
                 states[index] if states is not None else CapabilityState.UNKNOWN,
                 None if native else version,
                 version or None if native else None,

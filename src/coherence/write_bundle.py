@@ -164,7 +164,7 @@ class WriteBundler(Generic[K, V]):
                 await slot.result
             except asyncio.CancelledError as exc:
                 if slot.dispatched:
-                    raise exc from WriteOutcomeUnknown("Cancelled after Extend batch dispatch")
+                    raise exc from WriteOutcomeUnknown("Cancelled after batch dispatch")
                 raise
             finally:
                 # A cancelled caller releases its capacity immediately. Never

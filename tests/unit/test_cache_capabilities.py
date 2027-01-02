@@ -81,7 +81,8 @@ async def opened(wire: Wire, version: int = 4, member: bytes = MEMBER) -> None:
     wire.respond(init.id, init=InitResponse(protocolVersion=version, proxyMemberUuid=member))
     ensure = await wire.sent.get()
     body = unpack(ensure.message, pb.NamedCacheRequest())
-    assert body.type == pb.EnsureCache and not body.HasField("cacheId")
+    assert body.type == pb.EnsureCache
+    assert not body.HasField("cacheId")
     assert unpack(body.message, pb.EnsureCacheRequest()).cache == "orders"
     wire.respond(ensure.id, message=pack(pb.NamedCacheResponse(cacheId=37)))
     wire.respond(ensure.id, complete=Complete())
@@ -90,7 +91,8 @@ async def opened(wire: Wire, version: int = 4, member: bytes = MEMBER) -> None:
 async def probe(wire: Wire, operations: list[int]) -> int:
     frame = await wire.sent.get()
     body = unpack(frame.message, pb.NamedCacheRequest())
-    assert body.type == pb.CacheCapabilities and body.cacheId == 37
+    assert body.type == pb.CacheCapabilities
+    assert body.cacheId == 37
     assert list(unpack(body.message, pb.CacheCapabilitiesRequest()).operations) == operations
     return frame.id
 
@@ -116,9 +118,11 @@ async def guarded(wire: Wire, operation: int, payload: Any) -> tuple[int, Any]:
     report(wire, request, [operation])
     frame = await wire.sent.get()
     body = unpack(frame.message, pb.NamedCacheRequest())
-    assert body.type == pb.ExecuteGuarded and body.cacheId == 37
+    assert body.type == pb.ExecuteGuarded
+    assert body.cacheId == 37
     wrapped = unpack(body.message, pb.GuardedCacheRequest())
-    assert wrapped.operation == operation and wrapped.guard == GUARD
+    assert wrapped.operation == operation
+    assert wrapped.guard == GUARD
     return frame.id, unpack(wrapped.message, payload)
 
 
@@ -141,13 +145,20 @@ async def test_ordered_immutable_report_waits_for_complete_and_never_exposes_gua
         CapabilityState.UNSUPPORTED,
         CapabilityState.UNKNOWN,
     ]
-    assert result[0].client_supported and result[0].protocol_supported and result[0].deployment_allowed
-    assert result[0].grpc_cache_version == 4 and result[0].serializer == "json"
-    assert not result[-1].client_supported and not result[-1].protocol_supported and not result[-1].deployment_allowed
+    assert result[0].client_supported
+    assert result[0].protocol_supported
+    assert result[0].deployment_allowed
+    assert result[0].grpc_cache_version == 4
+    assert result[0].serializer == "json"
+    assert not result[-1].client_supported
+    assert not result[-1].protocol_supported
+    assert not result[-1].deployment_allowed
     assert not hasattr(result[0], "guard")
     with pytest.raises(FrozenInstanceError):
         result[0].effective = CapabilityState.UNKNOWN
-    assert rpc.cancelled and not cache._capability_calls and rpc.sent.empty()
+    assert rpc.cancelled
+    assert not cache._capability_calls
+    assert rpc.sent.empty()
 
 
 @pytest.mark.parametrize("ids", [(), (0,), (-1,), (True,), (1.0,), ("1",), (1, 1), (2**32,), tuple(range(1, 34))])
@@ -168,7 +179,8 @@ async def test_old_stream_has_no_effective_evidence_and_no_probe(rpc: Wire, vers
     rows = await task
     assert [r.protocol_supported for r in rows] == [version >= 3, True, version >= 2]
     assert all(r.effective is CapabilityState.UNKNOWN for r in rows)
-    assert rpc.sent.empty() and rpc.cancelled
+    assert rpc.sent.empty()
+    assert rpc.cancelled
 
 
 @pytest.mark.parametrize(
@@ -227,7 +239,9 @@ async def test_invalid_report_is_atomic(rpc: Wire, bad: str) -> None:
         rpc.respond(request, complete=Complete())
     with pytest.raises((ValueError, ConnectionError)):
         await task
-    assert rpc.cancelled and rpc.sent.empty() and not cache._capability_calls
+    assert rpc.cancelled
+    assert rpc.sent.empty()
+    assert not cache._capability_calls
 
 
 @pytest.mark.parametrize("change", ["truncate-ack", "gap", "destroy", "release", "rebind", "cache-id", "notice"])
@@ -255,7 +269,8 @@ async def test_report_cannot_survive_generation_change(rpc: Wire, change: str) -
     rpc.respond(request, complete=Complete())
     with pytest.raises(ConnectionError):
         await task
-    assert rpc.cancelled and not cache._capability_calls
+    assert rpc.cancelled
+    assert not cache._capability_calls
 
 
 @pytest.mark.parametrize("state", [0, 2, 3])
@@ -267,8 +282,10 @@ async def test_guard_refusal_never_dispatches_mutation(rpc: Wire, state: int) ->
     report(rpc, request, [2], [state])
     with pytest.raises(CapabilityError) as error:
         await task
-    assert error.value.operation == 2 and error.value.state == state
-    assert rpc.sent.empty() and rpc.cancelled
+    assert error.value.operation == 2
+    assert error.value.state == state
+    assert rpc.sent.empty()
+    assert rpc.cancelled
 
 
 @pytest.mark.parametrize("conditional", [False, True])
@@ -290,12 +307,14 @@ async def test_guarded_expiry_preserves_original_payload(rpc: Wire, conditional:
     )
     assert payload.ttl == -1
     key, data = (payload.key, payload.value) if conditional else (payload.entries[0].key, payload.entries[0].value)
-    assert key == cache._serializer.serialize_key("k") and data == cache._serializer.serialize(None)
+    assert key == cache._serializer.serialize_key("k")
+    assert data == cache._serializer.serialize(None)
     if conditional:
         rpc.respond(request, message=pack(pb.NamedCacheResponse(message=pack(BytesValue(value=b"")))))
     rpc.respond(request, complete=Complete())
     assert await task is None
-    assert cache.cache_id == 17 and rpc.cancelled
+    assert cache.cache_id == 17
+    assert rpc.cancelled
 
 
 @pytest.mark.parametrize("failure", ["cancel", "eof", "wrong-id", "remote"])
@@ -323,7 +342,8 @@ async def test_sent_mutation_outcomes_are_distinct(rpc: Wire, failure: str) -> N
         assert isinstance(error.value.__cause__, CacheOperationOutcomeUnknown)
     if failure in ("eof", "wrong-id"):
         assert error.value.__cause__ is not None
-    assert rpc.sent.empty() and rpc.cancelled
+    assert rpc.sent.empty()
+    assert rpc.cancelled
 
 
 async def test_dedicated_expiry_proxy_must_also_be_allowlisted(rpc: Wire) -> None:
@@ -332,7 +352,8 @@ async def test_dedicated_expiry_proxy_must_also_be_allowlisted(rpc: Wire) -> Non
     await opened(rpc, member=b"x" * 32)
     with pytest.raises(ValueError, match="unverified"):
         await task
-    assert rpc.sent.empty() and rpc.cancelled
+    assert rpc.sent.empty()
+    assert rpc.cancelled
 
 
 @pytest.mark.parametrize("method,operation", [("register", 1), ("query", 3), ("remove", 2)])
@@ -342,16 +363,15 @@ async def test_maintained_definition_uses_its_own_guard(rpc: Wire, method: str, 
     task = asyncio.create_task(getattr(definition, method)())
     await opened(rpc)
     request, payload = await guarded(rpc, 4, pb.ContinuousAggregationRequest())
-    assert (
-        payload.operation == operation
-        and payload.filter == definition._filter
-        and payload.aggregator == definition._agent
-    )
+    assert payload.operation == operation
+    assert payload.filter == definition._filter
+    assert payload.aggregator == definition._agent
     if method == "query":
         rpc.respond(request, message=pack(pb.NamedCacheResponse(message=pack(BytesValue(value=b"\x150")))))
     rpc.respond(request, complete=Complete())
     assert await task == (0 if method == "query" else None)
-    assert rpc.cancelled and rpc.sent.empty()
+    assert rpc.cancelled
+    assert rpc.sent.empty()
 
 
 @pytest.mark.parametrize("version", [0, 10, 11, 13])
@@ -372,7 +392,8 @@ async def test_native_and_v0_reports_never_infer_effective_support(version: int)
     with patch("coherence.capabilities.ProxyServiceStub") as stub:
         rows = await NamedMap.probe_capabilities(cache, 1, 2, 4, 5)
         assert all(r.effective is CapabilityState.UNKNOWN for r in rows)
-        assert not rows[0].protocol_supported and rows[1].protocol_supported
+        assert not rows[0].protocol_supported
+        assert rows[1].protocol_supported
         assert rows[2].protocol_supported == (version >= 13)
         stub.assert_not_called()
 
@@ -420,11 +441,13 @@ async def test_each_page_probes_on_cursor_stream_but_release_is_ordinary() -> No
         wire.respond(key, complete=Complete())
         release = await wire.sent.get()
         body = unpack(release.message, pb.NamedCacheRequest())
-        assert body.type == pb.QueryPage and body.cacheId == 37
+        assert body.type == pb.QueryPage
+        assert body.cacheId == 37
         assert unpack(body.message, pb.QueryPageRequest()).releaseQueryId == definition.queryId
         wire.respond(release.id, complete=Complete())
         assert [(v.key, v.value) for v in await second] == [("a", "x")]
-        assert stub.call_count == 1 and wire.cancelled
+        assert stub.call_count == 1
+        assert wire.cancelled
 
 
 @pytest.mark.parametrize("stage", ["probe", "sent"])
@@ -454,10 +477,13 @@ async def test_bundle_cancellation_is_per_caller_and_claim(rpc: Wire, stage: str
             with pytest.raises(asyncio.CancelledError) as error:
                 await first
             assert isinstance(error.value.__cause__, WriteOutcomeUnknown)
-        assert not second.done() and not rpc.cancelled
+        assert not second.done()
+        assert not rpc.cancelled
         rpc.respond(sent.id, complete=Complete())
         await second
-        assert not bundle.closed and rpc.cancelled and rpc.sent.empty()
+        assert not bundle.closed
+        assert rpc.cancelled
+        assert rpc.sent.empty()
 
 
 async def test_bundle_denial_before_claim_leaves_worker_available(rpc: Wire) -> None:
@@ -469,7 +495,8 @@ async def test_bundle_denial_before_claim_leaves_worker_available(rpc: Wire) -> 
         report(rpc, request, [2], [3])
         with pytest.raises(CapabilityError):
             await first
-        assert not bundle.closed and rpc.sent.empty()
+        assert not bundle.closed
+        assert rpc.sent.empty()
 
 
 async def test_cancel_before_guard_has_no_unknown_mutation_cause(rpc: Wire) -> None:
@@ -480,4 +507,33 @@ async def test_cancel_before_guard_has_no_unknown_mutation_cause(rpc: Wire) -> N
     task.cancel()
     with pytest.raises(asyncio.CancelledError) as error:
         await task
-    assert error.value.__cause__ is None and rpc.sent.empty() and rpc.cancelled
+    assert error.value.__cause__ is None
+    assert rpc.sent.empty()
+    assert rpc.cancelled
+
+
+async def test_rpc_cancellation_is_not_caller_task_cancellation() -> None:
+    class CancelWire(Wire):
+        def cancel(self) -> None:
+            super().cancel()
+            self.incoming.put_nowait(asyncio.CancelledError())
+
+        async def read(self) -> Any:
+            result = await super().read()
+            if isinstance(result, BaseException):
+                raise result
+            return result
+
+    cache = source()
+    wire = CancelWire()
+    with patch("coherence.capabilities.ProxyServiceStub") as stub:
+        stub.return_value.subChannel.return_value = wire
+        task = asyncio.create_task(cache.probe_capabilities(2))
+        await opened(wire)
+        await probe(wire, [2])
+        cache._invalidate_pages()
+        with pytest.raises(ConnectionError) as error:
+            await task
+        assert isinstance(error.value.__cause__, asyncio.CancelledError)
+        assert not task.cancelled()
+        assert not cache._capability_calls
