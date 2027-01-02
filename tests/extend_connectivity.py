@@ -17,11 +17,11 @@ from typing import AsyncIterator
 
 import pytest
 
-from coherence import ExtendOptions, ExtendTLS, NamedCache, Options, Session, Transport, WriteOutcomeUnknown, pof
+from coherence import ExtendOptions, ExtendTLS, NamedCache, Options, Session, Transport, pof
 from coherence._extend_wire import ProtocolError, Rejected
 from coherence.event import MapListener, SessionLifecycleEvent
 from coherence.filter import Filters
-from tests.extend_proof import CORE_SHA256, FIXTURES, free_port
+from tests.extend_peer import CORE_SHA256, FIXTURES, free_port, lost_confirmation
 
 Member = asyncio.subprocess.Process
 
@@ -188,68 +188,6 @@ def assert_route(session: Session, port: int, generation: int) -> None:
     assert profile.supports("lookup")
 
 
-async def lost_confirmation(direct: ExtendOptions, observer: NamedCache[str, pof.Int32]) -> None:
-    """Hold encrypted replies after ensure. Only the independent reader can see the committed write."""
-    hold = asyncio.Event()
-    held = asyncio.Event()
-    connections = 0
-
-    async def pump(reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, replies: bool) -> None:
-        while data := await reader.read(65536):
-            if replies and hold.is_set():
-                held.set()
-                # Drop this response when the cancelled client closes its connection.
-                return
-            writer.write(data)
-            await writer.drain()
-
-    async def relay(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        nonlocal connections
-        connections += 1
-        try:
-            upstream, proxy = await asyncio.open_connection(direct.host, direct.port)
-            try:
-                async with asyncio.TaskGroup() as pipes:
-                    replies = pipes.create_task(pump(upstream, writer, replies=True))
-                    await pump(reader, proxy, replies=False)
-                    replies.cancel()
-            finally:
-                proxy.transport.abort()
-        finally:
-            writer.transport.abort()
-
-    async with asyncio.timeout(25), asyncio.TaskGroup() as clients:
-
-        def accepted(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-            clients.create_task(relay(reader, writer))
-
-        async with await asyncio.start_server(accepted, "127.0.0.1", 0) as server:
-            port = server.sockets[0].getsockname()[1]
-            session = await Session.create(options(replace(direct, port=port)))
-            try:
-                handle: NamedCache[str, pof.Int32] = await session.get_cache("routes")
-                hold.set()
-                write = asyncio.create_task(handle.put("lost", pof.Int32(77)))
-                try:
-                    await held.wait()
-                    assert await observer.get("lost") == pof.Int32(77)
-                    assert not write.done()
-                finally:
-                    write.cancel()
-                    with pytest.raises(asyncio.CancelledError) as cancelled:
-                        await write
-                assert isinstance(cancelled.value.__cause__, WriteOutcomeUnknown)
-                assert not session.is_ready()
-                assert connections == 1
-                hold.clear()
-                assert await observer.put("lost", pof.Int32(78)) == pof.Int32(77)
-                assert await handle.get("lost") == pof.Int32(78)
-                assert connections == 2
-            finally:
-                await session.close()
-    print("Verified uncertain Extend write by independent readback and recovery without replay")
-
-
 @pytest.mark.asyncio
 async def test_java_connectivity(tmp_path: Path) -> None:
     jar = Path(os.environ["EXTEND_COHERENCE_JAR"]).resolve(strict=True)
@@ -274,7 +212,7 @@ async def test_java_connectivity(tmp_path: Path) -> None:
         assert await cache.put("key", pof.Int32(42)) is None
         await command(first, "verify")
         await check_refusals(tmp_path, discovered, tls)
-        await lost_confirmation(direct, cache)
+        await lost_confirmation(direct, cache, scope="tenant")
         for abrupt in (False, True):
             b = free_port(ns)
             async with member(tmp_path, jar, cluster, ns, b, storage=False, abrupt=abrupt) as second:

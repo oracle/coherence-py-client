@@ -248,7 +248,15 @@ See the [upstream build instructions](https://github.com/oracle/coherence/tree/m
 
 ### Verify an installed wheel
 
-The Python 3.13 split-member jobs build a wheel and test it in a fresh virtual
+The [transport consumer guide](tests/fixtures/extend/README.md#exercise-an-installed-client)
+covers the installed CE 26.10 comparison, including default gRPC JSON, gRPC
+POF and native Extend POF on a single storage member. The configured jobs
+install an unpublished wheel outside the checkout on each Python version
+and exercise both gRPC protocols with JSON and POF over plaintext and
+mutual TLS. The NameService jobs check the negotiated gRPC connection.
+Keep the candidate wheel digest with each result.
+
+The Python 3.13 split-member jobs also test the same wheel in a fresh virtual
 environment outside the checkout. To run only that check, supply the exact
 wheel, the pinned TCK fixtures directory and the CE classpath file described
 above. The script installs dependencies, checks the installed package against

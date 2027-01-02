@@ -60,6 +60,11 @@ jobs:
           poetry env use "$TEST_PYTHON"
           poetry install
 
+      - name: Install the candidate wheel outside the checkout
+        run: |
+          poetry build --format wheel --output "$RUNNER_TEMP/candidate"
+          poetry run bash tests/scripts/install-consumer.sh "$RUNNER_TEMP/candidate/"*.whl "$RUNNER_TEMP/consumer"
+
       - name: Pull and start Coherence CE
         env:
           COHERENCE_IMAGE: ${{ matrix.coherence.image }}
@@ -69,6 +74,7 @@ jobs:
         shell: bash
         run: |
           export COHERENCE_SERVER_ADDRESS=coherence:///127.0.0.1:7574
+          "$RUNNER_TEMP/consumer/env/bin/python" -I "$RUNNER_TEMP/consumer/tests/transport_grpc.py" discovery
           poetry run make test-nslookup
 
       - name: Collect server logs

@@ -1,11 +1,10 @@
-# Copyright (c) 2022, 2025, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2027, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 [tool.poetry]
 name = "coherence-client"
 version = "2.0.4"
-description = """The Coherence Python Client allows Python applications to act as cache clients to a \
-Coherence Cluster using Google's gRPC framework as the network transport."""
+description = "Python client for Oracle Coherence with default gRPC and experimental native Extend transports."
 packages = [
     { include = "coherence", from = "./src"},
 ]

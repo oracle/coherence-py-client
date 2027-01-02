@@ -104,6 +104,10 @@ public final class Peer {
                     throw new AssertionError("Wrong gRPC proxy port");
                 }
             }
+            if (Boolean.getBoolean("proof.mixed")) {
+                ConsumerPeer.exchange(cache, key, parcel);
+                return;
+            }
             seedPages();
             TopicPeer.seed();
             NamedCache<Associated, Long> related = CacheFactory.getCache("associated");

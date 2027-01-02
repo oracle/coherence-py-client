@@ -12,6 +12,9 @@ the **remote** clients. A method on a cluster member can require access
 to partition ownership, entry locks or task execution that a remote
 client never receives.
 
+The table describes the Python gRPC client. For the native Extend subset,
+deployment requirements and an example using both providers, see :doc:`transports`.
+
 The table distinguishes APIs available today from possible follow-up work.
 A *client addition* can use an existing service on a qualified deployment.
 A *server contract* needs a capability the stock gRPC interface does not

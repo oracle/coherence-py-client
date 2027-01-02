@@ -5,12 +5,7 @@
 """Explicit live test for the native Extend cache profile. See tests/fixtures/extend/README.md."""
 
 import asyncio
-import hashlib
-import os
-import socket
-import subprocess
 from contextlib import AsyncExitStack
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -23,55 +18,11 @@ from coherence._extend import Session
 from coherence.aggregator import Aggregators
 from coherence.extractor import Extractors
 from coherence.filter import Filters
-from coherence.pof import PortableField
 from coherence.processor import Processors
 from coherence.serialization import PofSerializer
+from tests.extend_peer import CORE_SHA256, Associated, Key, Parcel, compile_peer, member, old_model
 from tests.extend_queues import queue_exchange
 from tests.extend_topics import topic_exchange
-
-FIXTURES = Path(__file__).parent / "fixtures" / "extend"
-CORE_SHA256 = "1c973969ab3a469d4aa9d7a4d9a1d6841fb2063ff8766252160f19df6f6fa4cf"
-
-
-@dataclass(frozen=True)
-class Key:
-    tenant: str | None
-    number: int
-
-
-class Associated(Key, coherence.KeyAssociation):
-    def get_associated_key(self) -> str | None:
-        return self.tenant
-
-
-def write_key(writer: pof.PofWriter, key: Key) -> None:
-    writer.write_string(0, key.tenant)
-    writer.write_int64(1, key.number)
-
-
-@dataclass(frozen=True)
-class Asset(pof.Evolvable):
-    number: int
-    name: str | None
-
-
-@dataclass(frozen=True)
-class Parcel(Asset):
-    insured: bool
-    weight: int
-
-
-def old_model() -> pof.PofContext:
-    context = pof.PofContext()
-    context.register(10004, Associated, read=lambda r: Associated(r.read_string(0), r.read_int64(1)), write=write_key)
-    context.register(10001, Key, read=lambda r: Key(r.read_string(0), r.read_int64(1)), write=write_key)
-    context.register_portable(
-        8101, Asset, version=1, fields=[PortableField(0, "number", pof.Int64), PortableField(1, "name", str)]
-    )
-    context.register_portable(
-        8103, Parcel, version=2, fields=[PortableField(0, "insured", bool), PortableField(1, "weight", pof.Int32)]
-    )
-    return context
 
 
 async def exchange(port: int) -> None:
@@ -427,74 +378,11 @@ async def public_exchange(port: int, grpc: int | None, monkeypatch: pytest.Monke
     print("Verified public Extend sessions, previous values, null presence and reacquisition")
 
 
-def free_port(exclude: int = 0) -> int:
-    for _ in range(10):
-        with socket.socket() as tcp, socket.socket(type=socket.SOCK_DGRAM) as udp:
-            tcp.bind(("127.0.0.1", 0))
-            address = tcp.getsockname()
-            try:
-                udp.bind(address)
-            except OSError:
-                continue
-            port = int(address[1])
-            if port != exclude:
-                return port
-    raise RuntimeError("No available loopback port for the Extend proof")
-
-
 @pytest.mark.asyncio
 async def test_java_extend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    jar = Path(os.environ["EXTEND_COHERENCE_JAR"]).resolve(strict=True)
-    if hashlib.sha256(jar.read_bytes()).hexdigest() != CORE_SHA256:
-        raise ValueError("Expected the stock Coherence CE 26.10 core JAR")
-    subprocess.run(
-        ["javac", "-proc:none", "-encoding", "UTF-8", "-cp", jar, "-d", tmp_path, *sorted(FIXTURES.glob("*.java"))],
-        check=True,
-        timeout=30,
-    )
-    subprocess.run(
-        ["java", "-cp", jar, "com.tangosol.io.pof.generator.PortableTypeGenerator", tmp_path], check=True, timeout=30
-    )
-    proxy = free_port()
-    cluster = free_port(proxy)
-    classpath = os.pathsep.join(map(str, [tmp_path, FIXTURES, jar]))
-    grpc = None
-    if extra := os.environ.get("EXTEND_GRPC_CLASSPATH"):
-        classpath += os.pathsep + Path(extra).read_text().strip()
-        grpc = free_port(proxy)
-        while grpc == cluster:
-            grpc = free_port(proxy)
-    peer = await asyncio.create_subprocess_exec(
-        "java",
-        "-Xmx384m",
-        "-Djava.net.preferIPv4Stack=true",
-        "-Dcoherence.localhost=127.0.0.1",
-        "-Dcoherence.wka=127.0.0.1",
-        f"-Dcoherence.cluster=py-extend-{os.getpid()}-{proxy}",
-        f"-Dcoherence.clusterport={cluster}",
-        "-Dcoherence.cacheconfig=server.xml",
-        "-Dcoherence.pof.config=pof.xml",
-        "-Dcoherence.serializer=pof",
-        f"-Dproof.port={proxy}",
-        f"-Dproof.grpc={str(grpc is not None).lower()}",
-        f"-Dcoherence.grpc.server.port={grpc or 0}",
-        "-Dcoherence.grpc.server.address=127.0.0.1",
-        "-cp",
-        classpath,
-        "sample.Peer",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-    )
-    try:
-        async with asyncio.timeout(90):
-            assert peer.stdout and (await peer.stdout.readline()).strip() == b"READY"
-            await exchange(proxy)
-            await public_exchange(proxy, grpc, monkeypatch)
-            await queue_exchange(proxy, peer, monkeypatch, old_model())
-            out, _ = await peer.communicate(b"updated\n")
-            assert peer.returncode == 0 and out.strip() == b"VERIFIED"
-    finally:
-        if peer.returncode is None:
-            peer.kill()
-            await peer.communicate()
+    compile_peer(tmp_path)
+    async with member(tmp_path) as (peer, proxy, grpc):
+        await exchange(proxy)
+        await public_exchange(proxy, grpc, monkeypatch)
+        await queue_exchange(proxy, peer, monkeypatch, old_model())
     print(f"Verified native Extend, CE 26.10 {CORE_SHA256}, Java storage readback and exit {peer.returncode}")

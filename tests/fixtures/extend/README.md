@@ -40,6 +40,44 @@ The first test suite uses recorded and scripted replies and requires no
 Java member. The [live test](../../extend_proof.py) runs in the CE 26.10
 CI jobs with the original 26.10 core pinned independently of later patches.
 
+## Exercise an installed client
+
+For [Python #581](https://github.com/oracle/coherence-py-client/issues/581),
+use the same JDK, Maven classpath, OpenSSL and keytool as the live tests.
+After the Maven step above, run the following from the repository root
+with a supported Python interpreter on PATH.
+
+```sh
+work=$(mktemp -d)
+poetry build --format wheel --output "$work/dist"
+bash tests/scripts/install-consumer.sh "$work/dist/"*.whl "$work/consumer"
+bash tests/scripts/qualify-extend.sh "$work/consumer"
+```
+
+The scripts create a fresh virtual environment outside the checkout, verify
+package bytes against the wheel and source, and run the mixed consumer with
+only runtime dependencies. The last script then installs pytest and runs
+the existing live suites in that environment. Retain the wheel digest and
+logs. The temporary directory belongs to the caller.
+
+[The consumer](../../transport_consumer.py) follows the same shared-cache
+profile as [Go #472](https://github.com/oracle/coherence-go-client/pull/472).
+For each of two fresh stock CE 26.10 servers, one with the v1 service enabled
+and one with it disabled, it opens default JSON and explicit POF gRPC sessions
+alongside native POF Extend. [The peer](ConsumerPeer.java) checks one POF
+storage member, both edits to the same parcel, numeric key widths, partition
+affinity and final values. Each transport acts as writer and observer for
+events, filtered queries, Long sums and peer destruction. A relay withholds
+an Extend write reply until gRPC observes 77. After cancellation, gRPC
+replaces it with 78. The retained Extend handle and Java must both see 78.
+
+The [classpath manifest](ce26.10.sha256) pins the full graph resolved by
+the command above. The JVM class log identifies the loaded cache, gRPC,
+JSON, POF and model providers. For another server build, qualify an
+independent set of dependencies and expectations. Keep the stock baseline
+intact. The mixed test covers caches. Topics and queue tests below have their
+own service and provisioning requirements.
+
 ## What the live test proves
 
 The [Go proof](https://github.com/oracle/coherence-go-client/tree/88b1e9fbf9c0253f89db0c7ad96d08bdc6838313/coherence/internal/extend/testdata)
