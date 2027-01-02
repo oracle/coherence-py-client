@@ -118,6 +118,7 @@ class Channel(Session):
         service: bool = False,
         mutation: bool = False,
         guard: Callable[[], None] | None = None,
+        query_result: wire.QueryResult | None = None,
     ) -> T:
         # Caller holds _admit. A commit's ownership check and write share one deadline.
         channel = self._service if service else self.info.channel
@@ -129,7 +130,7 @@ class Channel(Session):
             response = await self._response()
             if self.closed:
                 raise ConnectionError("Topic retired during request")
-            return response.decode(channel, 1, 0, self._sequence, decode)
+            return response.decode(channel, 1, 0, self._sequence, decode, query_result=query_result)
 
     async def call(
         self,

@@ -15,9 +15,9 @@ from . import _extend_topic_wire as wire
 from . import _pof as pof
 from ._extend import _deadline
 from ._extend_topic_channel import Channel, Profile
+from ._extend_topic_navigation import Navigation
 from ._extend_wire import ProtocolError, Response
 from ._messaging import LifecycleListeners
-from .client import OperationNotSupportedError
 from .topic import (
     CommitResult,
     CommitStatus,
@@ -226,6 +226,8 @@ class _Publisher(Publisher[V]):
 class _Subscriber(Subscriber[V]):
     def __init__(self, parent: _Topic[V], conn: Channel, group: str | None, complete_on_empty: bool):
         self._parent = parent
+        endpoint = parent._profile.owner.options.extend
+        self._verified_seek = endpoint is not None and endpoint.verified_topic_seek
         self._conn = conn
         self._group = group
         self._complete_on_empty = complete_on_empty
@@ -233,6 +235,7 @@ class _Subscriber(Subscriber[V]):
         self._operations = asyncio.Lock()
         self._wake = asyncio.Event()
         self._receipts: dict[tuple[int, TopicPosition], object] = {}
+        self._allocation = 0
         conn.on_retire = lambda: self._ended(parent)
         conn.on_assignment = self._assignment
         conn.watch()
@@ -256,6 +259,8 @@ class _Subscriber(Subscriber[V]):
                     del self._receipts[key]
 
     def _assignment(self, ordinal: int, assigned: frozenset[int]) -> None:
+        if ordinal in (1, 2, 8):
+            self._allocation += 1
         if ordinal == 1:
             self._restrict(assigned)
         elif ordinal in (2, 8):
@@ -283,10 +288,10 @@ class _Subscriber(Subscriber[V]):
         return await self._conn.call(19, op.flag, wire.position_fields(channel, position))
 
     async def get_heads(self, channels: Collection[int] | None = None) -> dict[int, TopicPosition]:
-        raise OperationNotSupportedError("Head inspection unavailable on the Extend simple subscriber")
+        return await Navigation(self).heads(channels)
 
     async def seek(self, channel: int, position: TopicPosition) -> SeekResult:
-        raise OperationNotSupportedError("Seek unavailable on the Extend simple subscriber")
+        return await Navigation(self).seek(channel, position)
 
     def _decode(self, rows: list[wire.Delivery]) -> tuple[TopicElement[V], ...]:
         if len(rows) + len(self._receipts) > wire.LIMIT:
@@ -352,7 +357,7 @@ class _Subscriber(Subscriber[V]):
         _check_channel(channel)
         fields = wire.position_fields(channel, pos)
         self._validate(element)
-        async with self._conn._admit():
+        async with Navigation(self).admit():
             self._check()
             assigned = await self._conn.exchange(13, wire.owned)
             self._restrict(assigned)

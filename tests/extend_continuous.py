@@ -28,7 +28,7 @@ from coherence import (
     pof,
 )
 from coherence._extend_wire import Rejected
-from tests.extend_peer import CORE_SHA256, FIXTURES, free_port, grpc_classpath
+from tests.extend_peer import CORE_SHA256, FIXTURES, free_port, grpc_classpath, relay_connection
 
 LEGACY_SHA = "a74e7c68e78350076a94713cac6751409fb093e4ea03140fd6b73806260a1fc9"
 
@@ -228,29 +228,7 @@ async def lost_confirmation(proxy: int, observer, *, remove: bool) -> None:
     async def relay(reader, writer):
         nonlocal connections
         connections += 1
-        upstream = output = None
-        pumps = []
-
-        async def copy(source, target, replies=False):
-            while data := await source.read(65536):
-                if replies and hold.is_set():
-                    held.set()
-                    await asyncio.Future()  # owned task, joined on downstream close
-                target.write(data)
-                await target.drain()
-
-        try:
-            upstream, output = await asyncio.open_connection("127.0.0.1", proxy)
-            pumps = [asyncio.create_task(copy(reader, output)), asyncio.create_task(copy(upstream, writer, True))]
-            await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for task in pumps:
-                task.cancel()
-            await asyncio.gather(*pumps, return_exceptions=True)
-            for endpoint in (writer, output):
-                if endpoint is not None:
-                    endpoint.close()
-                    await endpoint.wait_closed()
+        await relay_connection(reader, writer, proxy, hold, held)
 
     def accept(reader, writer):
         task = asyncio.create_task(relay(reader, writer))

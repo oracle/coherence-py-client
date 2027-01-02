@@ -111,8 +111,11 @@ class ExtendOptions:
     proxy_service: str | None = None
     identity_token: bytes | None = field(default=None, repr=False)
     verified_queues: tuple[VerifiedExtendQueue, ...] = ()
+    verified_topic_seek: bool = False
 
     def __post_init__(self) -> None:
+        if type(self.verified_topic_seek) is not bool:
+            raise TypeError("Expected boolean verified_topic_seek")
         if type(self.verified_queues) is not tuple or not all(
             type(q) is VerifiedExtendQueue for q in self.verified_queues
         ):

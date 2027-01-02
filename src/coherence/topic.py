@@ -513,6 +513,7 @@ class Subscriber(_Child, Generic[V]):
         self._wake = asyncio.Event()
         self._group = group
         self._token = object()
+        self._channel_tokens: dict[int, object] = {}
         self._receiving = False
 
     def _retire(self) -> None:
@@ -614,7 +615,9 @@ class Subscriber(_Child, Generic[V]):
             if len(positions) != 1 or channel not in positions:
                 raise ValueError("Mismatched seek response")
             pair = positions[channel]
-            return SeekResult(channel, _position(pair.seekedTo), _position(pair.head))
+            changed = SeekResult(channel, _position(pair.seekedTo), _position(pair.head))
+            self._channel_tokens[channel] = object()
+            return changed
 
     async def receive(self) -> TopicElement[V] | None:
         """Receive one element or None for an empty non-blocking read."""
@@ -676,20 +679,25 @@ class Subscriber(_Child, Generic[V]):
         if value is None:
             raise ValueError("Unexpected null topic value")
         timestamp = row.timestamp.ToDatetime(tzinfo=timezone.utc)
-        return TopicElement(value, row.channel, position, timestamp, (self._token, row.channel, position))
+        token = self._channel_tokens.get(row.channel, self._token)
+        return TopicElement(value, row.channel, position, timestamp, (token, row.channel, position))
+
+    def _validate_receipt(self, element: TopicElement[V]) -> None:
+        if not isinstance(element, TopicElement) or element._receipt != (
+            self._channel_tokens.get(element.channel, self._token),
+            element.channel,
+            element.position,
+        ):
+            raise ValueError("Expected an element received by this subscriber after its last seek")
 
     async def commit(self, element: TopicElement[V]) -> CommitResult:
         """Explicitly commit a position delivered by this subscriber on its channel."""
         self._check()
-        if not isinstance(element, TopicElement) or element._receipt != (
-            self._token,
-            element.channel,
-            element.position,
-        ):
-            raise ValueError("Expected an element received by this subscriber")
+        self._validate_receipt(element)
         _check_channel(element.channel)
         request = pb.ChannelAndPosition(channel=element.channel, position=_wire_position(element.position))
         async with self._position_change():
+            self._validate_receipt(element)
             result = await self._stream.call("CommitPosition", self._id, request)
         reply = unpack(result.message, pb.CommitResponse())
         status = CommitStatus(reply.status)

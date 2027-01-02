@@ -10,7 +10,17 @@ from typing import Any
 
 import pytest
 
-from coherence import NamedTopic, Session, Subscriber, TopicLifecycleEvent, WriteOutcomeUnknown, _extend_wire, pof
+from coherence import (
+    NamedTopic,
+    OperationNotSupportedError,
+    Session,
+    Subscriber,
+    TopicLifecycleEvent,
+    TopicPosition,
+    WriteOutcomeUnknown,
+    _extend_wire,
+    pof,
+)
 
 
 async def assignment(sub: Subscriber[Any], count: int) -> frozenset[int]:
@@ -31,6 +41,12 @@ async def from_java(session: Session) -> None:
     assert row.channel == 1
     assert row.value == pof.Int64(9007199254740997)
     assert row.timestamp.tzinfo is not None
+    assert await first.get_heads([1]) == {1: TopicPosition(row.position.page, -1)}
+    assert await first.get_heads([]) == {}
+    with pytest.raises(OperationNotSupportedError, match="verified_topic_seek"):
+        await first.seek(1, row.position)
+    assert not first.closed
+    print("Verified stock subscriber heads and explicit seek deployment gate")
     # Lose the actual TCP connection with one outstanding position.
     channel: Any = first
     channel._conn._writer.get_extra_info("socket").shutdown(socket.SHUT_RDWR)
@@ -93,6 +109,7 @@ async def lifecycle(first: Session, second: Session) -> None:
     remote.on(TopicLifecycleEvent.DESTROYED, lambda name: destroyed.set())
     sub = await temp.create_subscriber(complete_on_empty=True)
     assert await sub.receive() is None
+    assert await sub.get_heads() == {}
     publisher = await temp.create_publisher()
     status = await publisher.publish(pof.Int64(9007199254740999))
     (row,) = await sub.receive_wait()
