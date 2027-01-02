@@ -65,7 +65,8 @@ async def test_quick_reconnect_preserves_session_and_resets_deadline() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("intermediate", [False, True])
 async def test_disconnect_expires_without_another_state_change(intermediate: bool) -> None:
-    session = session_with_channel(0.05)
+    timeout = 0.05
+    session = session_with_channel(timeout)
     state = State.READY
     session.channel.get_state.side_effect = lambda connect: state
     waiting = asyncio.Event()
@@ -83,7 +84,22 @@ async def test_disconnect_expires_without_another_state_change(intermediate: boo
             await shutdown.wait()
 
     session.channel.wait_for_state_change = advance
-    await asyncio.wait_for(watch_channel_state(session), 1)
+    # Scheduling the intermediate transition must not consume the outage
+    # budget. Advance to the deadline once the final watch is pending.
+    # Keep a real-time escape for the outer watchdog if setup stalls.
+    loop = asyncio.get_running_loop()
+    clock = loop.time
+    start = clock()
+    watchdog = 1.0
+
+    def watch_time() -> float:
+        now = clock()
+        if now >= start + watchdog:
+            return now
+        return start + timeout if waiting.is_set() else start
+
+    with patch.object(loop, "time", watch_time):
+        await asyncio.wait_for(watch_channel_state(session), watchdog)
     assert waiting.is_set()
     session.close.assert_awaited_once_with()
     assert session._emitter.emit_async.await_args_list == [
