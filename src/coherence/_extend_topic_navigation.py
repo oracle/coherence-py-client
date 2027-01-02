@@ -97,7 +97,7 @@ class Navigation:
             self.conn._arm(between_requests=True)
             await asyncio.sleep(0)
             self.check()
-        except BaseException as error:
+        except (Exception, asyncio.CancelledError) as error:
             if mutation:
                 self.uncertain(error)
             raise
@@ -191,6 +191,6 @@ class Navigation:
                     ):
                         raise ProtocolError("Group commit remains ahead of seek position")
                 self.check()
-            except BaseException as error:
+            except (Exception, asyncio.CancelledError) as error:
                 self.uncertain(error)
             return result

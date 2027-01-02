@@ -26,7 +26,7 @@ from coherence import (
     pof,
 )
 from tests.extend_continuous import LEGACY_SHA, core, step
-from tests.extend_peer import CORE_SHA256, FIXTURES, free_port
+from tests.extend_peer import CORE_SHA256, FIXTURES, free_port, relay_connection
 from tests.extend_topics import assignment
 
 
@@ -117,33 +117,8 @@ async def relay(proxy: int):
     hold, held = asyncio.Event(), asyncio.Event()
     tasks = set()
 
-    async def connection(reader, writer):
-        upstream = output = None
-        pumps = []
-
-        async def copy(source, target, replies=False):
-            while data := await source.read(65536):
-                if replies and hold.is_set():
-                    held.set()
-                    await asyncio.Future()
-                target.write(data)
-                await target.drain()
-
-        try:
-            upstream, output = await asyncio.open_connection("127.0.0.1", proxy)
-            pumps = [asyncio.create_task(copy(reader, output)), asyncio.create_task(copy(upstream, writer, True))]
-            await asyncio.wait(pumps, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            for task in pumps:
-                task.cancel()
-            await asyncio.gather(*pumps, return_exceptions=True)
-            for endpoint in (writer, output):
-                if endpoint is not None:
-                    endpoint.close()
-                    await endpoint.wait_closed()
-
     def accept(reader, writer):
-        tasks.add(asyncio.create_task(connection(reader, writer)))
+        tasks.add(asyncio.create_task(relay_connection(reader, writer, proxy, hold, held)))
 
     server = await asyncio.start_server(accept, "127.0.0.1", 0)
     try:

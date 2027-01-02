@@ -58,7 +58,8 @@ async def test_seek_gate_and_receipt_revocation(monkeypatch: pytest.MonkeyPatch)
         first, _ = await sub.receive_many(2)
         peer.replies.extend(((response(6, OWNED),), (seeked(7),), (positions(8, {1: (213, 0)}),)))
         result = await sub.seek(1, first.position)
-        assert result.seeked_to == first.position and result.head == TopicPosition(213, 1)
+        assert result.seeked_to == first.position
+        assert result.head == TopicPosition(213, 1)
         with pytest.raises(ValueError):
             await sub.commit(first)
         assert not sub.closed
@@ -75,7 +76,8 @@ async def test_seek_unverified_watermark_is_uncertain(monkeypatch: pytest.Monkey
         with pytest.raises(WriteOutcomeUnknown) as caught:
             await sub.seek(1, TopicPosition(213, 0))
         assert caught.value.__cause__ is not None
-        assert sub.closed and not session.closed
+        assert sub.closed
+        assert not session.closed
     finally:
         await session.close()
 
@@ -92,7 +94,8 @@ async def test_seek_queued_cancel_does_not_send(monkeypatch: pytest.MonkeyPatch)
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-        assert len(peer.sent) == before and not sub.closed
+        assert len(peer.sent) == before
+        assert not sub.closed
     finally:
         await session.close()
 
@@ -129,7 +132,8 @@ async def test_cancel_seek_after_dispatch(monkeypatch: pytest.MonkeyPatch) -> No
         with pytest.raises(asyncio.CancelledError) as caught:
             await task
         assert isinstance(caught.value.__cause__, WriteOutcomeUnknown)
-        assert sub.closed and not session.closed
+        assert sub.closed
+        assert not session.closed
     finally:
         await session.close()
 
@@ -176,7 +180,8 @@ async def test_empty_heads_and_anonymous_assignment(monkeypatch: pytest.MonkeyPa
             peer.replies.append((response(5, OWNED),))
         peer.replies.append((positions(6, {1: (-1, 0x7FFFFFFF)}),))
         assert await sub.get_heads([1]) == {}
-        assert len(peer.sent) == 6 and not sub.closed
+        assert len(peer.sent) == 6
+        assert not sub.closed
     finally:
         await session.close()
 
