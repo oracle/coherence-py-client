@@ -45,12 +45,12 @@ from .extractor import ValueExtractor
 from .filter import Filter, Filters, _PageFilter
 from .near import _CacheMutation
 from .pof import PofFrame
-from .processor import EntryProcessor, ExtractorProcessor
+from .processor import EntryProcessor, ExtractorProcessor, _PreparedPut, _TimedValue
 from .queue import NamedDeque, NamedQueue
 from .serialization import PofSerializer, Serializer, _FrameSerializer
 from .topic import NamedTopic
 from .transport import _EXTEND, SessionCapabilities, Transport
-from .util import QueryIterator
+from .util import QueryIterator, _put_value
 
 _MAX_PENDING = 64
 _MAX_PENDING_BYTES = 32 << 20
@@ -406,7 +406,12 @@ class _ExtendCache(_NearCacheClient[K, V]):
         return _extend._deadline(self._owner.options.request_timeout_seconds)
 
     async def _exchange(
-        self, request: op.Request[T], deadline: float, previous: _extend.Cache | None = None
+        self,
+        request: op.Request[T],
+        deadline: float,
+        previous: _extend.Cache | None = None,
+        *,
+        guard: Callable[[], None] | None = None,
     ) -> tuple[T, _extend.Cache]:
         owner = self._owner
 
@@ -424,7 +429,7 @@ class _ExtendCache(_NearCacheClient[K, V]):
                     raise OperationNotSupportedError("Cache readiness requires NamedCache 11")
                 channel = await connection.ensure(self.name, deadline)
             self._check_active()
-            return await channel.execute(request, deadline), channel
+            return await channel.execute(request, deadline, guard=guard), channel
 
         if request.mutation and request.code != op.INDEX:
             with (
@@ -481,13 +486,18 @@ class _ExtendCache(_NearCacheClient[K, V]):
         return value
 
     async def _stream(
-        self, traversal: op.Traversal, deadline: float, decode: Callable[[bytes, bytes], T]
+        self,
+        traversal: op.Traversal,
+        deadline: float,
+        decode: Callable[[bytes, bytes], T],
+        *,
+        guard: Callable[[], None] | None = None,
     ) -> QueryIterator[T]:
         request = traversal.request()
-        first, channel = await self._exchange(request, deadline)
+        first, channel = await self._exchange(request, deadline, guard=guard)
 
         async def fetch(cookie: bytes) -> op.Page:
-            page, _ = await self._exchange(traversal.request(cookie), deadline, channel)
+            page, _ = await self._exchange(traversal.request(cookie), deadline, channel, guard=guard)
             return page
 
         def project(key: bytes, value: bytes) -> T:
@@ -608,6 +618,27 @@ class _ExtendCache(_NearCacheClient[K, V]):
         agent, decode = self._processor(processor)
         return decode(await self._send(op.invoke(target, agent), deadline))
 
+    async def _view_write(
+        self, key: K, action: EntryProcessor[Any] | _TimedValue, expiry: int, guard: Callable[[], None]
+    ) -> Any:
+        deadline = self._start()
+        target = self._key(key)
+        if isinstance(action, _TimedValue):
+            # Pure proposals have no storage predicate or previous-value result.
+            value = _put_value(self._owner._codec, target.frame, action)
+            await self._exchange(op.put(target, value, expiry), deadline, guard=guard)
+            return True
+        if isinstance(action, _PreparedPut):
+            if target.frame != action.key:
+                raise ValueError("View target changed after preflight")
+            # Send the exact processor checked during preflight, including
+            # registered record bytes. Preserve its composite result shape.
+            agent, decode = op.inline(action.agent), action.decode
+        else:
+            agent, decode = self._processor(action)
+        result, _ = await self._exchange(op.invoke(target, agent), deadline, guard=guard)
+        return decode(result)
+
     def _predicate(self, predicate: Filter | None, *, query: bool = False) -> bytes:
         if predicate is None:
             predicate = Filters.always()
@@ -631,8 +662,17 @@ class _ExtendCache(_NearCacheClient[K, V]):
         keys: set[K] | tuple[K, ...] | None = None,
         filter: Filter | None = None,
     ) -> AsyncIterator[MapEntry[K, R]]:
+        return await self._view_invoke_all(processor, keys, filter, None)
+
+    async def _view_invoke_all(
+        self,
+        processor: EntryProcessor[R],
+        keys: set[K] | tuple[K, ...] | None,
+        predicate: Filter | None,
+        guard: Callable[[], None] | None,
+    ) -> AsyncIterator[MapEntry[K, R]]:
         deadline = self._start()
-        target, frames = self._selection(keys, filter)
+        target, frames = self._selection(keys, predicate)
         agent, decode = self._processor(processor)
         if frames == ():
             return _EmptyStream()
@@ -640,7 +680,7 @@ class _ExtendCache(_NearCacheClient[K, V]):
         codec = self._owner._codec
         rows = op.Traversal(codec, code, target + op.ints(2) + agent, frames)
         return await self._stream(
-            rows, deadline, lambda key, value: MapEntry._from_result(codec, key, value, decode=decode)
+            rows, deadline, lambda key, value: MapEntry._from_result(codec, key, value, decode=decode), guard=guard
         )
 
     async def aggregate(
@@ -791,9 +831,6 @@ class _ExtendCache(_NearCacheClient[K, V]):
         await owner._run(deadline, 0, release_channel)
 
     # Keep optional profiles gated even for empty selections and local helpers.
-    writable_view = _unavailable
-    updating_view = _unavailable
-    proposed_view = _unavailable
     entry_pages = _unavailable
     key_pages = _unavailable
     value_pages = _unavailable

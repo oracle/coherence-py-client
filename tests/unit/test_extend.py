@@ -492,9 +492,6 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
                 await getattr(session, operation)("name")
         for operation in (
             "is_ready",
-            "writable_view",
-            "updating_view",
-            "proposed_view",
             "entry_pages",
             "key_pages",
             "value_pages",
@@ -502,6 +499,7 @@ async def test_profile_rejections_leave_cache_active(peer: Peer) -> None:
             assert not session.capabilities.supports(operation)
             with pytest.raises(Unsupported):
                 await getattr(cache, operation)()
+        assert {"writable_view", "updating_view", "proposed_view"} <= session.capabilities.cache_operations
         assert not session.capabilities.supports("ordered_pages")
         with pytest.raises(Unsupported):
             cache.ordered_pages(5, target="key")

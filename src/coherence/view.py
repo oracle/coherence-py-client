@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Oracle and/or its affiliates.
+# Copyright (c) 2026, 2027, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -21,6 +21,7 @@ from weakref import WeakSet
 
 from . import _pof
 from ._local_query import local_filter, local_order
+from ._processor_result import processor_decoder
 from ._repair import RepairQuery, ViewCapacityError, _row_size, _value_frame, _ViewRow
 from ._view_write import Proposal, ViewWriteError, ViewWriteResult, decision, mutation, outcome, returning
 from .aggregator import EntryAggregator
@@ -882,7 +883,7 @@ class _GuardedView(CacheView[K, V]):
         payload = codec.serialize_control(action)
         if self._proposal is not None and self._proposal.record:
             self._proposal.validate_packet(payload, step=-1)
-        return _PreparedPut(frame, payload)
+        return _PreparedPut(frame, payload, processor_decoder(action, codec))
 
     def _member(self) -> Filter:
         return Filters.present().And(self._query.source_predicate())
@@ -892,7 +893,7 @@ class _GuardedView(CacheView[K, V]):
         self._writable()
         expiry = self._expiry(ttl)
         if expiry or (self._proposal is not None and self._proposal.record):
-            owned, frame = self._target(key, set())
+            owned, frame = self._target(key)
             prepared = self._prepare(frame, value, timed=bool(expiry))
             self._writable()
             return await self._write(owned, prepared, expiry)
@@ -907,7 +908,7 @@ class _GuardedView(CacheView[K, V]):
         """Return the decision and prior in-view mapping in one entry operation."""
         self._writable()
         self._expiry(ttl, prior=True)
-        owned, frame = self._target(key, set())
+        owned, frame = self._target(key)
         action = self._prepare(frame, value, timed=False, prior=True)
         assert isinstance(action, _PreparedPut)
         return await self._prior(owned, action, self._existing_only)
@@ -919,32 +920,35 @@ class _GuardedView(CacheView[K, V]):
         return await self._prior(key, returning(member, mutation(member, remove=True)), True)
 
     async def _prior(self, key: K, action: EntryProcessor[Any], existing_only: bool) -> ViewWriteResult[V]:
-        self._writable()
-        generation = self._generation
-        try:
-            return outcome(await self._query._cache.invoke(key, action), existing_only=existing_only)
-        except (Exception, asyncio.CancelledError) as error:
-            self._lost_write(generation, error)
-            raise
+        return await self._submit(key, action, 0, lambda row: outcome(row, existing_only=existing_only))
 
     async def _write(self, key: K, processor: EntryProcessor[Any] | _TimedValue, expiry: int = 0) -> bool:
+        return await self._submit(
+            key, processor, expiry, lambda row: True if isinstance(processor, _TimedValue) else decision(row)
+        )
+
+    async def _submit(
+        self, key: K, action: EntryProcessor[Any] | _TimedValue, expiry: int, decode: Callable[[Any], E]
+    ) -> E:
         generation = self._generation
+        started = False
+
+        def admit() -> None:
+            nonlocal started
+            self._admit(generation)
+            started = True
+
         try:
-            if isinstance(processor, _TimedValue):
-                await cast(Any, self._query._cache).put(key, processor, ttl=expiry)
-                return True
-            return decision(await self._query._cache.invoke(key, processor))
+            result = await self._query._cache._view_write(key, action, expiry, admit)
+            return decode(result)
         except (Exception, asyncio.CancelledError) as error:
-            self._lost_write(generation, error)
+            if started:
+                self._lost_write(generation, error)
             raise
 
-    def _target(self, key: K, seen: set[bytes]) -> tuple[K, bytes]:
-        codec = self._query._serializer
-        (frame,) = codec.serialize_keys((key,))
-        owned, identity = self._query.event_key(frame)
-        if identity in seen:
-            raise ValueError("Duplicate view write target")
-        seen.add(identity)
+    def _target(self, key: K) -> tuple[K, bytes]:
+        (frame,) = self._query._serializer.serialize_keys((key,))
+        owned, _ = self._query.event_key(frame)
         return owned, frame
 
     def _write_timeout(self) -> float:
@@ -952,8 +956,8 @@ class _GuardedView(CacheView[K, V]):
 
         return _TIMEOUT_CONTEXT_VAR.get(self._query._cache.session.options.request_timeout_seconds)
 
-    def _admit(self, generation: int, deadline: float) -> None:
-        self._require_ready()
+    def _admit(self, generation: int, deadline: float = math.inf) -> None:
+        self._writable()
         self._check_generation(generation, deadline)
 
     async def put_all(
@@ -969,18 +973,25 @@ class _GuardedView(CacheView[K, V]):
         deadline = asyncio.get_running_loop().time() + self._write_timeout()
         expiry = self._expiry(ttl)
         pending: list[tuple[K, _PreparedPut | _TimedValue]] = []
-        seen: set[bytes] = set()
-        remaining = self._max_bytes
+        pairs: list[tuple[K, V | None]] = []
         decisions: list[bool] = []
         started = False
         try:
             async with asyncio.timeout_at(deadline):
+                # An application writer can change the supplied mapping or a
+                # later key. Own the pairs, then bind all keys before values.
                 for k, v in entries.items() if isinstance(entries, Mapping) else entries:
-                    key, frame = self._target(k, seen)
-                    packet = self._prepare(frame, v, timed=bool(expiry))
+                    if len(pairs) >= self._max_entries:
+                        raise ViewCapacityError("View write batch capacity exceeded")
+                    pairs.append((k, v))
+                    if len(pairs) % 64 == 0:
+                        await asyncio.sleep(0)
+                targets, remaining = await self._targets(k for k, _ in pairs)
+                for (frame, key), (_, value) in zip(targets.items(), pairs, strict=True):
+                    packet = self._prepare(frame, value, timed=bool(expiry))
                     payload = packet.frame if isinstance(packet, _TimedValue) else packet.agent
-                    remaining -= len(frame) + len(payload)
-                    if remaining < 0 or len(pending) >= self._max_entries:
+                    remaining -= len(payload)
+                    if remaining < 0:
                         raise ViewCapacityError("View write batch capacity exceeded")
                     pending.append((key, packet))
                     if len(pending) % 64 == 0:
@@ -1001,19 +1012,20 @@ class _GuardedView(CacheView[K, V]):
         rows = await self._process(None, keys, filter)
         return tuple(row.key for row in rows if row.value is True)
 
-    async def _targets(self, keys: Iterable[K]) -> tuple[tuple[K, ...], set[bytes]]:
-        requested: set[bytes] = set()
-        selected: list[K] = []
+    async def _targets(self, keys: Iterable[K]) -> tuple[dict[bytes, K], int]:
+        selected: dict[bytes, K] = {}
         remaining = self._max_bytes
         for k in keys:
-            key, frame = self._target(k, requested)
+            key, frame = self._target(k)
+            if frame in selected:
+                raise ValueError("Duplicate view write target")
             remaining -= len(frame)
             if remaining < 0 or len(selected) >= self._max_entries:
                 raise ViewCapacityError("View write batch capacity exceeded")
-            selected.append(key)
+            selected[frame] = key
             if len(selected) % 64 == 0:
                 await asyncio.sleep(0)
-        return tuple(selected), requested
+        return selected, remaining
 
     async def _process(
         self, processor: EntryProcessor[Any] | None, keys: Iterable[K] | None, extra: Filter | None
@@ -1025,26 +1037,31 @@ class _GuardedView(CacheView[K, V]):
         deadline = asyncio.get_running_loop().time() + self._write_timeout()
         results: list[MapEntry[K, Any]] = []
         started = False
+
+        def admit() -> None:
+            nonlocal started
+            self._admit(generation, deadline)
+            started = True
+
         try:
             async with asyncio.timeout_at(deadline):
                 scope = self._query.source_predicate(extra)
                 guard = Filters.present().And(scope)
                 action = mutation(guard, remove=True) if processor is None else ConditionalProcessor(guard, processor)
                 self._query._serializer.serialize_control(action)
-                requested: set[bytes] | None = None
+                requested: dict[bytes, K] | None = None
                 targets = None
                 if keys is not None:
-                    targets, requested = await self._targets(keys)
+                    requested, _ = await self._targets(keys)
+                    targets = tuple(requested.values())
                     if not targets:
                         return ()
 
-                self._writable()
                 self._admit(generation, deadline)
-                started = True
                 # The outer filter limits candidate entries. The processor
                 # rechecks presence and the full scope while holding the entry.
-                stream = await self._query._cache.invoke_all(
-                    action, keys=targets, filter=scope if targets is None else None
+                stream = await self._query._cache._view_invoke_all(
+                    action, targets, scope if targets is None else None, admit
                 )
                 seen: set[bytes] = set()
                 try:
@@ -1088,16 +1105,11 @@ class WritableView(_GuardedView[K, V]):
     async def invoke(self, key: K, processor: EntryProcessor[E]) -> E | None:
         """Run on one present matching entry. A null result cannot confirm a change."""
         self._writable()
-        generation = self._generation
-        guard = Filters.present().And(self._query.source_predicate())
+        guard = self._member()
         if not isinstance(processor, EntryProcessor):
             raise TypeError("Expected an entry processor")
         action: EntryProcessor[E] = ConditionalProcessor(guard, processor)
-        try:
-            return await self._query._cache.invoke(key, action)
-        except (Exception, asyncio.CancelledError) as error:
-            self._lost_write(generation, error)
-            raise
+        return await self._submit(key, action, 0, lambda row: cast(E | None, row))
 
     async def invoke_all(
         self, processor: EntryProcessor[E], *, keys: Iterable[K] | None = None, filter: Filter | None = None

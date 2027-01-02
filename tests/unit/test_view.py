@@ -1,10 +1,11 @@
-# Copyright (c) 2026 Oracle and/or its affiliates.
+# Copyright (c) 2026, 2027, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
 """Drive subscription acknowledgements independently of the query stream."""
 
 import asyncio
+from types import MethodType
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock, MagicMock
 
@@ -32,6 +33,8 @@ class Source:
         self.rows = Transport(version, self.events.serializer)
         self.cache = self.rows.cache
         self.cache._events_manager = self.manager
+        self.cache._view_write = MethodType(NamedMap._view_write, self.cache)
+        self.cache._view_invoke_all = MethodType(NamedMap._view_invoke_all, self.cache)
         self.ids: list[int] = []
 
     def open(self, **limits: Any) -> asyncio.Task[CacheView[Any, Any]]:

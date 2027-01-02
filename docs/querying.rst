@@ -1,5 +1,5 @@
 ..
-   Copyright (c) 2022, 2026, Oracle and/or its affiliates.
+   Copyright (c) 2022, 2027, Oracle and/or its affiliates.
    Licensed under the Universal Permissive License v 1.0 as shown at
    https://oss.oracle.com/licenses/upl.
 
@@ -438,8 +438,24 @@ Unsafe restrictions, including JSON keys outside strings, booleans and
 signed 32-bit integers, fail locally. Existing aggregator restrictions
 and server errors still apply.
 
+.. _guarded-view-writes:
+
 Guarded writes through a full view
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Both gRPC and native Extend support these policies. For example, an Extend
+session with POF values can require a current match and return the previous
+mapping in one entry operation.
+
+.. code-block:: python
+
+    from coherence import Extractors, Filters, pof
+
+    positive = Filters.greater(Extractors.identity(), pof.Int32(0))
+    async with await cache.updating_view(positive) as accounts:
+        result = await accounts.put_returning("west-42", pof.Int32(0), ttl=0)
+        if result.applied:
+            print(result.previous)
 
 Choose which entry the predicate should test. Each factory freezes the
 predicate when the view opens. Ordinary, keys-only and projected views
@@ -513,6 +529,8 @@ Removal always requires a present entry matching the full predicate.
 ``put_all()`` accepts a mapping or an iterable of pairs, validates the
 whole input and returns a tuple of decisions in input order. Use pairs
 for distinct serialized keys that compare equal in a Python dictionary.
+The view captures the input pairs and binds all keys before encoding
+values. Keep the referenced objects stable until the call completes.
 The view limits the number of targets and total encoded key and processor
 bytes using ``max_entries`` and ``max_bytes``. It submits one guarded put
 at a time under a shared deadline. Each entry is atomic. Other writers
@@ -564,6 +582,11 @@ writer. Closing the view prevents new writes and leaves the cache open.
 Use ``view.make_read_only()`` to permanently stop new writes through all
 aliases of that writer. ``view.read_only`` stays true across recovery.
 Admitted operations may finish. Other views and the source remain independent.
+Native Extend rechecks the view and its listener generation at dispatch,
+including each filtered processor continuation. Closing the view, changing
+it to read-only or losing coverage while queued prevents that send.
+A confirmed result describes the original entry operation. Wait for the
+local view to catch up before relying on its image.
 
 Use ``keys = await full.to_keys()`` and ``full = await keys.to_values()``
 to switch between key-only and full views. Each opens a new read-only

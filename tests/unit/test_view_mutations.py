@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Oracle and/or its affiliates.
+# Copyright (c) 2026, 2027, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -25,6 +25,7 @@ from coherence import (
 )
 from coherence.cache_service_messages_v1_pb2 import ExecuteRequest, NamedCacheResponse
 from coherence.common_messages_v1_pb2 import BinaryKeyAndValue
+from coherence.processor import CompositeProcessor
 from tests.unit import test_writable_view as writable
 from tests.unit.test_pof_controls import factories, unpack
 from tests.unit.test_view import Source
@@ -124,6 +125,27 @@ async def test_java_string_order_and_unsupported_proposals(source: Source) -> No
     assert await view.put("a", "\U00010000")
     with pytest.raises(ValueError):
         await view.put("a", "\ue000")
+    await source.close_view(view)
+
+
+async def test_batch_captures_pairs_before_value_encoding(source: Source, monkeypatch: pytest.MonkeyPatch) -> None:
+    view = await writable.open_view(source, Filters.always())
+    entries = {"a": "first", "b": "second"}
+    codec = source.rows.serializer
+    encode = codec.serialize_control
+
+    def replace_later_value(control: object, **options: Any) -> bytes:
+        if isinstance(control, CompositeProcessor):
+            entries["b"] = "changed"
+        return encode(control, **options)
+
+    monkeypatch.setattr(codec, "serialize_control", replace_later_value)
+    source.cache.invoke.side_effect = [[True, None], [True, None]]
+    assert await view.put_all(entries) == (True, True)
+    assert entries["b"] == "changed"
+    key, prepared = source.cache.invoke.await_args_list[-1].args
+    expected = Processors.nop().when(Filters.always()).and_then(Processors.conditional_put(Filters.always(), "second"))
+    assert key == "b" and prepared.agent == encode(expected)
     await source.close_view(view)
 
 

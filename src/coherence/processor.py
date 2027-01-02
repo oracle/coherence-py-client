@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2026, Oracle and/or its affiliates.
+# Copyright (c) 2022, 2027, Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -7,7 +7,7 @@ from __future__ import annotations
 from abc import ABC
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Generic, List, Optional, TypeVar, Union, cast
+from typing import Any, Callable, Generic, List, Optional, TypeVar, Union, cast
 
 from typing_extensions import TypeAlias
 
@@ -82,10 +82,11 @@ class _TimedValue:
 
 @dataclass(frozen=True, slots=True)
 class _PreparedPut(EntryProcessor[Any]):
-    """One fully encoded row of a preflighted view write batch."""
+    """Frozen view target, encoded processor and its expected reply shape."""
 
     key: bytes
     agent: bytes
+    decode: Callable[[bytes], Any]
 
 
 @proxy("processor.ExtractorProcessor")

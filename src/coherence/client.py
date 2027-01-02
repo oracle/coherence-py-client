@@ -78,7 +78,7 @@ from .near import NearReader, _CacheMutation, _ReaderGroup
 from .nslookup import AsyncNSLookup
 from .ordered_pages import OrderedQueryPages
 from .pof import PofContext, PofFrame
-from .processor import EntryProcessor, ExtractorProcessor
+from .processor import EntryProcessor, ExtractorProcessor, _TimedValue
 from .proxy_service_messages_v1_pb2 import ProxyRequest, ProxyResponse
 from .proxy_service_v1_pb2_grpc import ProxyServiceStub
 from .query import QueryPager, _Batches, _size
@@ -714,6 +714,26 @@ class NamedMap(abc.ABC, Generic[K, V]):
         if order_by is None:
             raise TypeError("Expected a local ordering extractor")
         return await ordered(self, predicate, None, max_entries, max_bytes, order_by=order_by, reverse=reverse)
+
+    async def _view_write(
+        self, key: K, action: EntryProcessor[Any] | _TimedValue, expiry: int, guard: Callable[[], None]
+    ) -> Any:
+        """Submit one view mutation. Extend checks the guard after waiting for its connection."""
+        guard()
+        if isinstance(action, _TimedValue):
+            await cast(Any, self).put(key, action, ttl=expiry)
+            return True
+        return await self.invoke(key, action)
+
+    async def _view_invoke_all(
+        self,
+        processor: EntryProcessor[R],
+        keys: tuple[K, ...] | None,
+        predicate: Filter | None,
+        guard: Callable[[], None],
+    ) -> AsyncIterator[MapEntry[K, R]]:
+        guard()
+        return await self.invoke_all(processor, keys=keys, filter=predicate)
 
     async def _view_extract(self, processor: ExtractorProcessor[E], predicate: Filter) -> QueryIterator[MapEntry[K, E]]:
         """Read-only processor stream. Do not purge near readers as a mutating invoke_all would."""

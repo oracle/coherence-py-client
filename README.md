@@ -12,7 +12,7 @@ for [POF cache operations](https://github.com/oracle/coherence-py-client/blob/ma
 including bulk and conditional writes, expiry, processors, aggregates, indexes
 and bounded queries. It supports direct connections, scoped NameService
 discovery, TLS with optional client certificates, and
-[recoverable listeners, near caches and read-only views](https://github.com/oracle/coherence-py-client/blob/main/docs/sessions.rst#native-extend-subscriptions).
+[recoverable listeners, near caches and guarded writable views](https://github.com/oracle/coherence-py-client/blob/main/docs/sessions.rst#native-extend-subscriptions).
 Subscription recovery can miss events during an outage.
 See [Choosing a transport](https://github.com/oracle/coherence-py-client/blob/main/docs/transports.rst)
 for a migration example, the tested server profiles, and the separate
