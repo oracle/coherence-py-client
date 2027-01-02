@@ -20,6 +20,7 @@ from coherence import _extend_operations as op
 from coherence import _extend_wire, pof
 from coherence._extend import Session
 from coherence.aggregator import Aggregators
+from coherence.comparator import InverseComparator, SafeComparator
 from coherence.extractor import Extractors
 from coherence.filter import Filters
 from coherence.processor import Processors
@@ -205,6 +206,12 @@ async def native_operations(session: coherence.Session, monkeypatch: pytest.Monk
         counts.clear()
         assert {r.key: r.value async for r in await pages.invoke_all(Processors.extract())} == rows
         assert len(counts) > 1 and sum(counts) == 257
+    # Batch across transfer boundaries, including a short last batch. This
+    # is a single ordinary query and uses no LimitFilter cookie.
+    batches = [batch async for batch in await pages.entry_pages(128)]
+    assert [len(batch) for batch in batches] == [128, 128, 1]
+    assert {row.key: row.value for batch in batches for row in batch} == rows
+    print("Verified 257 native entries in batches across ordinary transfer boundaries")
     # Abort between two replies. Java checks the independently stored prefix.
     marker = "changed-" + "x" * 4096
     change = Processors.conditional_put(Filters.always(), marker).and_then(Processors.extract())
@@ -523,8 +530,18 @@ async def event_exchange(first: coherence.Session, second: coherence.Session) ->
                 await asyncio.sleep(0.01)
             truncated = asyncio.Event()
             reader.on(MapLifecycleEvent.TRUNCATED, lambda name: truncated.set())
+            pager = reader.key_pager(1)
+            assert len(await pager.next()) == 1
+            batches = await reader.entry_pages(1)
+            assert len(await anext(batches)) == 1
             await writer.truncate()
             await truncated.wait()
+            with pytest.raises(ConnectionError, match="truncate"):
+                await pager.next()
+            with pytest.raises(ConnectionError, match="truncate"):
+                await anext(batches)
+            assert await pager.page(0) == []
+            print("Verified native LimitFilter and buffered batch invalidation after peer truncate")
             await view.wait_ready()
             assert await view.size() == 0 and await front.get("key") is None
         destroyed = asyncio.Event()
@@ -625,6 +642,44 @@ async def test_java_extend(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     print(f"Verified native Extend, CE 26.10 {CORE_SHA256}, Java storage readback and exit {peer.returncode}")
 
 
+async def numbered_pages(cache: coherence.NamedCache[str, pof.Int32], version: int) -> None:
+    two = pof.Int32(2)
+    await cache.put_all({"a": two, "b": two, "c": two, "d": pof.Int32(3), "e": pof.Int32(4)})
+    await cache.put("nullable", None)
+    keys = {"key", "one", "a", "b", "c", "d", "e", "nullable"}
+    for pager in (cache.entry_pager(2), cache.key_pager(2)):
+        chunks = [await pager.next() for _ in range(4)]
+        assert all(len(chunk) == 2 for chunk in chunks)
+        assert {row if isinstance(row, str) else row.key for chunk in chunks for row in chunk} == keys
+        assert await pager.next() == await pager.next() == []
+        assert len(await pager.previous()) == 2
+        assert len(await pager.page(0)) == 2
+        await pager.aclose()
+    tied = Filters.equals(Extractors.identity(), two)
+    assert set(await cache.key_pager(5, tied).next()) == {"a", "b", "c"}
+    assert await cache.key_pager(1, Filters.equals(Extractors.key(), "absent")).next() == []
+    assert await cache.value_pager(1, Filters.equals(Extractors.key(), "nullable")).next() == [None]
+    expected = [None, pof.Int32(1), two, two, two, pof.Int32(3), pof.Int32(4), pof.Int32(43)]
+    values = cache.value_pager(3, comparator=SafeComparator())
+    assert await values.next() == expected[:3]
+    assert await values.next() == expected[3:6]
+    assert await values.next() == expected[6:]
+    assert await values.next() == []
+    assert await values.previous() == expected[3:6]
+    assert await values.page(3) == []
+    assert await values.page(0) == expected[:3]
+    with pytest.raises(coherence.OperationNotSupportedError):
+        cache.value_pager(3, comparator=SafeComparator(null_first=False))
+    entries = cache.entry_pager(5, comparator=InverseComparator())
+    assert [row.value for row in await entries.next()] == expected[::-1][:5]
+    assert [row.value for row in await entries.next()] == expected[::-1][5:]
+    assert {r.key for r in await cache.entry_pager(4, tied, SafeComparator()).next()} == {"a", "b", "c"}
+    assert [len(batch) async for batch in await cache.value_pages(3)] == [3, 3, 2]
+    for name in keys - {"key", "one"}:
+        await cache.remove(name)
+    print(f"Verified native LimitFilter cookies, ordered candidates, ties and navigation on NamedCache {version}")
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "variable, version, digest",
@@ -699,6 +754,7 @@ async def test_java_readiness(tmp_path: Path, variable: str, version: int, diges
                     True, True, pof.Int32(2)
                 )
             print(f"Verified three guarded view policies on NamedCache {version}")
+            await numbered_pages(cache, version)
             await cache.release()
             with pytest.raises(RuntimeError, match="released"):
                 await cache.is_ready()

@@ -1134,7 +1134,7 @@ class NamedMap(abc.ABC, Generic[K, V]):
     def entry_pager(
         self, page_size: int, filter: Filter | None = None, comparator: Comparator | None = None
     ) -> QueryPager[MapEntry[K, V]]:
-        """Navigate entries by server offset. Requires Coherence fixes #228 and #248."""
+        """Navigate entries by page number. gRPC requires Coherence fixes #228 and #248."""
         return QueryPager(self.entries, page_size, filter, comparator)
 
     async def key_pages(self, page_size: int, filter: Filter | None = None) -> QueryIterator[list[K]]:
@@ -1142,7 +1142,7 @@ class NamedMap(abc.ABC, Generic[K, V]):
         return _Batches(_size(page_size), await self.keys(filter))
 
     def key_pager(self, page_size: int, filter: Filter | None = None) -> QueryPager[K]:
-        """Navigate keys by server offset. Requires Coherence fixes #228 and #248."""
+        """Navigate keys by page number. gRPC requires Coherence fixes #228 and #248."""
         return QueryPager(lambda f, _: self.keys(f), page_size, filter, None)
 
     async def value_pages(
@@ -1154,7 +1154,7 @@ class NamedMap(abc.ABC, Generic[K, V]):
     def value_pager(
         self, page_size: int, filter: Filter | None = None, comparator: Comparator | None = None
     ) -> QueryPager[V]:
-        """Navigate values by server offset. Requires Coherence fixes #228 and #248."""
+        """Navigate values by page number. gRPC requires Coherence fixes #228 and #248."""
         return QueryPager(self.values, page_size, filter, comparator)
 
     @abc.abstractmethod

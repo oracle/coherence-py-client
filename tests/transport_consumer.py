@@ -12,6 +12,7 @@ from typing import Any
 
 from coherence import ExtendOptions, NamedCache, Options, ReadResult, Session, Transport, pof
 from coherence.aggregator import Aggregators
+from coherence.comparator import SafeComparator
 from coherence.event import MapListener
 from coherence.extractor import Extractors
 from coherence.filter import Filters
@@ -50,6 +51,11 @@ async def identities(native: Session, grpc: Session) -> None:
             first: pof.Int64(73),
             second: pof.Int64(79),
         }
+    pager = left.entry_pager(1, comparator=SafeComparator())
+    assert [(row.key, row.value) for row in await pager.next()] == [(first, pof.Int64(73))]
+    assert [(row.key, row.value) for row in await pager.next()] == [(second, pof.Int64(79))]
+    assert await pager.next() == []
+    await pager.aclose()
     # Equal as Python integers, distinct as Java keys. Avoid a Python dict.
     left = await native.get_cache("shared-widths")
     right = await grpc.get_cache("shared-widths")
@@ -57,6 +63,8 @@ async def identities(native: Session, grpc: Session) -> None:
     assert await right.put(pof.Int64(42), "long") is None
     assert await right.get(pof.Int32(42)) == "int"
     assert await left.get(pof.Int64(42)) == "long"
+    assert {key async for batch in await left.key_pages(1) for key in batch} == {pof.Int32(42), pof.Int64(42)}
+    print("Verified native pager and key batches with shared POF associations and widths")
 
 
 async def exchange(writer: Session, reader: Session) -> None:
@@ -125,7 +133,8 @@ async def mixed(port: int, proxy: int, version: int) -> None:
             1,
             11,
         )
-        assert caps.supports("is_ready") and not caps.supports("entry_pages")
+        assert caps.supports("is_ready") and caps.supports("entry_pages")
+        assert caps.supports("entry_pager") and not caps.supports("ordered_pages")
         text: NamedCache[str, str] = await default.get_cache("shared-text")
         left: NamedCache[str, str] = await native.get_cache("shared-text")
         right: NamedCache[str, str] = await grpc.get_cache("shared-text")

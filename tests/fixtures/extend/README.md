@@ -62,6 +62,20 @@ The oldest proxy selects NamedCache 10. Python rejects readiness there
 without sending request 61. The other proxies select 11 and return true
 and false for the two services. Java verifies the Python write in every case.
 
+## Verify numbered queries
+
+[Python #597](https://github.com/oracle/coherence-py-client/issues/597)
+uses the same three deployments. Check forward, reverse and direct pages,
+ties, missing keys, mapped nulls and a short final page. The proxy returns
+a member cookie for unordered pages. For ordered pages it can send a
+prefix of candidates in arbitrary order. Sort and slice on the client.
+Only the pass-through POF profile with null value anchors is qualified.
+
+On CE 26.10 the live suite also checks 128/128/1 batches across ordinary
+transfer boundaries, withdrawal after a peer truncate, and explicit
+restart after both kinds of mTLS proxy loss. The scripted tests keep
+malformed page state and late replies off live services.
+
 ## Exercise an installed client
 
 For [Python #581](https://github.com/oracle/coherence-py-client/issues/581),

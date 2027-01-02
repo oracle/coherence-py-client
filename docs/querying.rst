@@ -98,10 +98,13 @@ Batch a filtered query
 
 Use ``entry_pages``, ``key_pages`` or ``value_pages`` to group one result stream
 into lists. Each list contains at most the specified positive page size.
-The filter and optional value comparator are applied once. Keys have no
-comparator. The stream shares one request deadline and the usual buffering
-limits. A short batch can precede a terminal error. Consume to completion
-to confirm success. Cancellation or timeout discards a partial batch.
+This runs a single query. On gRPC, entries and values also accept a
+comparator and a short batch can precede a terminal error. On native
+Extend, batches use ordinary Query 41 transfers in server order. A batch
+can span several replies. An interrupted transfer discards the incomplete
+batch. Both transports share one deadline across the stream, including
+consumer pauses. Cancellation or timeout discards a partial batch.
+Consume to completion to confirm success.
 
 .. code-block:: python
 
@@ -190,7 +193,9 @@ is outside this API.
 Navigate numbered pages
 -----------------------
 
-Use ``entry_pager``, ``key_pager`` or ``value_pager`` only on deployments
+Use ``entry_pager``, ``key_pager`` or ``value_pager`` for zero-based navigation
+on either transport. For native Extend, see :ref:`native-numbered-pages`.
+For gRPC, use these helpers only on deployments
 verified to include both `Coherence #228 <https://github.com/oracle/coherence/issues/228>`_
 and `#248 <https://github.com/oracle/coherence/issues/248>`_. Older proxies
 may fail, lose ties or return cumulative prefixes. The client does not
@@ -209,13 +214,67 @@ The pager copies a continuous-view predicate (default all) and optional
 value comparator at creation. Each call runs a fresh server ``LimitFilter``
 query with its own deadline. Keys use server order. There is no snapshot
 across calls. Writes, partition transfers and tied ranks can cause repeats
-or omissions. Use a unique secondary sort field when possible.
+or omissions. On gRPC use a unique secondary sort field when possible.
 
 Only one request may run at a time. The position changes only after a
 complete, successful page. Failure, cancellation or an oversized response
 discards the attempted page. After a short page, ``next()`` returns an empty
 list until ``page()`` or ``previous()`` succeeds. Going before page zero or
 beyond the signed Java integer offset range raises ``ValueError``.
+Call ``await pager.aclose()`` when finished. A request already in flight
+may complete, but its page is discarded.
+
+.. _native-numbered-pages:
+
+Numbered pages on native Extend
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Use a pass-through POF proxy with POF storage. Python freezes the selection
+when creating the pager. A key pager requests keys only. Unordered entry
+and value pagers follow the same server selection rules.
+
+.. code-block:: python
+
+    from contextlib import aclosing
+    from coherence import Filters
+    from coherence.comparator import SafeComparator
+
+    async with aclosing(cache.entry_pager(50, Filters.always(), SafeComparator())) as pager:
+        first = await pager.next()
+        third = await pager.page(2)
+        second = await pager.previous()
+
+Each call uses a fresh deadline and a single Query 41 exchange. Unordered
+pages carry the returned ``LimitFilter`` member and offset cookie on the
+same channel. ``page(0)`` clears this state and starts again. A truncate
+acknowledgement, observed peer truncate or connection loss invalidates
+prior navigation. Restart at zero on an active cache. After release or
+destroy, acquire a new handle and pager. Closing the pager drops local
+state. There is no remote cursor to release.
+
+For ordered entries or values, use ``SafeComparator()`` for ascending
+order with nulls first, or ``InverseComparator()`` for descending order
+with nulls last. Apart from mapped nulls, use one scalar type per query
+(boolean, string, POF Int32 or POF Int64). Strings follow Java UTF-16
+ordering. Property, chained and custom comparators are unsupported.
+Ascending ``SafeComparator(null_first=False)`` is also rejected because
+the server can still include nulls in the first candidate set and omit
+required values.
+
+Like Java's remote Extend client, Python sorts the returned candidates
+locally and slices by offset. Equal ranks keep their encounter order in
+that reply. Even a small late page can require many candidates. Ties or
+changes between calls can move keys across page boundaries. For a
+deterministic key tie-break within one bounded result, use
+``entries_by()`` instead.
+
+A page request allows up to 1,048,576 rows, a 16 MiB frame per direction
+and 64 KiB of filter cookie. For ordered queries the requested prefix
+``(number + 1) * page_size`` must fit the row limit. The supported
+pass-through profile returns null top and bottom anchors. Unexpected
+anchors or an ordinary transfer cookie in a numbered reply fail the
+query. These pages are weakly consistent and do not support the gRPC
+``ordered_pages`` cursor or resumption after reconnect.
 
 Query selected partitions
 --------------------------
@@ -298,7 +357,7 @@ percent sign.
 Ordering query results
 ----------------------
 
-Pass a comparator to ``entries()`` or ``values()`` with a filter. Use
+On gRPC, pass a comparator to ``entries()`` or ``values()`` with a filter. Use
 ``Filters.always()`` to include every row. This example orders accounts
 by increasing balance, breaking ties by owner in reverse order.
 

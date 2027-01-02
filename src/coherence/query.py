@@ -1,4 +1,4 @@
-# Copyright (c) 2026 Oracle and/or its affiliates.
+# Copyright (c) 2026, 2027 Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -30,7 +30,7 @@ def _size(size: int) -> int:
 
 
 class _Batches(QueryIterator[list[T]]):
-    """Keep a short batch before a terminal failure. Closing discards it."""
+    """Keep a short batch only when the source allows it. Closing discards it."""
 
     def __init__(self, size: int, rows: QueryIterator[T]):
         self._size = size
@@ -64,6 +64,7 @@ class _Batches(QueryIterator[list[T]]):
         except Exception as error:
             if (
                 not batch
+                or not self._rows._retain_partial_batch
                 or isinstance(error, grpc.aio.AioRpcError)
                 and error.code() in (grpc.StatusCode.CANCELLED, grpc.StatusCode.DEADLINE_EXCEEDED)
             ):
@@ -74,7 +75,7 @@ class _Batches(QueryIterator[list[T]]):
 
 
 class QueryPager(Generic[T]):
-    """Zero-based server pages. Requires Coherence fixes #228 and #248.
+    """Zero-based filtered pages. gRPC requires Coherence fixes #228 and #248.
 
     Create with a cache's entry_pager, key_pager or value_pager. Each request
     reads the current data. Writes, partition transfers and ties can shift rows.
@@ -88,6 +89,10 @@ class QueryPager(Generic[T]):
         predicate: Filter | None,
         order: Comparator | None,
     ):
+        self._query = query
+        self._configure(size, predicate, order)
+
+    def _configure(self, size: int, predicate: Filter | None, order: Comparator | None) -> None:
         self._size = _size(size)
         if order is not None and not isinstance(order, Comparator):
             raise TypeError("Expected a comparator")
@@ -96,25 +101,39 @@ class QueryPager(Generic[T]):
         _validate_predicate(predicate, memo)
         self._predicate = deepcopy(predicate, memo)
         self._order = deepcopy(order)
-        self._query = query
+        self._closed = False
         self._position = -1
         self._done = self._busy = False
 
+    async def aclose(self) -> None:
+        """Stop navigation. A request already on the wire can finish but cannot commit a page."""
+        self._closed = True
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("Query pager closed")
+
+    async def _read(self, number: int) -> list[T]:
+        limit = _PageFilter(self._predicate, self._size, number, self._order)
+        result: list[T] = []
+        async with aclosing(await self._query(limit, self._order)) as rows:
+            async for row in rows:
+                if len(result) == self._size:
+                    raise ValueError("Server exceeded page size")
+                result.append(row)
+        return result
+
     async def page(self, number: int) -> list[T]:
         """Read a specific page, even after reaching the end. Zero restarts navigation."""
+        self._check_open()
         if self._busy:
             raise RuntimeError("Page request already active")
         if type(number) is not int or not 0 <= number < _MAX_INT // self._size:
             raise ValueError("Page outside Java offset range")
         self._busy = True
         try:
-            limit = _PageFilter(self._predicate, self._size, number, self._order)
-            result: list[T] = []
-            async with aclosing(await self._query(limit, self._order)) as rows:
-                async for row in rows:
-                    if len(result) == self._size:
-                        raise ValueError("Server exceeded page size")
-                    result.append(row)
+            result = await self._read(number)
+            self._check_open()
             self._position = number
             self._done = len(result) < self._size
             return result
@@ -123,6 +142,7 @@ class QueryPager(Generic[T]):
 
     async def next(self) -> list[T]:
         """Start at zero. After a short page return an empty list until explicit navigation."""
+        self._check_open()
         if self._done and not self._busy:
             return []
         return await self.page(self._position + 1)

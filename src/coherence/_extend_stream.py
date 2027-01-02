@@ -17,6 +17,9 @@ T = TypeVar("T")
 
 
 class Rows(QueryIterator[T]):
+    # A failed continuation may already have retired the physical channel.
+    _retain_partial_batch = False
+
     def __init__(
         self,
         first: Page,

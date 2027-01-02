@@ -1,4 +1,4 @@
-# Copyright (c) 2022, 2026 Oracle and/or its affiliates.
+# Copyright (c) 2022, 2027 Oracle and/or its affiliates.
 # Licensed under the Universal Permissive License v 1.0 as shown at
 # https://oss.oracle.com/licenses/upl.
 
@@ -407,6 +407,8 @@ class UnaryDispatcher(ResponseObserver, Dispatcher, ScalarResultProducer[T]):
 
 class QueryIterator(AsyncIterator[T]):
     """Single-consumer results from keys, entries or values, including paged queries."""
+
+    _retain_partial_batch = True
 
     @abstractmethod
     async def aclose(self) -> None:
