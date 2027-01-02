@@ -134,12 +134,15 @@ async def member(
     *,
     readiness_jar: Path | None = None,
     trace_jars: str | None = None,
+    membership: bool = False,
 ) -> AsyncIterator[tuple[asyncio.subprocess.Process, int, int | None]]:
     jar = readiness_jar or Path(os.environ["EXTEND_COHERENCE_JAR"]).resolve(strict=True)
     proxy = free_port()
     cluster = free_port(proxy)
     classpath = os.pathsep.join(map(str, [tmp_path, FIXTURES, jar]))
     main = "sample.ReadyPeer" if readiness_jar else "sample.Peer"
+    if membership:
+        main = "sample.MembershipPeer"
     if trace_jars:
         classpath += os.pathsep + trace_jars
         main = "sample.TracePeer"

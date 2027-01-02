@@ -156,19 +156,21 @@ async def test_continuation_pauses_without_owning_transport(peer: Peer) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("view", [False, True])
-async def test_key_selection_on_every_fragment(peer: Peer, view: bool) -> None:
+@pytest.mark.parametrize("restricted", [False, True])
+async def test_key_selection_on_every_fragment(peer: Peer, view: bool, restricted: bool) -> None:
     session, cache = await public_cache(peer)
-    selector = Filters.for_keys(Filters.always(), ["a", "b"])
-    peer.feed(page(5, "a", cookie=b"next", keys_only=True))
-    peer.feed(page(6, cookie=b"last", keys_only=True))
-    peer.feed(page(7, "b", keys_only=True))
+    selector = Filters.for_keys(Filters.always(), ["a", "b"]) if restricted else Filters.always()
+    peer.feed(page(5, "a", cookie=b"next", keys_only=not restricted))
+    peer.feed(page(6, cookie=b"last", keys_only=not restricted))
+    peer.feed(page(7, "b", keys_only=not restricted))
     if view:
         assert [k async for k in await cache._view_key_frames(selector)] == [_pof.encode("a"), _pof.encode("b")]
     else:
         assert [k async for k in await cache.keys(selector, by_page=True)] == ["a", "b"]
     assert len(peer.sent) == 7
     for packet, cookie in zip(peer.sent[4:], (None, b"next", b"last")):
-        suffix = op.ints(2, _pof._TRUE)
+        suffix = b"" if restricted else op.ints(2, _pof._TRUE)
+        assert op.inline(cache._serializer.serialize_control(selector, query=True)) in packet
         if cookie is not None:
             suffix += op.ints(3) + op.binary(cookie)
         assert packet.endswith(suffix + op.ints(-1))
@@ -179,7 +181,7 @@ async def test_key_selection_on_every_fragment(peer: Peer, view: bool) -> None:
 @pytest.mark.parametrize("bad", [("a", "a"), ("a", "other")])
 async def test_key_membership_checked_before_delivery(peer: Peer, bad: tuple[str, ...]) -> None:
     session, cache = await public_cache(peer)
-    peer.feed(page(5, *bad, keys_only=True))
+    peer.feed(page(5, *bad))
     with pytest.raises(ValueError, match="Unexpected or duplicate"):
         await cache.keys(Filters.for_keys(Filters.always(), ["a"]))
     assert peer.closed
@@ -276,8 +278,8 @@ async def test_key_view_subscribes_before_scan_and_repairs_on_same_channel(peer:
         assert not opening.done()
         selector = Filters.for_keys(Filters.always(), ["gone"])
         assert op.inline(codec.serialize_control(selector, query=True)) in repair
-        assert repair.endswith(op.ints(2, _pof._TRUE, -1))
-        peer.feed(page(8, keys_only=True))
+        assert repair.endswith(op.inline(codec.serialize_control(selector, query=True)) + op.ints(-1))
+        peer.feed(page(8))
         view = await opening
         assert await view.snapshot() == ("a",)
         closing = asyncio.create_task(view.close())
@@ -453,3 +455,91 @@ def test_single_decoration_preserves_binary_key_contents() -> None:
     for malformed in (op.ints(13, 1) + decorated, bytes.fromhex("1564"), op.ints(13, -(1 << 31)) + frame):
         with pytest.raises(ValueError):
             op.canonical(malformed)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "value",
+    [
+        _pof.encode(None),
+        op.ints(0x15, 12345, 0, 0, _pof._STRING, 1) + b"x" + op.ints(-1),
+        b"\x15",
+        _pof.encode("valid") + b"extra",
+    ],
+)
+async def test_restricted_keys_validate_discarded_values_without_app_reader(
+    peer: Peer, value: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session, cache = await public_cache(peer)
+    deserialize = cache._serializer.deserialize
+
+    def unexpected_value_reader(frame: bytes) -> Any:
+        if frame == _pof.encode("a"):
+            return deserialize(frame)
+        raise AssertionError("Keys must not invoke an application value reader")
+
+    monkeypatch.setattr(cache._serializer, "deserialize", unexpected_value_reader)
+    payload = op.ints(7, 1000, 10, 0, _pof._INT64, 5, 2, -44, 5, _pof._MAP, 1)
+    payload += op.binary(_pof.encode("a")) + op.binary(value)
+    peer.feed(payload + op.ints(7, _pof._NULL, 8, _pof._NULL, -1))
+    selector = Filters.for_keys(Filters.always(), ["a"])
+    try:
+        if value == b"\x15" or value.endswith(b"extra"):
+            with pytest.raises(ValueError):
+                await cache.keys(selector)
+            assert peer.closed
+        else:
+            assert [k async for k in await cache.keys(selector)] == ["a"]
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("second", ["a", "foreign"])
+async def test_restricted_keys_validate_membership_across_fragments(peer: Peer, second: str) -> None:
+    session, cache = await public_cache(peer)
+    peer.feed(page(5, "a", cookie=b"next"))
+    peer.feed(page(6, second))
+    rows = await cache.keys(Filters.for_keys(Filters.always(), ["a", "b"]))
+    assert await anext(rows) == "a"
+    with pytest.raises(ValueError, match="Unexpected or duplicate"):
+        await anext(rows)
+    assert peer.closed
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_restricted_keys_count_discarded_value_bytes(peer: Peer, monkeypatch: pytest.MonkeyPatch) -> None:
+    session, cache = await public_cache(peer)
+    response = page(5, "a")
+    monkeypatch.setattr(op, "_MAX_BYTES", len(response) - 1)
+    peer.feed(response)
+    with pytest.raises(wire.ProtocolError, match="byte limit"):
+        await cache.keys(Filters.for_keys(Filters.always(), ["a"]))
+    assert peer.closed
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_restricted_keys_keep_frozen_selector_across_fragments(peer: Peer) -> None:
+    session, cache = await public_cache(peer)
+    selector = Filters.for_keys(Filters.always(), ["a", "b"])
+    original = op.inline(cache._serializer.serialize_control(selector, query=True))
+    peer.feed(page(5, "a", cookie=b"next"))
+    peer.feed(page(6, "b"))
+    rows = await cache.keys(selector)
+    selector.keys[:] = ["foreign"]
+    selector.filter = Filters.never()
+    assert [key async for key in rows] == ["a", "b"]
+    assert all(original in packet for packet in peer.sent[-2:])
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_restricted_keys_reject_unrequested_collection_shape(peer: Peer) -> None:
+    session, cache = await public_cache(peer)
+    peer.feed(page(5, "a", keys_only=True))
+    with pytest.raises(wire.ProtocolError):
+        await cache.keys(Filters.for_keys(Filters.always(), ["a"]))
+    assert peer.closed
+    await session.close()

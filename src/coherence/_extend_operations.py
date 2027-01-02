@@ -310,9 +310,13 @@ class Traversal:
     ):
         self._code = code
         self._query_result = None
+        self._keys_only = keys_only
         if code == QUERY:
-            self._query_result = wire.QueryResult.KEYS if keys_only else wire.QueryResult.ENTRIES
-            if keys_only:
+            # InKeySet keys-only results can include absent keys in populated partitions.
+            # Preserve its bounded binary selection, validate entries and discard values.
+            transfer_keys = keys_only and allowed is None
+            self._query_result = wire.QueryResult.KEYS if transfer_keys else wire.QueryResult.ENTRIES
+            if transfer_keys:
                 # Repeat the same selection before property 3 on every continuation.
                 fields += ints(2, pof._TRUE)
         self._fields = fields
@@ -343,7 +347,8 @@ class Traversal:
             key = canonical(response._binary())
             self._keys.check(key)
             # A key-only row has no value bytes, distinct from a framed POF null.
-            rows.append((key, b"" if keys_only else result(response)))
+            value = b"" if keys_only else result(response)
+            rows.append((key, b"" if self._keys_only else value))
         cookie = self._continuation(response) if self._code in (QUERY, INVOKE_FILTER) else None
         return Page(rows, cookie)
 
